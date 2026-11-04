@@ -1,385 +1,422 @@
-# 标擎 (BidEngine) — 招投标 AI 工作台
+<p align="center">
+  <img src="./bid-engine-frontend/public/bid-engine-mark.png" width="88" alt="标擎 BidEngine Logo">
+</p>
 
-> 找标 · 读标 · 写标 · 审标 · 沉淀，一条链路打通
+<h1 align="center">标擎 BidEngine</h1>
 
-[![Go](https://img.shields.io/badge/Go-%E2%89%A51.23-blue?logo=go)](https://go.dev/)
-[![Next.js](https://img.shields.io/badge/Next.js-14.2-black?logo=next.js)](https://nextjs.org/)
-[![Chakra UI](https://img.shields.io/badge/Chakra%20UI-v2.8-teal?logo=chakraui)](https://chakra-ui.com/)
-[![Redis](https://img.shields.io/badge/Redis-7-red?logo=redis)](https://redis.io/)
-[![MySQL](https://img.shields.io/badge/MySQL-8.0-orange?logo=mysql)](https://mysql.com/)
-[![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](./LICENSE)
+<p align="center">面向招投标全流程的 AI 工作台</p>
+
+<p align="center"><strong>找标 · 读标 · 写标 · 审标 · 沉淀</strong></p>
+
+<p align="center">
+  <a href="./README.md"><strong>简体中文</strong></a> ·
+  <a href="./README.en.md">English</a>
+</p>
+
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#功能概览">功能概览</a> ·
+  <a href="#技术架构">技术架构</a> ·
+  <a href="./CONTRIBUTING.md">参与贡献</a> ·
+  <a href="./SECURITY.md">安全报告</a>
+</p>
+
+<p align="center">
+  <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-%E2%89%A51.23-blue?logo=go" alt="Go 1.23+"></a>
+  <a href="https://nextjs.org/"><img src="https://img.shields.io/badge/Next.js-14.2-black?logo=next.js" alt="Next.js 14.2"></a>
+  <a href="https://chakra-ui.com/"><img src="https://img.shields.io/badge/Chakra%20UI-v2.8-teal?logo=chakraui" alt="Chakra UI v2.8"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="PolyForm Noncommercial 1.0.0"></a>
+</p>
+
+![标擎个人工作台](./images/readme/hero-workbench.png)
+
+标擎把分散在多个工具中的招投标工作组织成一条可追溯、可协作的链路：先持续发现值得跟进的项目，再把招标文件拆成可核验的字段、条款和风险，随后完成标书大纲、正文生成与逐项审核，并将企业素材和审核规则沉淀下来。
+
+这是一个可本地私有部署、模型可自行配置的专业工作台，而不是只负责生成一段文本的聊天工具。
+
+> 仓库采用源码公开模式，许可证限制商业使用范围；这不等同于 OSI 定义的开源许可。详见[许可与使用范围](#许可与使用范围)。
 
 ---
 
-## 产品定位
+## 为什么是标擎
 
-标擎（BidEngine）是面向招投标行业的 AI 工作台，把原本割裂的工作串成一条闭环：
-
-**发现机会 → 读懂文件 → 写出标书 → 守住合规 → 沉淀资产**
-
-- **招标情报站**持续发现正在发布的招标公告，按订阅规则匹配并提醒
-- **招标解析**把几十上百页的招标文件拆成可核验、可溯源的字段、条款与风险
-- **投标文件生成**基于解析结果与素材库组装标书正文
-- **投标文件审核**逐条对比招标要求与投标响应，并沉淀企业规则库
-- **素材库**统一管理企业资质、业绩、模板与图片，供生成与审核复用
-
-**核心价值**：把“找标”变成订阅与匹配，把“写标”变成组装与校验，让团队精力集中在差异化内容与关键合规点上。
+- **全链路衔接**：情报、解析、生成、审核和素材之间的数据可以连续流转，避免反复上传、复制和手工整理。
+- **结论可核验**：字段、条款、风险与审核问题都保留原文证据，可定位到 PDF 页码和区域。
+- **经验可复用**：企业资质、业绩、模板、图片、素材标签和审核规则沉淀为团队资产。
+- **部署与模型可控**：数据服务本地部署，LLM 支持 OpenAI 兼容接口，可按业务模块分别配置模型。
 
 ---
 
-## 功能地图
+## 功能概览
 
-| 模块 | 入口 | 一句话 |
+| 模块 | 解决的问题 | 主要结果 |
 |---|---|---|
-| 招标情报站 | `/intel` | 多源采集招标公告，订阅匹配 + 站内/飞书提醒 |
-| 招标解析 V3 | `/bid-analysis` | 规范化 → 章节 → 字段 → 条款 → 风险/评分 → 蓝图 → 摘要 |
-| 投标文件生成 | `/file-gen` | 大纲确认 + SSE 流式生成 + 在线编辑 + DOCX/PDF 导出 |
-| 投标文件审核 | `/bid-audit` | 清单驱动差异审核、整改闭环、企业规则库、报告导出 |
-| 素材库 | `/material` | 企业资质 / 业绩 / 模板 / 图片库，AI 打标与 OCR |
-| 系统管理 | `/system` | 用户模型配置、系统模型配置、招标情报管理、公司与用户管理 |
-| 个人工作台 | `/` | 跨模块统计、最近工作、待关注事项、模型配置状态 |
-| 意见反馈 | `/file-feedback` | 提交问题与截图，跟踪处理状态 |
+| 招标情报站 | 公告分散，人工筛选成本高 | 多源采集、规则筛选、订阅提醒 |
+| 招标解析 | 长文档难读，关键要求容易遗漏 | 字段、条款、风险、评分与大纲 |
+| 投标文件生成 | 从零写标书耗时，素材难复用 | 大纲评审、流式写作、在线编辑与导出 |
+| 投标文件审核 | 人工逐条比对容易漏项 | 清单审核、原文定位、整改闭环 |
+| 素材库 | 企业材料散落，难以稳定复用 | 资质、业绩、模板、图片和知识沉淀 |
+| 运营与协作 | 模型、账号、情报源和反馈难管理 | 模型配置、权限、采集运维与系统管理 |
 
----
+截图用于功能说明，业务内容已脱敏或来自公开招标公告。
 
-## 一、招标情报站
+### 招标情报站
 
-原有的解析、生成、审核都发生在“已经拿到招标文件”之后；情报站补上了前置链路，让用户不必人工翻十几个招标网站。
+从人工浏览招标网站，变成按关注范围持续发现机会。
 
-**采集服务（独立部署，端口 5011）**
+- 多源采集公开招标公告，支持关键词、地区、行业、金额和发布时间筛选。
+- 用自然语言描述关注条件，命中订阅后生成站内提醒，并可同步到飞书。
+- 在公告详情中直接发起招标解析，把发现机会接到后续工作流。
+- 管理员可维护采集源、查看批次结果、重试失败任务并手工触发采集。
 
-- 四级取数策略：站内 API → 静态列表页 → Playwright 无头浏览器渲染 → 搜索 API 补长尾
-- 正文用通用抽取（trafilatura 主、readability 兜底）；字段规则优先、LLM 兜底，正则只做校验，站点改版不会大面积失效
-- 服务边界清晰：只把站点转成结构一致的公告文档，不连数据库、不持业务状态；落库、去重、打标、匹配全部在后端
+![招标情报站：公告筛选与订阅提醒](./images/readme/feature-intel.png)
 
-**情报大厅**
+### 招标解析
 
-- 关键词、地区、行业、金额、发布时间多条件筛选，列表与详情
-- 收藏、AI 解读（这条公告值不值得投）
-- 详情页可预填信息，一键发起招标解析
+上传 PDF、DOC 或 DOCX，将长文档拆成可核验、可溯源的结构化结果。
 
-**订阅与提醒**
+- 流水线覆盖文档规范化、章节识别、字段提取、条款抽取、风险评估、标书蓝图和智能摘要。
+- 字段与条款保留原文页码、坐标和多处证据，适合人工复核。
+- 支持多值字段、跨页表格、告警处理、自定义关注点、暂停和按阶段重跑。
+- 确认标书蓝图后，可以直接创建标书生成项目。
 
-- 用自然语言描述关注条件，后端解析成结构化订阅规则
-- 命中后生成站内提醒，顶部铃铛展示未读数；绑定飞书后同步推送
+![招标解析：字段结论与 PDF 原文证据联动](./images/readme/feature-analysis.png)
 
-**采集运维与情报管理（仅超管）**
+![招标解析交互演示：从字段结论查看原文证据](./images/readme/demo-analysis-evidence.gif)
 
-- 采集源管理：增删改、批量导入、导入模板下载、站点连通性与抽取样例探测
-- 采集批次可观测：每轮运行明细、按源结果、失败重试、批次删除、手工触发
-- 定时轮次配置；订阅匹配作业面（优先级、取消、重试、重扫）
-- 情报管理：手工发布、批量导入、置顶、隐藏、下架、恢复、编辑、删除
+查看字段时可直接打开原文证据，结论与招标文件之间的对应关系无需人工再找。
 
-**数据生命周期**：招标公告保留 180 天，原始 HTML 快照 30 天，到期由定时任务清理。
+### 投标文件生成
 
----
+让标书从大纲开始组织，在统一编辑器中复用解析结果与企业素材。
 
-## 二、招标解析（V3）
+- 支持空白标书、从招标文件创建和从模板创建。
+- 大纲支持增删改、层级调整、排序和评审确认，可从文档标题反向同步。
+- 支持整篇或单章 SSE 流式生成、中断、选区 AI 重写和自动保存。
+- DOCX 与 PDF 导出支持章节页码回读，便于生成带页码的目录和溯源索引。
 
-上传 PDF / DOC / DOCX，异步流水线产出结构化解析结果。前端为“深海智能工作台”：状态轨、证据导航与核验详情三大区。
+![投标文件生成：大纲、编辑器和章节素材联动](./images/readme/feature-file-gen.png)
 
-**流水线阶段**（可暂停、可跳阶段、失败可按阶段重跑）
+### 投标文件审核
 
-```
-文档规范化与全文索引 → 章节识别 → 字段提取（预定义 + 动态发现）
-→ 条款抽取与解读 → 风险评估 / 评分预估 → 标书蓝图 → 智能摘要
-```
+在交付前把招标要求、投标响应、风险与整改状态放在同一条检查链路上。
 
-**能力**
+- 支持上传招标和投标文件，也支持关联已有解析项目或从生成项目直接发起审核。
+- 按合规性、完整性和竞争力生成结构化清单，支持人工确认、驳回、备注与复检。
+- 差异项可定位到投标文件原文，整改状态和责任人在同一页面闭环。
+- 企业审核规则可沉淀复用，审核报告可导出为多工作表 Excel。
 
-- **证据溯源**：字段与条款都带原文页码与坐标，点开即定位到 PDF 对应位置
-- **多值字段与结构化表格**：同一字段的多个取值、跨页表格单独成表
-- **告警与关注项**：可疑结果集中呈现，人工确认后消除；支持自定义关注点
-- **标书蓝图**：AI 生成投标书大纲骨架，支持增删改、采纳或移除 AI 建议节点，确认后一键创建标书生成项目
-- **智能摘要**：资格差距、关键风险、评分权重、关键日期一页看完
-- **可控运行**：暂停 / 恢复 / 跳过阶段 / 失败阶段重跑 / 重新解析；前端 5 秒轮询阶段与百分比双维度进度
+![投标文件审核：审核清单与投标原文对照](./images/readme/feature-audit.png)
 
----
+### 素材库
 
-## 三、投标文件生成
+把分散的企业材料整理成可检索、可复用、可持续积累的投标资产。
 
-基于招标解析结果 + 素材库内容，AI 辅助生成投标书正文。
+- 分类管理企业资质、企业业绩、文档模板和图片。
+- 支持上传、预览、下载、排序、移动和编辑。
+- 自动打标、图片智能描述和 OCR 解析结果可查看、确认或重试。
+- 解析后的素材可供标书生成匹配，也可作为审核证据。
 
-**项目创建**：空白标书 / 从招标文件创建 / 从模板创建
+![素材库：企业资质与解析结果](./images/readme/feature-material.png)
 
-**写作流程**
+### 系统管理与协作
 
-- 大纲确认：草稿 → 大纲评审 → 写作，支持节点增删改、层级与排序调整、按文档标题回同步大纲、撤销确认
-- AI 生成：全文或单章 SSE 流式生成，可中断；支持对选中片段 AI 重写（不落库，确认后才写入）
-- 素材联动：自动匹配企业资质、业绩与方案段落，并在正文标注引用来源
-- 在线编辑：TipTap 富文本编辑，自动保存；人工标记章节写作完成状态
+- 按业务模块配置 OpenAI 兼容模型的 Base URL、API Key、模型 ID 和响应类型，并支持连通性测试。
+- 平台级候选模型供无用户上下文的后台任务使用，支持排序和失败自动降级。
+- 支持公司、用户、系统角色、招标情报源、采集批次和订阅匹配任务管理。
+- 支持飞书扫码、账号绑定和招标情报提醒，以及带截图的问题反馈。
+- 开放接口使用独立令牌鉴权，未配置令牌时默认关闭。
 
-**导出**：DOCX / PDF，两遍导出回读章节页码，便于生成带页码的目录与溯源索引
-
----
-
-## 四、投标文件审核
-
-上传招标 + 投标文件（可关联已有的招标解析项目），或直接从标书生成项目发起审核。
-
-**清单驱动流水线**
-
-- 逐页 PDF 解析 + 分块检索 + LLM 差异识别，输出结构化审核清单
-- 检查项支持人工确认 / 驳回与备注，支持单项复检与整批复检
-- 整改闭环：记录整改状态与责任人
-
-**企业规则库**
-
-- 维护企业自己的审核规则；可把某条检查项一键沉淀为规则，后续审核自动复用
-
-**其他**
-
-- 暗标评审开关、审核任务取消、阶段断点重跑
-- 溯源索引：差异项精确定位到 PDF 页码与坐标
-- 审核报告导出：多 sheet Excel
-
----
-
-## 五、素材库
-
-企业素材的结构化管理与 AI 增强，供标书生成与审核复用。
-
-- **企业资质** / **企业业绩** / **文档模板**：分类管理，支持附件上传、预览、下载与排序
-- **图片库**：图片统一管理，支持上传、移动分组、排序、编辑与删除
-- **AI 增强**：素材自动打标签、图片智能描述；OCR 解析结果可查看与重试
-- **知识库**：单条素材的解析产物与知识沉淀页（产品库开发中）
-
----
-
-## 六、系统管理与协作
-
-- **模型配置**（`/system/llm-config`）：按业务模块分别配置 LLM 的 base_url / api_key / model / endpoint_path，列表脱敏展示，可逐模块测试连通性
-- **系统模型配置**（`/system/llm-config/system`，超管）：平台级候选模型列表、排序与失败自动降级，供招标情报站等无用户上下文的后台任务使用
-- **招标情报管理**（`/system/intel`，超管）：采集源、采集批次、订阅匹配、情报发布与批量导入
-- **公司与用户管理**：公司信息与负责人、用户信息维护
-- **飞书集成**：扫码登录、账号绑定、资料补充，招标情报订阅提醒推送到飞书
-- **意见反馈**：用户提交反馈类型、描述与截图，管理员更新处理状态
-- **开放接口**：`/openapi` 通道使用独立令牌鉴权，未配置令牌时默认关闭
-
----
-
-## 技术架构
-
-![BidEngine 标擎技术架构图](images/ArchitectureDiagram.png)
-
-### 技术选型
-
-| 层级 | 技术 |
-|------|------|
-| 前端框架 | Next.js 14 (App Router) + TypeScript |
-| UI 组件库 | Chakra UI v2.8 |
-| 富文本编辑器 | TipTap v3 (ProseMirror) |
-| 后端语言 | Go ≥ 1.23 |
-| HTTP 框架 | Gin v1.9 |
-| ORM | GORM v1.24 + gorm.io/gen 代码生成 |
-| 数据库 | MySQL 8.0 |
-| 任务队列 / 进度事件 | Redis 7 |
-| 对象存储 | MinIO（本地部署，无三方 OSS 依赖） |
-| 文档解析 | Docling (docling-serve v1.16.1) |
-| 文档转换 | doc-converter（doc/docx 转 PDF） |
-| 招标公告采集 | tender-collection（Python + FastAPI + Playwright + trafilatura） |
-| 认证 | JWT（Cookie `bid-engine-authorization`）、飞书扫码登录、IAM 回调 |
-| LLM | OpenAI 兼容 API，用户级 `user_llm_config` + 系统级 `system_llm_config` |
+![模型配置：按业务模块独立配置 LLM](./images/readme/feature-system.png)
 
 ---
 
 ## 快速开始
 
-### 环境
+以下流程适用于首次从 GitHub 克隆后，在单机上完成本地开发部署。默认使用：
 
-- Go ≥ 1.23 / Node.js ≥ 22 / Docker Desktop
-- MySQL 8.0（本地默认 root:root，库 `smart-bid`）
-- Redis 7 + MinIO + Docling + Doc-Converter + 采集服务（Docker 容器，通过 `docker compose` 管理）
+- 前端：`http://localhost:3000`
+- 后端：`http://localhost:1022`
+- MySQL：`127.0.0.1:3306`，本地默认账号 `root`，密码 `root`，数据库 `smart-bid`
 
-### 环境相关配置（可选覆盖）
+### 1. 准备环境
 
-仓库里的 `bid-engine-backend/conf/conf-local.yml`、`conf-container.yml` 只包含通用默认值，
-不含内网地址、自定义域名等服务端私有信息。部署时按需创建同目录下的覆盖文件，加载时自动深合并（覆盖优先）：
+| 依赖 | 要求 | 用途 |
+|---|---|---|
+| Git | 任意近期版本 | 拉取仓库 |
+| Go | `>= 1.23` | 本地运行后端 |
+| Node.js | 推荐 `>= 22`，同时安装 npm | 本地运行前端 |
+| MySQL | `8.0+` | 业务数据库 |
+| `mysql` 客户端 | 必须存在于 `PATH` | 导入表结构，并被 `start.sh` 用于环境预检 |
+| Docker Desktop | 支持 `docker compose` | Redis、MinIO、Docling、转换与采集服务 |
 
-| 主配置 | 覆盖文件 |
-|---|---|
-| `conf-local.yml` | `conf-local.override.yml` |
-| `conf-container.yml`（容器内为 `conf.yml`） | `conf-container.override.yml`（容器内为 `conf.override.yml`） |
+建议至少预留 8 GB 内存和 10 GB 磁盘空间。首次构建 `tender-intel-collector` 与 `doc-converter` 镜像时需要下载依赖并等待较长时间。
 
-覆盖文件已在 `.gitignore` 中，不会随仓库分发；也可以直接用环境变量
-`BID_ENGINE_CONF_OVERRIDE_FILE` 指定其他路径。典型内容：
+验证命令：
 
-```yaml
-properties:
-  cors_allowed_domains: example.com      # 允许的跨域来源后缀，逗号分隔；留空表示只允许本地联调
-  pdf_base_url: http://127.0.0.1:5001    # 私有 PDF 服务地址（可选，未部署时相关能力不可用）
-  pdf_app_id: your_app_id
-  pdf_app_secret: your_app_secret
+```bash
+go version
+node --version
+npm --version
+mysql --version
+docker --version
+docker compose version
 ```
 
-容器模式请同时保留 `docker-compose-backend.yaml` 中的覆盖文件挂载（文件不存在时自动忽略）。
+### 2. 克隆仓库
 
-### 一键启动
+```bash
+git clone https://github.com/panviviplus/bid-engine.git
+cd bid-engine
+```
+
+### 3. 创建并初始化数据库
+
+仓库不包含业务数据和默认账号，只提供完整表结构。新建数据库后必须导入
+[`docs/sql/smart-bid.sql`](./docs/sql/smart-bid.sql)。
+
+如果你已经有满足上述连接信息的本地 MySQL：
+
+```bash
+mysql -h 127.0.0.1 -P 3306 -u root -proot \
+  -e "CREATE DATABASE IF NOT EXISTS \`smart-bid\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"
+
+mysql -h 127.0.0.1 -P 3306 -u root -proot \
+  smart-bid < docs/sql/smart-bid.sql
+```
+
+如果本机还没有 MySQL，可以用 Docker 启动一个仅供本地使用的实例：
+
+```bash
+docker run -d \
+  --name bid-engine-mysql \
+  --restart unless-stopped \
+  -p 3306:3306 \
+  -e MYSQL_ROOT_PASSWORD=root \
+  -e MYSQL_DATABASE=smart-bid \
+  -e TZ=Asia/Shanghai \
+  mysql:8.0 \
+  --character-set-server=utf8mb4 \
+  --collation-server=utf8mb4_general_ci
+```
+
+等待 MySQL 就绪后导入表结构：
+
+```bash
+until docker exec bid-engine-mysql \
+  mysqladmin ping -h 127.0.0.1 -uroot -proot --silent; do
+  sleep 2
+done
+
+docker exec -i bid-engine-mysql \
+  mysql -uroot -proot smart-bid < docs/sql/smart-bid.sql
+```
+
+验证数据库：
+
+```bash
+mysql -h 127.0.0.1 -P 3306 -u root -proot \
+  -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='smart-bid';"
+```
+
+当前完整表结构应导入 102 张表。若使用其他 MySQL 地址、账号或密码，请创建
+`bid-engine-backend/conf/conf-local.override.yml` 覆盖 DSN：
+
+```yaml
+mysql:
+  dsn: user:password@tcp(127.0.0.1:3306)/smart-bid?charset=utf8mb4&parseTime=true&loc=Asia%2FShanghai
+```
+
+密码中的特殊字符需要按 MySQL DSN 规则进行 URL 编码。覆盖文件已加入 `.gitignore`，不要提交真实凭据。
+
+### 4. 启动基础服务
+
+在项目根目录执行：
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+该命令启动以下服务：
+
+| 服务 | 端口 | 作用 |
+|---|---|---|
+| Redis | 6379 | 任务队列、任务租约与进度事件 |
+| MinIO | 9000 / 9001 | 上传文件与对象存储 |
+| Docling | 5002 | PDF、DOC、DOCX 结构化解析 |
+| Doc-Converter | 5010 | 老旧 DOC/DOCX 转 PDF |
+| Tender Collector | 5011 | 招标公告采集 |
+
+MySQL 由部署方独立管理，不包含在 `docker-compose.yml` 中。当前 compose 文件中的 Redis 与 MinIO 数据目录是维护者本机路径；迁移到其他机器时，请先把 `volumes` 改为本机可写目录。
+
+### 5. 启动前后端
 
 ```bash
 bash start.sh
 ```
 
-**自动执行：** 环境预检（只读检查 Go / Node / MySQL 可达性、基础容器运行状态）→ 释放宿主机 3000 / 1022 端口 → 配置前端环境变量 → 启动 Go 后端(1022) → 启动 Next.js 前端(3000) → 打开浏览器。脚本**不管理任何容器**（Redis / MinIO / Docling / Doc-Converter / 采集服务仅检查并提醒，需自行用 `docker compose up -d` 维护）。
+脚本会执行环境预检、写入前端本地代理配置、释放 `3000` 与 `1022` 端口，然后启动 Go 后端和 Next.js 前端。注意：`start.sh` 会结束占用这两个端口的现有进程。
 
-| 特性 | 说明 |
-|------|------|
-| 运行环境 | Bash（macOS / Windows Git Bash / WSL） |
-| 依赖要求 | MySQL + Go + Node.js（基础容器需自行运行） |
-| 进程管理 | 统一进程组，`Ctrl+C` 停止前后端（Docker 容器保持运行） |
-| 自动清理 | 启动前 kill 占用 1022/3000 端口的旧进程 |
-| 环境注入 | 自动写入 `.env.development.local` 指向本地后端 |
-| 容器策略 | 不启动/停止/重建任何容器；仅检查基础服务状态并提醒 |
-| 浏览器 | 自动打开 Chrome → `localhost:3000/signin` |
+看到前端地址后访问：
 
-### 手动启动
-
-```bash
-# 1. Docker 基础服务
-docker compose up -d
-
-# 2. 后端
-cd bid-engine-backend
-LOCAL_DEV=true GOFLAGS=-mod=mod go run cmd/server/main.go
-
-# 3. 前端
-cd bid-engine-frontend
-npm install --legacy-peer-deps
-npm run dev:local
+```text
+http://localhost:3000/signin
 ```
 
-访问 `http://localhost:3000/signin`，首次使用在注册页创建账号。本地环境不接短信网关，
-验证码会直接出现在 `/api/sms/send` 的响应里（非生产环境返回 `debugCode` 字段）。
+### 6. 完成首次登录
 
-> 仓库只提供表结构、不含初始数据，账号需要自行注册；注册时填写公司名称，若该公司尚不存在会一并创建，并把注册者设为该公司负责人。
+1. 打开注册页，填写公司、姓名、手机号和密码。
+2. 本地环境不接短信网关，验证码会直接显示在页面提示或接口响应的 `debugCode` 字段中。
+3. 注册时填写的新公司会自动创建，注册者会成为该公司负责人。
+4. 仓库没有内置演示账号；任何类似测试账号的信息都只对生成它的本地数据库有效。
 
-### 本地服务
+### 7. 配置 LLM
 
-| 服务 | 端口 | 说明 |
-|------|------|------|
-| 后端 API | 1022 | Go + Gin |
-| 前端 Dev | 3000 | Next.js HMR |
-| MySQL | 3306 | root/root，库 `smart-bid` |
-| Redis | 6379 | 任务队列与进度事件 |
-| Docling | 5002 | 文档解析（PDF/DOCX 转结构化数据） |
-| Doc-Converter | 5010 | doc/docx 转 PDF |
-| 招标情报采集 | 5011 | `tender-intel-collector`，公告采集（站点转规范文档） |
-| MinIO API | 9000 | 本地对象存储 |
-| MinIO Console | 9001 | MinIO Web 控制台 |
+登录后进入“系统管理 > 模型配置”，至少配置一个可用的 OpenAI 兼容服务：
 
-### 容器部署（手动维护）
+| 字段 | 说明 |
+|---|---|
+| Base URL | 模型服务的 OpenAI 兼容地址，例如服务商提供的 `/v1` 地址 |
+| API Key | 仅保存在本地数据库，页面默认脱敏展示 |
+| 模型 ID | 例如服务商控制台中的模型标识 |
+| 响应类型 | 通常选择 `Chat Completions` |
 
-容器镜像构建与容器更新由**用户手动执行**（日常本地开发用 `bash start.sh`，端口 3000/1022）：
+点击“测试连接”，确认成功后再保存。招标解析、标书生成、审核和素材 OCR 都依赖模型配置；后台招标情报任务还需要超管在“系统模型配置”中提供可用模型。
+
+### 8. 可选集成
+
+飞书登录与提醒为可选能力。需要启用时：
 
 ```bash
-# 1. 构建镜像（在项目根目录）
-docker build -t bid-engine-backend:TAG -f bid-engine-backend/Dockerfile bid-engine-backend/
-docker build -t bid-engine-frontend:TAG -f bid-engine-frontend/Dockerfile bid-engine-frontend/
-
-# 2. 一键启动/更新容器
-bash docker-start.sh TAG            # 前后端同一 tag
-bash docker-start.sh BE_TAG FE_TAG  # 分别指定 tag
+cp .env.example .env.local
 ```
 
-| 服务 | 端口 | 说明 |
-|------|------|------|
-| 前端 | 8080 | 浏览器访问 http://localhost:8080 |
-| 后端 | 8081 | 容器内外均为 8081（配置 `conf/conf-container.yml`） |
+然后在 `.env.local` 中填写 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`，并按需设置外网可访问的 `FEISHU_PUBLIC_BASE_URL`。私有 PDF 服务、跨域白名单等部署参数使用
+`bid-engine-backend/conf/conf-local.override.yml` 覆盖。完整配置模板见
+[`conf-local.yml`](./bid-engine-backend/conf/conf-local.yml)。
 
-> 两套模式端口完全错开（本地前端 3000 / 后端 1022），但共享 MySQL / Redis / MinIO，**不要同时运行两套前后端**。
+### 9. 停止服务
+
+- 在 `start.sh` 所在终端按 `Ctrl+C`，会停止前后端进程。
+- 基础容器保持运行；需要停止时执行 `docker compose stop`。
+- 首次部署创建的 Docker MySQL 需要另行执行 `docker stop bid-engine-mysql`。
+
+### 常见问题
+
+| 现象 | 处理方式 |
+|---|---|
+| `start.sh` 报 MySQL 不可达 | 确认服务监听 `127.0.0.1:3306`、账号为 `root/root`，并且系统能执行 `mysql` 命令 |
+| 数据库表不存在或接口 500 | 确认已创建 `smart-bid` 并完整导入 `docs/sql/smart-bid.sql` |
+| 文档解析不可用 | 执行 `docker compose ps`，确认 `docling` 和 `doc-converter` 为 running/healthy |
+| 情报采集不可用 | 确认 `tender-intel-collector` 已启动，并可访问 `http://localhost:5011/healthz` |
+| AI 任务持续失败 | 在“模型配置”中测试连通性，检查 Base URL、模型 ID、响应类型和账户额度 |
+| 页面无法调用后端 | 从项目根目录运行 `bash start.sh`，不要绕过项目配置单独启动 Next.js |
+| 端口被占用 | `start.sh` 会终止占用 3000/1022 的进程，请先保存其他项目的工作 |
+| Docker 数据目录报错 | 修改 `docker-compose.yml` 中 Redis、MinIO 的 `volumes` 为本机可写路径 |
+
+### 可选：容器方式运行前后端
+
+完成数据库和基础服务准备后，也可以把前后端作为容器运行：
+
+```bash
+docker build -t bid-engine-backend:local -f bid-engine-backend/Dockerfile bid-engine-backend/
+docker build -t bid-engine-frontend:local -f bid-engine-frontend/Dockerfile bid-engine-frontend/
+bash docker-start.sh local
+```
+
+访问 `http://localhost:8080`。容器模式下前端为 `8080`、后端为 `8081`，后端通过
+`host.docker.internal` 连接宿主机的 MySQL、Redis、MinIO 和解析服务。
+
+`start.sh` 与 `docker-start.sh` 共享同一套 MySQL、Redis 和 MinIO，不要同时运行两套前后端，否则任务队列可能被重复消费。
+
+---
+
+## 技术架构
+
+![标擎技术架构图](./images/ArchitectureDiagram.png)
+
+| 层级 | 技术 |
+|---|---|
+| 前端 | Next.js 14 App Router、TypeScript、Chakra UI v2.8、TipTap v3 |
+| 后端 | Go 1.23+、Gin v1.9、GORM v1.24、gorm.io/gen |
+| 数据与队列 | MySQL 8.0+、Redis 7、MinIO |
+| 文档处理 | Docling、doc-converter |
+| 招标情报采集 | Python、FastAPI、Playwright、trafilatura |
+| 身份与集成 | JWT Cookie、飞书扫码/IAM 回调、OpenAPI Token |
+| 大模型 | OpenAI 兼容 API，用户级与系统级模型配置 |
+
+### 典型数据流
+
+```text
+招标公告
+  → 招标解析：规范化、章节、字段、条款、风险、蓝图、摘要
+  → 标书生成：大纲确认、素材匹配、流式写作、在线编辑
+  → 标书审核：清单生成、证据定位、人工复核、整改闭环
+  → 导出交付与知识沉淀
+```
 
 ---
 
 ## 项目结构
 
-```
+```text
 bid-engine/
-├── start.sh                      # 本地一键启动（环境预检 + 前后端）
-├── docker-start.sh               # 容器镜像构建与更新
-├── docker-compose.yml            # 基础服务：Redis + Docling + Doc-Converter + MinIO + 采集服务
-├── docker-compose-backend.yaml   # 后端容器编排
-├── docker-compose-frontend.yaml  # 前端容器编排
-│
-├── tender-collection/            # 招标情报采集服务（Python + FastAPI + Playwright + trafilatura）
-│   ├── app/                      # /discover /extract /collect /probe 接口与规范文档模型
-│   ├── recipes/                  # 站点规则（接口 / 列表 / 浏览器三级策略）
-│   └── tests/
-│
-├── bid-engine-backend/           # Go 后端（模块名 bid-engine）
-│   ├── cmd/
-│   │   ├── server/               # 主服务入口
-│   │   ├── db/                   # gorm.io/gen 代码生成
-│   │   └── ...                   # 数据修复 / 回填等运维命令
-│   ├── conf/
-│   │   ├── conf-local.yml        # 本地配置（http_port=1022）
-│   │   ├── conf-container.yml    # 容器配置（8081，挂载为 /service/conf/conf.yml）
-│   │   └── llm-config.yml        # LLM 兜底配置（仅在无可用配置时生效）
-│   ├── lib/common/               # 通用库：config / confoverride / logtool / storage / oss / xls / docx
-│   └── pkg/
-│       ├── handler/              # HTTP 处理器
-│       │   ├── bidanalysisv3/    # 招标解析 V3
-│       │   ├── bidgen/           # 投标文件生成
-│       │   ├── bidreview/        # 投标文件审核
-│       │   ├── material/         # 素材库
-│       │   ├── tenderintel/      # 招标情报站（大厅 / 订阅 / 采集运维 / 情报管理）
-│       │   ├── sysllm/ llmconfig/# 系统级 / 用户级模型配置
-│       │   ├── feishu/           # 飞书登录与绑定
-│       │   └── home/ admin/ user/ feedback/ open/ bidhub/
-│       ├── repo/                 # 数据仓库层
-│       │   ├── bidanalysisv3/    # 解析运行态、文档索引、字段证据、蓝图、删除出箱
-│       │   ├── bidgen/ bidreview/ material/ tenderintel/ sysllm/ home/ feedback/
-│       │   ├── llm/              # LLM 客户端与模型配置解析
-│       │   ├── docling/ converter/ pdf/   # 文档解析与转换适配
-│       │   └── taskqueue/ redis/ oss/ agent/
-│       ├── db/model/ db/query/   # GORM 模型与查询（gorm.io/gen 生成）
-│       ├── router/ middleware/   # 路由注册、鉴权与访问控制
-│       └── entity/ config/ utils/ service/ sms/ llmcfg/
-│
-├── bid-engine-frontend/          # Next.js 前端
-│   ├── app/
-│   │   ├── (auth)/               # 登录 / 注册
-│   │   ├── (main)/               # 认证后工作台
-│   │   │   ├── page.tsx          # 个人工作台
-│   │   │   ├── bid-analysis/     # 招标解析 V3（列表 + 深海智能工作台）
-│   │   │   ├── file-gen/         # 投标文件生成
-│   │   │   ├── bid-audit/        # 投标文件审核（含审核规则库）
-│   │   │   ├── material/         # 素材库（资质 / 业绩 / 模板 / 图片库 / 知识库）
-│   │   │   ├── intel/            # 招标情报站（大厅 / 详情 / 订阅 / 提醒）
-│   │   │   ├── system/           # 模型配置 / 系统模型配置 / 情报管理
-│   │   │   └── file-feedback/    # 意见反馈
-│   │   ├── (plain)/pdf-preview/  # 无壳层的 PDF 预览
-│   │   └── api/[...path]/        # 同源代理到后端
-│   ├── components/               # analysis / audit / file-gen / material / intel / layout / editor
-│   └── service/ hooks/ contexts/ router/ theme/
-│
-├── docs/                         # 设计与技术文档（含库表结构导出 docs/sql/smart-bid.sql）
-└── openspec/                     # 变更提案与规范
+├── README.md                  # 中文说明（默认）
+├── README.en.md               # English documentation
+├── bid-engine-frontend/       # Next.js 前端
+├── bid-engine-backend/        # Go 后端
+├── tender-collection/         # 招标公告采集服务
+├── docs/sql/                  # 数据库表结构与迁移 SQL
+├── images/                    # README 截图与架构图
+├── start.sh                   # 本地前后端一键启动
+├── docker-compose.yml         # 基础服务
+└── docker-compose-*.yaml      # 前后端容器编排
 ```
 
 ---
 
-## 开发规范
+## 开发与验证
 
-- **分支**：`main`（主干 / 生产）、`dev`（开发），两者保持同步
-- **Commit**：`type: 中文描述`（feat / fix / docs / refactor / chore / design）
-- **后端**：`LOCAL_DEV=true` 仅本地使用，import 统一 `bid-engine/` 前缀；改动后至少执行 `go build ./...`
-- **前端**：React Hooks 组件须 `"use client"`，`npm install --legacy-peer-deps`；改动后执行 `npx tsc --noEmit`
-- **配置**：不把内网地址、自定义域名、密钥写进仓库，统一放进 `conf-*.override.yml` 覆盖文件
-- **文案**：面向用户的文案不使用 macOS 输入法专用的直角引号，统一用中文双引号
+```bash
+# 后端
+cd bid-engine-backend
+go build ./...
+
+# 前端
+cd ../bid-engine-frontend
+npm install --legacy-peer-deps
+npx tsc --noEmit
+```
+
+- 分支与提交约定见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+- 安全问题请通过 [SECURITY.md](./SECURITY.md) 描述的私密渠道报告。
+- 修改前端页面布局、UI 渲染效果或组件交互逻辑时，需要按项目规范进行设计审查并至少完成一次编译检查。
+- 修改 GORM 数据模型后，应确认是否需要重新生成 `gorm.io/gen` 查询代码。
+
+---
+
+## 项目状态与已知边界
+
+- 当前定位为本地研发与测试环境；公网生产部署还需要自行配置 HTTPS、反向代理、备份、监控和密钥管理。
+- 本仓库只提供表结构，不附带演示账号或业务数据。
+- 素材产品库等能力仍在持续完善，界面中标记为“规划中”或“开发中”的功能不代表已交付。
+- AI 生成的招标解析、合规审核、风险评估和标书内容仅供参考，提交前必须由专业人员核验。
+- 招标情报来自公开网站，实际投标前应以招标公告和招标文件的官方原文为准。
 
 ---
 
 ## 许可与使用范围
 
-本项目采用 **PolyForm Noncommercial License 1.0.0**，属于源码公开（source-available），**不是** OSI 定义的开源许可。
+本项目采用 **PolyForm Noncommercial License 1.0.0**，属于源码公开（source-available），不是 OSI 定义的开源许可。
 
 | 场景 | 是否允许 |
 |---|---|
-| 个人学习、研究、实验、私有部署、二次开发 | 允许 |
-| 慈善组织、教育机构、公共研究组织、公共安全或健康组织、环保组织、政府机构的非商业使用 | 允许 |
-| 在 main 基础上 Fork、修改、提 PR 参与共建 | 允许 |
-| 对外提供收费服务、集成进商业产品、企业内部经营性使用 | 禁止，需另行取得书面授权 |
+| 个人学习、研究、实验、私有部署、非商业二次开发 | 允许 |
+| 慈善、教育、公共研究、公共安全或健康、环保、政府机构的非商业使用 | 允许 |
+| 在 `main` 基础上 Fork、修改并提交 PR | 允许 |
+| 对外提供收费服务、集成进商业产品、企业内部经营性使用 | 禁止；需取得另行书面授权 |
 
-完整条款见 [LICENSE](./LICENSE)，名称与 Logo 的授权范围见 [NOTICE](./NOTICE)，参与贡献的条款见 [CONTRIBUTING.md](./CONTRIBUTING.md)，安全问题请按 [SECURITY.md](./SECURITY.md) 报告。
+完整条款见 [LICENSE](./LICENSE)，名称与 Logo 授权见 [NOTICE](./NOTICE)。
 
-**免责声明**：本软件按“现状”提供，不附带任何明示或默示担保。AI 生成的招标解析、合规审核与标书文本仅供参考，不构成法律、合规或专业建议，使用前请自行核验。
+**免责声明**：本软件按“现状”提供，不附带任何明示或默示担保。AI 结果不构成法律、合规或专业建议。

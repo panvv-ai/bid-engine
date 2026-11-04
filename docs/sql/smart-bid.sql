@@ -530,7 +530,7 @@ CREATE TABLE `bid_analysis_v3_source_table` (`id` BIGINT NOT NULL AUTO_INCREMENT
 `row_count` INT NOT NULL DEFAULT 0 Comment "表格行数",
 `column_count` INT NOT NULL DEFAULT 0 Comment "表格列数",
 `data_json` JSON NOT NULL Comment "结构化数据JSON",
-`regions_json` JSON NOT NULL DEFAULT 'json_array()' Comment "整表在规范化PDF中的全部页级区域",
+`regions_json` JSON NOT NULL DEFAULT (json_array()) Comment "整表在规范化PDF中的全部页级区域",
 `bbox_left` DECIMAL(12,8) NOT NULL DEFAULT 0.00000000 Comment "归一化左侧坐标",
 `bbox_top` DECIMAL(12,8) NOT NULL DEFAULT 0.00000000 Comment "归一化顶部坐标",
 `bbox_width` DECIMAL(12,8) NOT NULL DEFAULT 0.00000000 Comment "归一化区域宽度",
