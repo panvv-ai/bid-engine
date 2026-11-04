@@ -351,7 +351,7 @@ print_summary() {
     echo -e "  前端               ${CYAN}http://localhost:${FRONTEND_PORT}/signin${NC}"
     echo -e "  后端               ${CYAN}http://localhost:${BACKEND_PORT}${NC}"
     echo ""
-    echo -e "  测试账号: ${BOLD}10000000000 / admin000000!${NC}"
+    echo -e "  首次使用请在上方注册页创建本地账号"
     echo ""
     echo -e "  ${YELLOW}按 Ctrl+C 停止前端和后端服务${NC}"
     echo -e "  Redis / MinIO / Docling / 招标情报采集服务 / Doc-Converter 容器由你自行维护（本脚本不管理），"
