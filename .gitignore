@@ -3,100 +3,72 @@ node_modules/
 .yarn/
 .pnp.*
 
-# Build output
+# Frontend build artifacts
 dist/
 build/
 .next/
 out/
-
-# Frontend build artifacts
 next-env.d.ts
 tsconfig.tsbuildinfo
+
+# Python runtime & virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Environment files
 .env
 .env.local
 .env.*.local
 
-# IDE
+# IDE & OS
 .idea/
 .vscode/
 *.swp
 *.swo
-
-# OS
 .DS_Store
 Thumbs.db
 
-# Logs
+# Logs, cache & temp
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-
-# Cache
 .cache/
 .parcel-cache/
-
-# Test coverage
 coverage/
-
-# Temporary files
 *.tmp
 *.temp
 
-# Go compiled binaries
+# Go backend binaries, runtime & local overrides
 *.exe
 bid-engine-backend/main
 bid-engine-backend/test_config_init
 bid-engine-backend/test_panic
-
-# Backend runtime artifacts
 bid-engine-backend/logs/
 bid-engine-backend/tmp/
-
-# 本地覆盖配置（内网地址、自定义域名等环境相关信息，只保留在本地）
 bid-engine-backend/conf/*.override.yml
-
-# 内部 CI 配置（保留在本地，不入仓库）
 bid-engine-backend/.gitlab-ci.yml
 
-# docs（产品文档默认忽略；V3 的可执行迁移和设计规范纳入版本管理）
+# Docs（仅保留 docs/sql/，其余文档与方案不纳入 Git 追踪）
 docs/*
 !docs/sql/
-docs/sql/*
-!docs/sql/bid_analysis_v3.sql
-!docs/sql/bid_analysis_v3_cutover.sql
-!docs/sql/bid_analysis_v3_indexes.sql
-!docs/sql/bid_analysis_v3_source_table_regions.sql
-!docs/sql/llm_context_budget.sql
-!docs/sql/home_dashboard_indexes.sql
-!docs/sql/tender-intel.sql
-!docs/sql/feishu-import.sql
-!docs/sql/smart-bid.sql
-!docs/design/
-docs/design/*
-!docs/design/deep-sea-workbench.md
-!docs/prototypes/
-docs/prototypes/*
-!docs/prototypes/bid-analysis-v3-review/
-!docs/prototypes/bid-analysis-v3-review/**
+
+# Local AI / Agent / Design tooling artifacts
 .agents/
 .claude/
 .codegraph/
-memory/
-screenshots/
+.hallmark/
+.superpowers/
+.mcp.json
 CLAUDE.md
 MEMORY.md
-.mcp.json
-# Backend runtime temp (PDF conversion etc.)
-bid-engine-backend/tmp/
-design-drafts/
-.mcp.json
-
-# Agent tooling scratch
-.superpowers/
-
-# Hallmark design-agent metadata (at any directory depth)
-.hallmark/
 hallmark/
+memory/
+screenshots/
+design-drafts/
