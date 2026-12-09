@@ -1359,17 +1359,20 @@ PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_09
 -- system_llm_config DDL
 CREATE TABLE `system_llm_config` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主键",
 `name` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "配置名称，便于管理员识别",
+`model_type` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'chat' Comment "模型类型：chat=对话模型，embedding=向量模型",
 `base_url` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "OpenAI 兼容 API 地址",
 `api_key` VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "API Key",
 `model` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "模型名称",
-`endpoint_path` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "补全端点路径，默认 /chat/completions",
+`endpoint_path` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "补全端点路径，默认 /chat/completions 或 /embeddings",
 `context_window_tokens` INT NOT NULL DEFAULT 0 Comment "上下文窗口 token 预算，0=使用默认值",
 `max_output_tokens` INT NOT NULL DEFAULT 0 Comment "单次输出 token 上限，0=使用默认值",
+`embedding_dim` INT NOT NULL DEFAULT 0 Comment "向量维度（仅 embedding 生效，0=由模型决定）",
 `sort` INT NOT NULL DEFAULT 100 Comment "排序值，升序优先；相同取最新创建的一条",
 `create_time` BIGINT NOT NULL DEFAULT 0 Comment "创建时间（秒级时间戳）",
 `update_time` BIGINT NOT NULL DEFAULT 0 Comment "更新时间（秒级时间戳）",
 INDEX `idx_sort_id`(`sort` ASC,`id` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_bin AUTO_INCREMENT = 2 ROW_FORMAT = Dynamic COMMENT = "全局模型配置表（平台级后台任务使用）";
+INDEX `idx_system_llm_config_type_sort`(`model_type` ASC,`sort` ASC,`id` ASC) USING BTREE,
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_bin AUTO_INCREMENT = 2 ROW_FORMAT = Dynamic COMMENT = "全局模型配置表（平台级后台任务与系统向量检索使用）";
 -- task_queue DDL
 CREATE TABLE `task_queue` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT Comment "主键ID",
 `task_type` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL Comment "任务类型，例如：tender_parse",

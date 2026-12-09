@@ -203,6 +203,7 @@ func (s *svcImpl) AddQualification(c *gin.Context) {
 	}
 	s.saveUploadedFiles(c, info.ID, u.UserID, u.CompanyID, files)
 	s.triggerPostCreateAsync(c, info.ID, "qualification", req)
+	s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "qualification", info.ID)
 	handler.SendOKResp(c, map[string]interface{}{"id": info.ID})
 }
 
@@ -232,7 +233,8 @@ func (s *svcImpl) UpdateQualification(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
 		return
 	}
-	if _, err := s.repo.GetQualificationForUser(c.Request.Context(), userID, uri.ID); err != nil {
+	existing, err := s.repo.GetQualificationForUser(c.Request.Context(), userID, uri.ID)
+	if err != nil {
 		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
 		return
 	}
@@ -255,6 +257,7 @@ func (s *svcImpl) UpdateQualification(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "更新失败", nil)
 		return
 	}
+	s.syncMaterialIndexAsync(existing.CompanyID, userID, "qualification", uri.ID)
 	handler.SendOKResp(c, nil)
 }
 
@@ -265,7 +268,8 @@ func (s *svcImpl) DeleteQualification(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
 		return
 	}
-	if _, err := s.repo.GetQualificationForUser(c.Request.Context(), userID, uri.ID); err != nil {
+	existing, err := s.repo.GetQualificationForUser(c.Request.Context(), userID, uri.ID)
+	if err != nil {
 		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
 		return
 	}
@@ -278,6 +282,7 @@ func (s *svcImpl) DeleteQualification(c *gin.Context) {
 	}
 	s.deleteMaterialObjectKeys(c, result.ObjectKeys)
 	s.deleteMaterialPreviewCaches(c, uri.ID, fileIDs)
+	s.deleteMaterialIndexAsync(existing.CompanyID, userID, "qualification", uri.ID)
 	handler.SendOKResp(c, nil)
 }
 
@@ -316,6 +321,7 @@ func (s *svcImpl) AddPerformance(c *gin.Context) {
 	}
 	s.saveUploadedFiles(c, info.ID, u.UserID, u.CompanyID, files)
 	s.triggerPostCreateAsync(c, info.ID, "performance", req)
+	s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "performance", info.ID)
 	handler.SendOKResp(c, map[string]interface{}{"id": info.ID})
 }
 
@@ -345,7 +351,8 @@ func (s *svcImpl) UpdatePerformance(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
 		return
 	}
-	if _, err := s.repo.GetPerformanceForUser(c.Request.Context(), userID, uri.ID); err != nil {
+	existing, err := s.repo.GetPerformanceForUser(c.Request.Context(), userID, uri.ID)
+	if err != nil {
 		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
 		return
 	}
@@ -368,6 +375,7 @@ func (s *svcImpl) UpdatePerformance(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "更新失败", nil)
 		return
 	}
+	s.syncMaterialIndexAsync(existing.CompanyID, userID, "performance", uri.ID)
 	handler.SendOKResp(c, nil)
 }
 
@@ -378,7 +386,8 @@ func (s *svcImpl) DeletePerformance(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
 		return
 	}
-	if _, err := s.repo.GetPerformanceForUser(c.Request.Context(), userID, uri.ID); err != nil {
+	existing, err := s.repo.GetPerformanceForUser(c.Request.Context(), userID, uri.ID)
+	if err != nil {
 		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
 		return
 	}
@@ -391,6 +400,7 @@ func (s *svcImpl) DeletePerformance(c *gin.Context) {
 	}
 	s.deleteMaterialObjectKeys(c, result.ObjectKeys)
 	s.deleteMaterialPreviewCaches(c, uri.ID, fileIDs)
+	s.deleteMaterialIndexAsync(existing.CompanyID, userID, "performance", uri.ID)
 	handler.SendOKResp(c, nil)
 }
 
@@ -428,6 +438,7 @@ func (s *svcImpl) AddTemplate(c *gin.Context) {
 		return
 	}
 	s.saveUploadedFiles(c, info.ID, u.UserID, u.CompanyID, files)
+	s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "template", info.ID)
 	handler.SendOKResp(c, map[string]interface{}{"id": info.ID})
 }
 
@@ -457,7 +468,8 @@ func (s *svcImpl) UpdateTemplate(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
 		return
 	}
-	if _, err := s.repo.GetTemplateForUser(c.Request.Context(), userID, uri.ID); err != nil {
+	existing, err := s.repo.GetTemplateForUser(c.Request.Context(), userID, uri.ID)
+	if err != nil {
 		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
 		return
 	}
@@ -480,6 +492,7 @@ func (s *svcImpl) UpdateTemplate(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "更新失败", nil)
 		return
 	}
+	s.syncMaterialIndexAsync(existing.CompanyID, userID, "template", uri.ID)
 	handler.SendOKResp(c, nil)
 }
 
@@ -490,7 +503,8 @@ func (s *svcImpl) DeleteTemplate(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
 		return
 	}
-	if _, err := s.repo.GetTemplateForUser(c.Request.Context(), userID, uri.ID); err != nil {
+	existing, err := s.repo.GetTemplateForUser(c.Request.Context(), userID, uri.ID)
+	if err != nil {
 		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
 		return
 	}
@@ -503,6 +517,7 @@ func (s *svcImpl) DeleteTemplate(c *gin.Context) {
 	}
 	s.deleteMaterialObjectKeys(c, result.ObjectKeys)
 	s.deleteMaterialPreviewCaches(c, uri.ID, fileIDs)
+	s.deleteMaterialIndexAsync(existing.CompanyID, userID, "template", uri.ID)
 	handler.SendOKResp(c, nil)
 }
 
@@ -896,12 +911,7 @@ func (s *svcImpl) AddFile(c *gin.Context) {
 		go s.asyncFillImageNameDescByMaterialID(ac, uri.ID)
 	}
 	if summary.Type == "qualification" || summary.Type == "performance" {
-		rid := entity.GetRequestIDForGo(c)
-		ac := c.Copy()
-		if rid != "" {
-			entity.SetRequestID(ac, rid)
-		}
-		go s.asyncRunOcr(ac, uri.ID)
+		s.startAsyncOcr(c, uri.ID, summary.Type)
 	}
 	handler.SendOKResp(c, map[string]interface{}{"file_id": lastDocFileID})
 }
@@ -2046,10 +2056,10 @@ func (s *svcImpl) saveUploadedFiles(c *gin.Context, materialID int64, userID int
 	}
 }
 
-// triggerPostCreateAsync 触发创建后的异步任务（OCR 等）
+// triggerPostCreateAsync 触发创建后的异步任务（Docling OCR + 结构化提取 + 向量回写）
 func (s *svcImpl) triggerPostCreateAsync(c *gin.Context, materialID int64, materialType string, req entity.MaterialAddReq) {
 	if materialType == "qualification" || materialType == "performance" {
-		go s.asyncRunOcr(c, materialID)
+		s.startAsyncOcr(c, materialID, materialType)
 	}
 }
 

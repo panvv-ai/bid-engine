@@ -86,6 +86,12 @@ type Service interface {
 	ListTemplates(c *gin.Context, param ListParam) ([]*entity.MaterialListItem, int64, error)
 	UpdateTemplateForUser(ctx context.Context, userID, id int64, fields map[string]interface{}) error
 	DeleteTemplateForUser(ctx context.Context, userID, id int64) error
+
+	// 向量索引派生快照查询（非 Gin context，无 N+1）
+	GetMaterialIndexSnapshot(ctx context.Context, materialType string, materialID int64) (*MaterialIndexSnapshot, error)
+	ListUserMaterialSnapshots(ctx context.Context, userID int64, materialType string) ([]*MaterialIndexSnapshot, error)
+	ListUserMaterialSnapshotsByIDs(ctx context.Context, userID int64, materialType string, ids []int64) ([]*MaterialIndexSnapshot, error)
+	DeleteOcrResultsByFileIDs(ctx context.Context, materialID int64, fileIDs []int64) error
 }
 
 var (

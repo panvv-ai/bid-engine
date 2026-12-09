@@ -323,12 +323,14 @@ export interface IntelMatchOverview {
 export interface SystemLLMConfig {
   id: number;
   name: string;
+  model_type: "chat" | "embedding";
   base_url: string;
   api_key: string;
   model: string;
   endpoint_path: string;
   context_window_tokens: number;
   max_output_tokens: number;
+  embedding_dim: number;
   sort: number;
   complete: boolean;
   update_time: string;

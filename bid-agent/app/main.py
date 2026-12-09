@@ -1,0 +1,60 @@
+"""bid-agent FastAPI 主入口。"""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, status
+from fastapi.responses import JSONResponse
+
+from app.config import get_settings
+from app.core.persistence import PersistenceManager
+from app.indexing.router import router as indexing_router
+
+settings = get_settings()
+logging.basicConfig(
+    level=getattr(logging, settings.log_level.upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    persistence = PersistenceManager(settings)
+    app.state.persistence = persistence
+    await persistence.startup()
+    try:
+        yield
+    finally:
+        await persistence.shutdown()
+
+
+app = FastAPI(
+    title="BidEngine AI Agent Service (bid-agent)",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+app.include_router(indexing_router)
+
+
+@app.get("/healthz")
+async def healthz() -> JSONResponse:
+    persistence: PersistenceManager | None = getattr(app.state, "persistence", None)
+    checks = await persistence.ping() if persistence is not None else {
+        "postgres": False,
+        "checkpointer": False,
+        "store": False,
+    }
+    healthy = all(checks.values())
+    code = status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE
+    return JSONResponse(
+        status_code=code,
+        content={
+            "status": "ok" if healthy else "degraded",
+            "service": "bid-agent",
+            "checks": checks,
+        },
+    )

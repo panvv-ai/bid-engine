@@ -10,12 +10,14 @@ const TableNameSystemLlmConfig = "system_llm_config"
 type SystemLlmConfig struct {
 	ID                  int64  `gorm:"column:id;primaryKey;autoIncrement:true" json:"id"`                  // 主键
 	Name                string `gorm:"column:name;not null" json:"name"`                                   // 配置名称，便于管理员识别
+	ModelType           string `gorm:"column:model_type;not null;default:chat" json:"model_type"`          // 模型类型：chat=对话模型，embedding=向量模型
 	BaseURL             string `gorm:"column:base_url;not null" json:"base_url"`                           // OpenAI 兼容 API 地址
 	APIKey              string `gorm:"column:api_key;not null" json:"api_key"`                             // API Key
 	Model               string `gorm:"column:model;not null" json:"model"`                                 // 模型名称
 	EndpointPath        string `gorm:"column:endpoint_path;not null" json:"endpoint_path"`                 // 补全端点路径，默认 /chat/completions
 	ContextWindowTokens int32  `gorm:"column:context_window_tokens;not null" json:"context_window_tokens"` // 上下文窗口 token 预算，0=使用默认值
 	MaxOutputTokens     int32  `gorm:"column:max_output_tokens;not null" json:"max_output_tokens"`         // 单次输出 token 上限，0=使用默认值
+	EmbeddingDim        int32  `gorm:"column:embedding_dim;not null" json:"embedding_dim"`                 // 向量维度（仅 embedding 生效，0=由模型决定）
 	Sort                int32  `gorm:"column:sort;not null;default:100" json:"sort"`                       // 排序值，升序优先；相同取最新创建的一条
 	CreateTime          int64  `gorm:"column:create_time;not null" json:"create_time"`                     // 创建时间（秒级时间戳）
 	UpdateTime          int64  `gorm:"column:update_time;not null" json:"update_time"`                     // 更新时间（秒级时间戳）

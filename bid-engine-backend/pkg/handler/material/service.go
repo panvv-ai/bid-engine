@@ -7,11 +7,14 @@ import (
 	"go.uber.org/zap"
 
 	"bid-engine/pkg/repo/agent"
-	repoLLM "bid-engine/pkg/repo/llm"
+	"bid-engine/pkg/repo/agentclient"
+	"bid-engine/pkg/repo/converter"
 	"bid-engine/pkg/repo/docling"
+	repoLLM "bid-engine/pkg/repo/llm"
 	"bid-engine/pkg/repo/material"
 	"bid-engine/pkg/repo/oss"
 	repoPDF "bid-engine/pkg/repo/pdf"
+	repoSysLLM "bid-engine/pkg/repo/sysllm"
 	"bid-engine/lib/common/logtool"
 )
 
@@ -63,28 +66,37 @@ type Service interface {
 	// OCR 解析相关
 	GetOcrResults(c *gin.Context)
 	RetryOcr(c *gin.Context)
+
+	// 企业素材向量索引重建（Stage 0）
+	RebuildMaterialIndex(c *gin.Context)
 }
 
 type svcImpl struct {
-	logger     *zap.SugaredLogger
-	repo       material.Service
-	oss        oss.Service
-	agentModel agent.Service
-	pdf        repoPDF.Service
-	llm        repoLLM.Service
-	docling    docling.Service
+	logger      *zap.SugaredLogger
+	repo        material.Service
+	oss         oss.Service
+	agentModel  agent.Service
+	pdf         repoPDF.Service
+	llm         repoLLM.Service
+	docling     docling.Service
+	converter   converter.Service
+	sysllm      repoSysLLM.Service
+	agentClient agentclient.Client
 }
 
 func GetInstance() Service {
 	once.Do(func() {
 		instance = &svcImpl{
-			logger:     logtool.GetLogger().Sugar(),
-			repo:       material.GetInstance(),
-			oss:        oss.GetInstance(),
-			agentModel: agent.GetInstance(),
-			pdf:        repoPDF.GetInstance(),
-			llm:        repoLLM.GetInstance(),
-		docling:    docling.GetInstance(),
+			logger:      logtool.GetLogger().Sugar(),
+			repo:        material.GetInstance(),
+			oss:         oss.GetInstance(),
+			agentModel:  agent.GetInstance(),
+			pdf:         repoPDF.GetInstance(),
+			llm:         repoLLM.GetInstance(),
+			docling:     docling.GetInstance(),
+			converter:   converter.GetInstance(),
+			sysllm:      repoSysLLM.GetInstance(),
+			agentClient: agentclient.GetInstance(),
 		}
 	})
 	return instance

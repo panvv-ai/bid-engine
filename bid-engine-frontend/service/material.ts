@@ -313,6 +313,14 @@ const useMaterialOcrRetry = () => {
   return { ocrRetryLoading: loading, fetchOcrRetry: fetchRetry };
 };
 
+const useMaterialIndexRebuild = () => {
+  const [{ loading }, fetchRebuild] = useAxios(
+    { url: "/material/index/rebuild", method: "POST" },
+    { manual: true },
+  );
+  return { rebuildLoading: loading, fetchRebuild };
+};
+
 export {
   useMaterialTypes,
   useMaterialCompanies,
@@ -334,6 +342,7 @@ export {
   useMaterialGalleryMove,
   useMaterialOcrResults,
   useMaterialOcrRetry,
+  useMaterialIndexRebuild,
   useQualificationList,
   usePerformanceList,
   useTemplateList,

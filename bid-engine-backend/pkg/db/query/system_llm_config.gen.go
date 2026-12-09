@@ -29,12 +29,14 @@ func newSystemLlmConfig(db *gorm.DB, opts ...gen.DOOption) systemLlmConfig {
 	_systemLlmConfig.ALL = field.NewAsterisk(tableName)
 	_systemLlmConfig.ID = field.NewInt64(tableName, "id")
 	_systemLlmConfig.Name = field.NewString(tableName, "name")
+	_systemLlmConfig.ModelType = field.NewString(tableName, "model_type")
 	_systemLlmConfig.BaseURL = field.NewString(tableName, "base_url")
 	_systemLlmConfig.APIKey = field.NewString(tableName, "api_key")
 	_systemLlmConfig.Model = field.NewString(tableName, "model")
 	_systemLlmConfig.EndpointPath = field.NewString(tableName, "endpoint_path")
 	_systemLlmConfig.ContextWindowTokens = field.NewInt32(tableName, "context_window_tokens")
 	_systemLlmConfig.MaxOutputTokens = field.NewInt32(tableName, "max_output_tokens")
+	_systemLlmConfig.EmbeddingDim = field.NewInt32(tableName, "embedding_dim")
 	_systemLlmConfig.Sort = field.NewInt32(tableName, "sort")
 	_systemLlmConfig.CreateTime = field.NewInt64(tableName, "create_time")
 	_systemLlmConfig.UpdateTime = field.NewInt64(tableName, "update_time")
@@ -50,12 +52,14 @@ type systemLlmConfig struct {
 	ALL                 field.Asterisk
 	ID                  field.Int64  // 主键
 	Name                field.String // 配置名称，便于管理员识别
+	ModelType           field.String // 模型类型：chat=对话模型，embedding=向量模型
 	BaseURL             field.String // OpenAI 兼容 API 地址
 	APIKey              field.String // API Key
 	Model               field.String // 模型名称
 	EndpointPath        field.String // 补全端点路径，默认 /chat/completions
 	ContextWindowTokens field.Int32  // 上下文窗口 token 预算，0=使用默认值
 	MaxOutputTokens     field.Int32  // 单次输出 token 上限，0=使用默认值
+	EmbeddingDim        field.Int32  // 向量维度（仅 embedding 生效，0=由模型决定）
 	Sort                field.Int32  // 排序值，升序优先；相同取最新创建的一条
 	CreateTime          field.Int64  // 创建时间（秒级时间戳）
 	UpdateTime          field.Int64  // 更新时间（秒级时间戳）
@@ -77,12 +81,14 @@ func (s *systemLlmConfig) updateTableName(table string) *systemLlmConfig {
 	s.ALL = field.NewAsterisk(table)
 	s.ID = field.NewInt64(table, "id")
 	s.Name = field.NewString(table, "name")
+	s.ModelType = field.NewString(table, "model_type")
 	s.BaseURL = field.NewString(table, "base_url")
 	s.APIKey = field.NewString(table, "api_key")
 	s.Model = field.NewString(table, "model")
 	s.EndpointPath = field.NewString(table, "endpoint_path")
 	s.ContextWindowTokens = field.NewInt32(table, "context_window_tokens")
 	s.MaxOutputTokens = field.NewInt32(table, "max_output_tokens")
+	s.EmbeddingDim = field.NewInt32(table, "embedding_dim")
 	s.Sort = field.NewInt32(table, "sort")
 	s.CreateTime = field.NewInt64(table, "create_time")
 	s.UpdateTime = field.NewInt64(table, "update_time")
@@ -110,15 +116,17 @@ func (s *systemLlmConfig) GetFieldByName(fieldName string) (field.OrderExpr, boo
 }
 
 func (s *systemLlmConfig) fillFieldMap() {
-	s.fieldMap = make(map[string]field.Expr, 11)
+	s.fieldMap = make(map[string]field.Expr, 13)
 	s.fieldMap["id"] = s.ID
 	s.fieldMap["name"] = s.Name
+	s.fieldMap["model_type"] = s.ModelType
 	s.fieldMap["base_url"] = s.BaseURL
 	s.fieldMap["api_key"] = s.APIKey
 	s.fieldMap["model"] = s.Model
 	s.fieldMap["endpoint_path"] = s.EndpointPath
 	s.fieldMap["context_window_tokens"] = s.ContextWindowTokens
 	s.fieldMap["max_output_tokens"] = s.MaxOutputTokens
+	s.fieldMap["embedding_dim"] = s.EmbeddingDim
 	s.fieldMap["sort"] = s.Sort
 	s.fieldMap["create_time"] = s.CreateTime
 	s.fieldMap["update_time"] = s.UpdateTime

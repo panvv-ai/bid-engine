@@ -34,6 +34,8 @@ type Service interface {
 	LlmConfigAvailable(ctx context.Context, module string) error
 	// TestConnection 使用提交的配置做一次真实连通性测试（不落库、不写用量记录；测试专用错误分类）
 	TestConnection(ctx context.Context, cfg *ProviderConfig, prompt string, timeout time.Duration) (*TestResult, error)
+	// TestEmbeddingConnection 对 OpenAI 兼容 /embeddings 端点执行连通性与维度探测
+	TestEmbeddingConnection(ctx context.Context, baseURL, endpointPath, apiKey, modelName string, dimensions int, timeout time.Duration) (*EmbeddingTestResult, error)
 	// ChatOnceWithConfig 使用外部传入的配置（如 system_llm_config）直接发起一次对话补全。
 	// 与用户配置无关，供平台级后台任务使用。
 	ChatOnceWithConfig(ctx context.Context, cfg *ProviderConfig, req *ChatRequest) (*ChatResult, error)

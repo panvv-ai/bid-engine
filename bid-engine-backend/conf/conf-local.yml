@@ -107,6 +107,12 @@ tender_intel:
   # 自动采集节奏存放于 tender_intel_collect_schedule 表，由“系统管理 → 招标情报管理 → 采集任务配置”维护
   # （默认每天 06:00，保存后热生效，无需重启后端）
 
+# ===== LangGraph AI 编排服务（bid-agent）=====
+bid_agent:
+  base_url: http://127.0.0.1:5012
+  internal_token: bid-engine-local-agent-token
+  timeout_sec: 180
+
 # ===== 标书正文生成并发与事件流 =====
 bid_generation:
   default_user_concurrency: 10

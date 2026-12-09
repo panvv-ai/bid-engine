@@ -17,12 +17,14 @@ import (
 type itemView struct {
 	ID                  int64  `json:"id"`
 	Name                string `json:"name"`
+	ModelType           string `json:"model_type"`
 	BaseURL             string `json:"base_url"`
 	APIKey              string `json:"api_key"`
 	Model               string `json:"model"`
 	EndpointPath        string `json:"endpoint_path"`
 	ContextWindowTokens int32  `json:"context_window_tokens"`
 	MaxOutputTokens     int32  `json:"max_output_tokens"`
+	EmbeddingDim        int32  `json:"embedding_dim"`
 	Sort                int32  `json:"sort"`
 	Complete            bool   `json:"complete"`
 	UpdateTime          string `json:"update_time"`
@@ -31,24 +33,27 @@ type itemView struct {
 // itemRequest 新增 / 修改请求体。
 type itemRequest struct {
 	Name                string `json:"name"`
+	ModelType           string `json:"model_type"`
 	BaseURL             string `json:"base_url"`
 	APIKey              string `json:"api_key"`
 	Model               string `json:"model"`
 	EndpointPath        string `json:"endpoint_path"`
 	ContextWindowTokens int32  `json:"context_window_tokens"`
 	MaxOutputTokens     int32  `json:"max_output_tokens"`
+	EmbeddingDim        int32  `json:"embedding_dim"`
 	Sort                int32  `json:"sort"`
 }
 
-// List 配置列表。
+// List 配置列表（支持可选 query 参数 model_type=chat|embedding）。
 func (s *svcImpl) List(c *gin.Context) {
 	if !requireSuperAdmin(c) {
 		return
 	}
 	logger := s.logger.With(entity.Ctx(c)...)
-	items, err := s.repo.List(c.Request.Context())
+	modelType := strings.TrimSpace(c.Query("model_type"))
+	items, err := s.repo.ListByType(c.Request.Context(), modelType)
 	if err != nil {
-		logger.Warnw("查询全局模型配置失败", "err", err)
+		logger.Warnw("查询全局模型配置失败", "model_type", modelType, "err", err)
 		handler.SendNormalResp(c, entity.ErrCodeDBRead, "查询全局模型配置失败", nil)
 		return
 	}
@@ -59,11 +64,27 @@ func (s *svcImpl) List(c *gin.Context) {
 	handler.SendOKResp(c, out)
 }
 
-// Resolve 返回当前生效的配置（脱敏）。
+// Resolve 返回当前生效的配置（脱敏），支持 ?model_type=embedding 查询系统级向量模型。
 func (s *svcImpl) Resolve(c *gin.Context) {
 	if !requireSuperAdmin(c) {
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(c.Query("model_type")), sysllm.ModelTypeEmbedding) {
+		_, item, err := s.repo.ResolveEmbedding(c.Request.Context())
+		if err != nil || item == nil {
+			handler.SendOKResp(c, map[string]any{
+				"source":  "none",
+				"message": "当前尚未配置可用的系统级向量模型（Embedding）",
+			})
+			return
+		}
+		handler.SendOKResp(c, map[string]any{
+			"source": "database",
+			"item":   toItemView(item),
+		})
+		return
+	}
+
 	_, item, err := s.repo.Resolve(c.Request.Context())
 	if err != nil {
 		handler.SendOKResp(c, map[string]any{
@@ -73,7 +94,6 @@ func (s *svcImpl) Resolve(c *gin.Context) {
 		return
 	}
 	if item == nil {
-		// 命中配置文件兜底
 		handler.SendOKResp(c, map[string]any{
 			"source":  "config_file",
 			"message": "当前使用 conf/llm-config.yml 中的默认模型",
@@ -97,18 +117,40 @@ func (s *svcImpl) Create(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, "参数错误", nil)
 		return
 	}
+	if strings.TrimSpace(req.APIKey) != "" {
+		if errMsg := validateASCIIField("API Key", req.APIKey); errMsg != "" {
+			handler.SendNormalResp(c, entity.ErrCodeParam, errMsg, nil)
+			return
+		}
+	}
+	if strings.TrimSpace(req.BaseURL) != "" {
+		if errMsg := validateASCIIField("API 地址", req.BaseURL); errMsg != "" {
+			handler.SendNormalResp(c, entity.ErrCodeParam, errMsg, nil)
+			return
+		}
+	}
 	if strings.TrimSpace(req.BaseURL) == "" || strings.TrimSpace(req.APIKey) == "" || strings.TrimSpace(req.Model) == "" {
 		handler.SendNormalResp(c, entity.ErrCodeParam, "base_url / api_key / model 均为必填", nil)
 		return
 	}
+	if errMsg := validateASCIIField("API Key", req.APIKey); errMsg != "" {
+		handler.SendNormalResp(c, entity.ErrCodeParam, errMsg, nil)
+		return
+	}
+	if errMsg := validateASCIIField("API 地址", req.BaseURL); errMsg != "" {
+		handler.SendNormalResp(c, entity.ErrCodeParam, errMsg, nil)
+		return
+	}
 	item := &model.SystemLlmConfig{
 		Name:                strings.TrimSpace(req.Name),
+		ModelType:           sysllm.NormalizeModelType(req.ModelType),
 		BaseURL:             strings.TrimSpace(req.BaseURL),
 		APIKey:              strings.TrimSpace(req.APIKey),
 		Model:               strings.TrimSpace(req.Model),
 		EndpointPath:        strings.TrimSpace(req.EndpointPath),
 		ContextWindowTokens: req.ContextWindowTokens,
 		MaxOutputTokens:     req.MaxOutputTokens,
+		EmbeddingDim:        req.EmbeddingDim,
 		Sort:                req.Sort,
 	}
 	if item.Sort == 0 {
@@ -138,15 +180,29 @@ func (s *svcImpl) Update(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, "参数错误", nil)
 		return
 	}
+	if strings.TrimSpace(req.APIKey) != "" {
+		if errMsg := validateASCIIField("API Key", req.APIKey); errMsg != "" {
+			handler.SendNormalResp(c, entity.ErrCodeParam, errMsg, nil)
+			return
+		}
+	}
+	if strings.TrimSpace(req.BaseURL) != "" {
+		if errMsg := validateASCIIField("API 地址", req.BaseURL); errMsg != "" {
+			handler.SendNormalResp(c, entity.ErrCodeParam, errMsg, nil)
+			return
+		}
+	}
 	item := &model.SystemLlmConfig{
 		ID:                  id,
 		Name:                strings.TrimSpace(req.Name),
+		ModelType:           strings.TrimSpace(req.ModelType),
 		BaseURL:             strings.TrimSpace(req.BaseURL),
 		APIKey:              strings.TrimSpace(req.APIKey),
 		Model:               strings.TrimSpace(req.Model),
 		EndpointPath:        strings.TrimSpace(req.EndpointPath),
 		ContextWindowTokens: req.ContextWindowTokens,
 		MaxOutputTokens:     req.MaxOutputTokens,
+		EmbeddingDim:        req.EmbeddingDim,
 		Sort:                req.Sort,
 	}
 	if err := s.repo.Update(c.Request.Context(), item); err != nil {
@@ -202,7 +258,7 @@ func (s *svcImpl) Reorder(c *gin.Context) {
 	handler.SendOKResp(c, map[string]any{"ids": req.IDs})
 }
 
-// TestConnection 连通性测试：可以直接测试已保存的配置（id），也可以测试提交的临时配置。
+// TestConnection 连通性测试：支持 chat 对话模型与 embedding 向量模型。
 func (s *svcImpl) TestConnection(c *gin.Context) {
 	if !requireSuperAdmin(c) {
 		return
@@ -210,12 +266,14 @@ func (s *svcImpl) TestConnection(c *gin.Context) {
 	var req struct {
 		ID                  int64  `json:"id"`
 		Name                string `json:"name"`
+		ModelType           string `json:"model_type"`
 		BaseURL             string `json:"base_url"`
 		APIKey              string `json:"api_key"`
 		Model               string `json:"model"`
 		EndpointPath        string `json:"endpoint_path"`
 		ContextWindowTokens int32  `json:"context_window_tokens"`
 		MaxOutputTokens     int32  `json:"max_output_tokens"`
+		EmbeddingDim        int32  `json:"embedding_dim"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		handler.SendNormalResp(c, entity.ErrCodeParam, "参数错误", nil)
@@ -230,6 +288,9 @@ func (s *svcImpl) TestConnection(c *gin.Context) {
 			return
 		}
 		cfg = saved
+		if strings.TrimSpace(req.ModelType) != "" {
+			cfg.ModelType = sysllm.NormalizeModelType(req.ModelType)
+		}
 		if strings.TrimSpace(req.APIKey) != "" {
 			cfg.APIKey = strings.TrimSpace(req.APIKey)
 		}
@@ -242,16 +303,59 @@ func (s *svcImpl) TestConnection(c *gin.Context) {
 		if strings.TrimSpace(req.EndpointPath) != "" {
 			cfg.EndpointPath = strings.TrimSpace(req.EndpointPath)
 		}
+		if req.EmbeddingDim > 0 {
+			cfg.EmbeddingDim = req.EmbeddingDim
+		}
 	} else {
 		cfg = &model.SystemLlmConfig{
 			Name:                strings.TrimSpace(req.Name),
+			ModelType:           sysllm.NormalizeModelType(req.ModelType),
 			BaseURL:             strings.TrimSpace(req.BaseURL),
 			APIKey:              strings.TrimSpace(req.APIKey),
 			Model:               strings.TrimSpace(req.Model),
 			EndpointPath:        strings.TrimSpace(req.EndpointPath),
 			ContextWindowTokens: req.ContextWindowTokens,
 			MaxOutputTokens:     req.MaxOutputTokens,
+			EmbeddingDim:        req.EmbeddingDim,
 		}
+	}
+
+	if errMsg := validateASCIIField("API Key", cfg.APIKey); errMsg != "" {
+		handler.SendNormalResp(c, entity.ErrCodeParam, errMsg, nil)
+		return
+	}
+	if errMsg := validateASCIIField("API 地址", cfg.BaseURL); errMsg != "" {
+		handler.SendNormalResp(c, entity.ErrCodeParam, errMsg, nil)
+		return
+	}
+
+	if sysllm.NormalizeModelType(cfg.ModelType) == sysllm.ModelTypeEmbedding {
+		embCfg := s.repo.ToEmbeddingConfig(cfg)
+		res, err := s.llm.TestEmbeddingConnection(
+			c.Request.Context(),
+			embCfg.BaseURL,
+			embCfg.EndpointPath,
+			embCfg.APIKey,
+			embCfg.Model,
+			embCfg.Dimensions,
+			20*time.Second,
+		)
+		if err != nil {
+			s.logger.Warnw("系统 Embedding 模型连通性测试失败", append(entity.Ctx(c), "err", err)...)
+			handler.SendNormalResp(c, entity.ErrCodeGeneral, "连通性测试失败："+err.Error(), map[string]any{
+				"ok":    false,
+				"error": err.Error(),
+			})
+			return
+		}
+		handler.SendOKResp(c, map[string]any{
+			"ok":         true,
+			"model_type": sysllm.ModelTypeEmbedding,
+			"model":      res.Model,
+			"dimensions": res.Dimensions,
+			"latency_ms": res.Latency.Milliseconds(),
+		})
+		return
 	}
 
 	result, err := s.llm.TestConnection(c.Request.Context(), s.repo.ToProviderConfig(cfg), "", 20*time.Second)
@@ -265,6 +369,7 @@ func (s *svcImpl) TestConnection(c *gin.Context) {
 	}
 	handler.SendOKResp(c, map[string]any{
 		"ok":         true,
+		"model_type": sysllm.ModelTypeChat,
 		"model":      result.Model,
 		"latency_ms": result.Latency.Milliseconds(),
 		"reply":      result.Reply,
@@ -287,12 +392,14 @@ func toItemView(item *model.SystemLlmConfig) itemView {
 	return itemView{
 		ID:                  item.ID,
 		Name:                item.Name,
+		ModelType:           sysllm.NormalizeModelType(item.ModelType),
 		BaseURL:             item.BaseURL,
 		APIKey:              maskAPIKey(item.APIKey),
 		Model:               item.Model,
 		EndpointPath:        item.EndpointPath,
 		ContextWindowTokens: item.ContextWindowTokens,
 		MaxOutputTokens:     item.MaxOutputTokens,
+		EmbeddingDim:        item.EmbeddingDim,
 		Sort:                item.Sort,
 		Complete:            sysllm.IsComplete(item),
 		UpdateTime:          formatUnix(item.UpdateTime),
@@ -316,4 +423,15 @@ func formatUnix(ts int64) string {
 		return ""
 	}
 	return time.Unix(ts, 0).Format("2006-01-02 15:04:05")
+}
+
+// validateASCIIField 校验 API Key / Base URL 仅包含可见 ASCII 字符，防止误粘贴“key：”等中文前缀或换行导致请求失败。
+func validateASCIIField(label, raw string) string {
+	val := strings.TrimSpace(raw)
+	for _, r := range val {
+		if r < 0x21 || r > 0x7e {
+			return label + "包含中文字符、全角符号或空白字符，请仅填写纯英文/符号内容（例如直接填写 sk- 开头的密钥，不要附带“key：”等前缀）"
+		}
+	}
+	return ""
 }

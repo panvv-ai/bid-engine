@@ -169,7 +169,7 @@ preflight_check() {
         local missing=""
         local names
         names=$(docker ps --format '{{.Names}}')
-        for c in redis minio docling doc-converter tender-intel-collector; do
+        for c in redis minio docling doc-converter tender-intel-collector agent-postgres bid-agent; do
             if ! echo "$names" | grep -qx "$c"; then
                 missing="$missing $c"
             fi
@@ -178,7 +178,7 @@ preflight_check() {
             print_warn "基础容器未运行:${missing}（仅提醒，脚本不启动）"
             print_warn "如需启动: docker compose -f docker-compose.yml up -d"
         else
-            print_ok "基础容器 Redis / MinIO / Docling / 招标情报采集服务 / Doc-Converter 均在运行（脚本不管理，保持现状）"
+            print_ok "基础容器 Redis / MinIO / Docling / 招标情报采集服务 / Doc-Converter / Agent-Postgres / Bid-Agent 均在运行（脚本不管理，保持现状）"
         fi
     fi
 

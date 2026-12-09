@@ -7,7 +7,7 @@ import {
   ModalFooter, ModalCloseButton, FormControl, FormLabel, Input, Image,
   Textarea, SimpleGrid, Badge,
 } from "@chakra-ui/react";
-import { AddIcon, DeleteIcon, EditIcon, CloseIcon } from "@chakra-ui/icons";
+import { AddIcon, DeleteIcon, EditIcon, CloseIcon, RepeatIcon } from "@chakra-ui/icons";
 import { useRouter } from "next/navigation";
 import { usePagination } from "@ajna/pagination";
 
@@ -15,6 +15,7 @@ import CommonForm from "@/components/common-form";
 import TableFooter from "@/components/common/table-footer";
 import DeleteConfirmModal from "@/components/common/delete-confirm-modal";
 import { useCustomToast } from "@/hooks/useCustomToast";
+import { useMaterialIndexRebuild } from "@/service/material";
 import { toFormData } from "@/utils";
 import type { FormItemType } from "@/components/common-form";
 import {
@@ -67,6 +68,8 @@ export default function MaterialTypeListPage(props: TypeListPageProps) {
 
   const showToast = useCustomToast();
   const router = useRouter();
+  const { rebuildLoading, fetchRebuild } = useMaterialIndexRebuild();
+  const [rebuildingId, setRebuildingId] = useState<number | null>(null);
 
   const { currentPage, setCurrentPage, setPageSize, pageSize, pagesCount, pages } = usePagination({
     total: 0,
@@ -134,6 +137,41 @@ export default function MaterialTypeListPage(props: TypeListPageProps) {
     setModalOpen(true);
   };
 
+  const handleRebuildOneIndex = useCallback(
+    async (row: any) => {
+      if (!row?.id) return;
+      setRebuildingId(row.id);
+      try {
+        const res: any = await fetchRebuild({
+          data: { material_type: type, material_ids: [row.id] },
+        });
+        if (res?.data?.code === 0) {
+          const d = res?.data?.data || {};
+          const dimText = d.embedding_dim ? `（维度 ${d.embedding_dim}）` : "";
+          showToast({
+            title: `“${row.name || "该素材"}”向量索引已更新${dimText}`,
+            status: "success",
+          });
+          return;
+        }
+        showToast({
+          title: res?.data?.message || "重建该素材向量索引失败",
+          status: "error",
+        });
+      } catch (err: any) {
+        showToast({
+          title:
+            err?.response?.data?.message ||
+            "重建该素材向量索引失败，请检查向量模型与服务状态",
+          status: "error",
+        });
+      } finally {
+        setRebuildingId(null);
+      }
+    },
+    [fetchRebuild, showToast, type],
+  );
+
   const handleEdit = (row: any) => {
     setEditRow(row);
     setModalMode("edit");
@@ -185,7 +223,23 @@ export default function MaterialTypeListPage(props: TypeListPageProps) {
 
   const itemActions = useMemo(
     () => (row: any) => (
-      <Flex gap={2}>
+      <Flex gap={1}>
+        <Tooltip label="重建该素材向量索引" hasArrow>
+          <IconButton
+            aria-label="重建该素材向量索引"
+            icon={<RepeatIcon />}
+            size="sm"
+            variant="ghost"
+            color="neutral.600"
+            isLoading={rebuildingId === row.id}
+            isDisabled={rebuildLoading && rebuildingId !== row.id}
+            _hover={{ bg: "primary.50", color: "primary.700" }}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleRebuildOneIndex(row);
+            }}
+          />
+        </Tooltip>
         <Tooltip label="编辑" hasArrow>
           <IconButton aria-label="edit" icon={<EditIcon />} size="sm" variant="ghost"
             onClick={(e) => { e.stopPropagation(); handleEdit(row); }} />
@@ -196,7 +250,7 @@ export default function MaterialTypeListPage(props: TypeListPageProps) {
         </Tooltip>
       </Flex>
     ),
-    [],
+    [handleRebuildOneIndex, rebuildLoading, rebuildingId],
   );
 
   return (
@@ -347,7 +401,7 @@ function AddEditModal({ isOpen, onClose, mode, type, initial, fileAccept, upload
         <ModalCloseButton />
         <ModalBody>
           {mode === "add" && (
-            <FormControl mb={4}>
+            <FormControl mb={4} isRequired>
               <FormLabel>文件上传</FormLabel>
               <input ref={fileInputRef} type="file" multiple accept={fileAccept}
                 style={{ display: "none" }} onChange={handlePickFiles} />
@@ -375,8 +429,8 @@ function AddEditModal({ isOpen, onClose, mode, type, initial, fileAccept, upload
             </FormControl>
           )}
 
-          <FormControl mb={4}>
-            <FormLabel mb="0" minW="6rem">素材名称</FormLabel>
+          <FormControl mb={4} isRequired>
+            <FormLabel>素材名称</FormLabel>
             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="请输入素材名称" />
           </FormControl>
 

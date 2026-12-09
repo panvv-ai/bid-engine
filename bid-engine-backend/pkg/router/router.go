@@ -10,6 +10,7 @@ import (
 	"bid-engine/pkg/handler/feedback"
 	feishuHandler "bid-engine/pkg/handler/feishu"
 	homeHandler "bid-engine/pkg/handler/home"
+	internalAgentHandler "bid-engine/pkg/handler/internalagent"
 	"bid-engine/pkg/handler/llmconfig"
 	materialHandler "bid-engine/pkg/handler/material"
 
@@ -80,6 +81,15 @@ func RegisterRouter(e *gin.Engine) {
 	// 系统管理-系统模型配置（全局模型配置，仅超管）
 	registerSystemLLMConfig(e)
 	registerSystemLLMConfig(api)
+
+	// Python bid-agent 内部回调接口（仅挂载根路由 /internal/agent/*，绝不暴露在 /api/* 下）
+	registerInternalAgent(e)
+}
+
+func registerInternalAgent(e *gin.Engine) {
+	h := internalAgentHandler.GetInstance()
+	g := e.Group("/internal/agent", middleware.InternalAgentAuth())
+	g.GET("/healthz", h.Healthz)
 }
 
 func registerFeishu(e gin.IRouter) {
@@ -257,6 +267,8 @@ func registerMaterial(e gin.IRouter) {
 	// 素材 OCR 解析
 	e.GET("/material/ocr-results", auth, m.GetOcrResults)
 	e.POST("/material/ocr/retry/:id", auth, m.RetryOcr)
+	// 素材向量索引重建（MySQL 真值源 -> agent-postgres 派生索引）
+	e.POST("/material/index/rebuild", auth, m.RebuildMaterialIndex)
 
 	// 类型专属路由 — 企业资质
 	e.GET("/material/qualification/list", auth, m.ListQualifications)

@@ -107,3 +107,79 @@ services:
       timeout: 10s
       retries: 3
       start_period: 60s
+
+  # Agent 专属数据库（pgvector + PostgreSQL 16）：
+  # 仅供 bid-agent 使用，承载 LangGraph Checkpointer/Store 与可重建的向量派生索引，
+  # 与 Go 业务库 MySQL（smart-bid）完全解耦。迁移到其他机器时请把 volumes 改为本机可写目录。
+  agent-postgres:
+    image: pgvector/pgvector:pg16
+    container_name: agent-postgres
+    restart: always
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${AGENT_PG_USER:-bidagent}
+      POSTGRES_PASSWORD: ${AGENT_PG_PASSWORD:-bidagent123}
+      POSTGRES_DB: ${AGENT_PG_DB:-bid_agent}
+      TZ: Asia/Shanghai
+    volumes:
+      - /Users/admin/Desktop/smart-bider/data/agent-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AGENT_PG_USER:-bidagent} -d ${AGENT_PG_DB:-bid_agent}"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # LangGraph AI 编排与混合检索服务（审标 / 评标问标 / 写标）：
+  # 构建：docker compose -f docker-compose.yml build bid-agent -> bid-engine-agent:v1
+  # 启动：docker compose -f docker-compose.yml up -d agent-postgres bid-agent
+  bid-agent:
+    build:
+      context: ./bid-agent
+      dockerfile: Dockerfile
+    image: bid-engine-agent:v1
+    container_name: bid-agent
+    restart: always
+    depends_on:
+      agent-postgres:
+        condition: service_healthy
+    ports:
+      - "5012:5012"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PORT: "5012"
+      TZ: Asia/Shanghai
+      AGENT_PG_DSN: postgresql://${AGENT_PG_USER:-bidagent}:${AGENT_PG_PASSWORD:-bidagent123}@agent-postgres:5432/${AGENT_PG_DB:-bid_agent}
+      INTERNAL_TOKEN: ${BID_AGENT_INTERNAL_TOKEN:-bid-engine-local-agent-token}
+      GO_INTERNAL_BASE_URL: ${GO_INTERNAL_BASE_URL:-http://host.docker.internal:1022}
+      LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-http://langfuse:3000}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5012/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # 可选全链路可观测（Langfuse）：默认不启动，按需执行：
+  #   docker compose --profile observability up -d langfuse
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: langfuse
+    profiles: ["observability"]
+    restart: unless-stopped
+    depends_on:
+      agent-postgres:
+        condition: service_healthy
+    ports:
+      - "3001:3000"
+    environment:
+      DATABASE_URL: postgresql://${AGENT_PG_USER:-bidagent}:${AGENT_PG_PASSWORD:-bidagent123}@agent-postgres:5432/${AGENT_PG_DB:-bid_agent}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-bid-engine-langfuse-local-secret}
+      SALT: ${LANGFUSE_SALT:-bid-engine-langfuse-local-salt}
+      NEXTAUTH_URL: http://localhost:3001
+      TELEMETRY_ENABLED: "false"

@@ -3,11 +3,11 @@
 /* eslint-disable no-nested-ternary */
 
 /* Hallmark · macrostructure: Workbench · genre: modern-minimal · theme: BidEngine deep-sea/gold (preserved tokens)
- * audience: 系统超管 · use: 维护平台级后台任务使用的全局模型配置 · tone: technical, austere
- * 交互：按 sort 升序取第一条“字段完整”的配置；失败自动降级到下一候选。
- * Hallmark · pre-emit critique: P5 H4 E5 S5 R5 V4
+ * audience: 系统超管 · use: 维护平台级对话模型与全平台统一的 Embedding 向量模型配置 · tone: technical, austere
+ * 交互：对话模型（chat）与向量模型（embedding）分区独立生效；每类按 sort 升序取首条字段完整的配置。
+ * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4
  */
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Badge,
   Box,
@@ -25,8 +25,12 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
+  Select,
   Skeleton,
   Stack,
+  Tab,
+  TabList,
+  Tabs,
   Text,
   useDisclosure,
   useToast,
@@ -46,27 +50,40 @@ import {
 
 const FIELD_H = "44px";
 
+type ModelType = "chat" | "embedding";
+
 type ConfigForm = {
   name: string;
+  modelType: ModelType;
   baseUrl: string;
   apiKey: string;
   model: string;
   endpointPath: string;
   contextWindowTokens: string;
   maxOutputTokens: string;
+  embeddingDim: string;
   sort: string;
 };
 
-const EMPTY_FORM: ConfigForm = {
-  name: "",
-  baseUrl: "",
-  apiKey: "",
-  model: "",
-  endpointPath: "/chat/completions",
-  contextWindowTokens: "",
-  maxOutputTokens: "",
-  sort: "100",
-};
+function makeEmptyForm(modelType: ModelType): ConfigForm {
+  return {
+    name: "",
+    modelType,
+    baseUrl: "",
+    apiKey: "",
+    model: "",
+    endpointPath:
+      modelType === "embedding" ? "/embeddings" : "/chat/completions",
+    contextWindowTokens: "",
+    maxOutputTokens: "",
+    embeddingDim: "",
+    sort: "100",
+  };
+}
+
+function normalizeModelType(raw?: string): ModelType {
+  return raw === "embedding" ? "embedding" : "chat";
+}
 
 export default function SystemLLMConfigPage() {
   const toast = useToast();
@@ -75,32 +92,71 @@ export default function SystemLLMConfigPage() {
   const { deleteLoading, fetchDelete } = useSystemLLMConfigDelete();
   const { testLoading, fetchTest } = useSystemLLMConfigTest();
   const { isOpen, onOpen, onClose } = useDisclosure();
+
+  const [activeTab, setActiveTab] = useState<ModelType>("chat");
   const [editing, setEditing] = useState<SystemLLMConfig | null>(null);
-  const [form, setForm] = useState<ConfigForm>({ ...EMPTY_FORM });
+  const [form, setForm] = useState<ConfigForm>(() => makeEmptyForm("chat"));
+
+  const chatConfigs = useMemo(
+    () => configs.filter((c) => normalizeModelType(c.model_type) === "chat"),
+    [configs],
+  );
+  const embeddingConfigs = useMemo(
+    () =>
+      configs.filter((c) => normalizeModelType(c.model_type) === "embedding"),
+    [configs],
+  );
+
+  const visibleConfigs = activeTab === "embedding" ? embeddingConfigs : chatConfigs;
+  const activeId = useMemo(() => {
+    const firstComplete = visibleConfigs.find((item) => item.complete);
+    return firstComplete?.id ?? null;
+  }, [visibleConfigs]);
 
   const patch = (part: Partial<ConfigForm>) =>
     setForm((prev) => ({ ...prev, ...part }));
 
-  const openCreate = () => {
+  const handleModelTypeChange = (nextType: ModelType) => {
+    setForm((prev) => {
+      const prevDefault =
+        prev.modelType === "embedding" ? "/embeddings" : "/chat/completions";
+      const nextDefault =
+        nextType === "embedding" ? "/embeddings" : "/chat/completions";
+      const shouldSwapEndpoint =
+        !prev.endpointPath.trim() || prev.endpointPath.trim() === prevDefault;
+      return {
+        ...prev,
+        modelType: nextType,
+        endpointPath: shouldSwapEndpoint ? nextDefault : prev.endpointPath,
+      };
+    });
+  };
+
+  const openCreate = (targetType: ModelType = activeTab) => {
     setEditing(null);
-    setForm({ ...EMPTY_FORM });
+    setForm(makeEmptyForm(targetType));
     onOpen();
   };
 
   const openEdit = (item: SystemLLMConfig) => {
+    const mt = normalizeModelType(item.model_type);
     setEditing(item);
     setForm({
       name: item.name || "",
+      modelType: mt,
       baseUrl: item.base_url || "",
       apiKey: "",
       model: item.model || "",
-      endpointPath: item.endpoint_path || "/chat/completions",
+      endpointPath:
+        item.endpoint_path ||
+        (mt === "embedding" ? "/embeddings" : "/chat/completions"),
       contextWindowTokens: item.context_window_tokens
         ? String(item.context_window_tokens)
         : "",
       maxOutputTokens: item.max_output_tokens
         ? String(item.max_output_tokens)
         : "",
+      embeddingDim: item.embedding_dim ? String(item.embedding_dim) : "",
       sort: item.sort ? String(item.sort) : "100",
     });
     onOpen();
@@ -108,14 +164,25 @@ export default function SystemLLMConfigPage() {
 
   const buildPayload = () => ({
     name: form.name.trim(),
+    model_type: form.modelType,
     base_url: form.baseUrl.trim(),
     api_key: form.apiKey.trim(),
     model: form.model.trim(),
-    endpoint_path: form.endpointPath.trim() || "/chat/completions",
-    context_window_tokens: form.contextWindowTokens
-      ? Number(form.contextWindowTokens)
-      : 0,
-    max_output_tokens: form.maxOutputTokens ? Number(form.maxOutputTokens) : 0,
+    endpoint_path:
+      form.endpointPath.trim() ||
+      (form.modelType === "embedding" ? "/embeddings" : "/chat/completions"),
+    context_window_tokens:
+      form.modelType === "chat" && form.contextWindowTokens
+        ? Number(form.contextWindowTokens)
+        : 0,
+    max_output_tokens:
+      form.modelType === "chat" && form.maxOutputTokens
+        ? Number(form.maxOutputTokens)
+        : 0,
+    embedding_dim:
+      form.modelType === "embedding" && form.embeddingDim
+        ? Number(form.embeddingDim)
+        : 0,
     sort: form.sort ? Number(form.sort) : 100,
   });
 
@@ -145,6 +212,7 @@ export default function SystemLLMConfigPage() {
         duration: 2500,
         isClosable: true,
       });
+      setActiveTab(form.modelType);
       onClose();
       refreshConfigs();
     } catch (error: any) {
@@ -168,11 +236,22 @@ export default function SystemLLMConfigPage() {
         },
       });
       const data = res?.data?.data;
+      if (
+        form.modelType === "embedding" &&
+        data?.dimensions &&
+        !form.embeddingDim.trim()
+      ) {
+        patch({ embeddingDim: String(data.dimensions) });
+      }
+      const desc =
+        form.modelType === "embedding"
+          ? `模型 ${data?.model || "-"} · 维度 ${data?.dimensions ?? "-"} · 延迟 ${data?.latency_ms ?? "-"} ms`
+          : `模型 ${data?.model || "-"} · 延迟 ${data?.latency_ms ?? "-"} ms`;
       toast({
         title: "连通性测试通过",
-        description: `模型 ${data?.model || "-"} · 延迟 ${data?.latency_ms ?? "-"} ms`,
+        description: desc,
         status: "success",
-        duration: 4000,
+        duration: 4500,
         isClosable: true,
       });
     } catch (error: any) {
@@ -208,6 +287,8 @@ export default function SystemLLMConfigPage() {
     }
   };
 
+  const isEmbeddingForm = form.modelType === "embedding";
+
   return (
     <PageViewport bg="workbench.canvas">
       <PageContent py={{ base: 5, md: 6 }}>
@@ -216,16 +297,53 @@ export default function SystemLLMConfigPage() {
           titleSuffix={null}
           activity={
             <Button
-              h="44px"
+              h={FIELD_H}
               colorScheme="primary"
               leftIcon={<FiPlus aria-hidden />}
-              onClick={openCreate}
+              onClick={() => openCreate(activeTab)}
               _active={{ transform: "scale(0.98)" }}
             >
-              新增配置
+              {activeTab === "embedding" ? "新增向量模型" : "新增对话模型"}
             </Button>
           }
         />
+
+        <Tabs
+          index={activeTab === "embedding" ? 1 : 0}
+          onChange={(idx) => setActiveTab(idx === 1 ? "embedding" : "chat")}
+          variant="line"
+          colorScheme="primary"
+          mb={4}
+        >
+          <TabList borderColor="neutral.200">
+            <Tab
+              h={FIELD_H}
+              fontWeight="600"
+              whiteSpace="nowrap"
+              _selected={{ color: "primary.700", borderColor: "primary.600" }}
+            >
+              对话模型（后台任务）
+              <Badge ml={2} colorScheme="neutral" variant="subtle">
+                {chatConfigs.length}
+              </Badge>
+            </Tab>
+            <Tab
+              h={FIELD_H}
+              fontWeight="600"
+              whiteSpace="nowrap"
+              _selected={{ color: "primary.700", borderColor: "primary.600" }}
+            >
+              向量模型（Embedding）
+              <Badge
+                ml={2}
+                colorScheme={embeddingConfigs.length > 0 ? "success" : "orange"}
+                variant="subtle"
+              >
+                {embeddingConfigs.length}
+              </Badge>
+            </Tab>
+          </TabList>
+        </Tabs>
 
         <Box
           bg="primary.50"
@@ -235,11 +353,17 @@ export default function SystemLLMConfigPage() {
           p={4}
           mb={5}
         >
-          <Text fontSize="sm" color="primary.800">
-            这份配置供平台级后台任务使用（例如招标情报站的公告打标），与个人“模型配置”互不影响。
-            后台任务按 sort
-            升序取第一条字段完整的配置；调用失败时自动降级到下一候选。
-          </Text>
+          {activeTab === "embedding" ? (
+            <Text fontSize="sm" color="primary.800">
+              向量模型由平台统一维护，供企业素材库、招标文档与投标文档的语义检索共享，确保向量空间与维度一致。
+              切换向量模型或维度后，建议对企业素材执行一次索引重建。
+            </Text>
+          ) : (
+            <Text fontSize="sm" color="primary.800">
+              这份配置供平台级后台任务使用（例如招标情报站的公告打标），与个人“模型配置”互不影响。
+              后台任务按 sort 升序取第一条字段完整的配置；调用失败时自动降级到下一候选。
+            </Text>
+          )}
         </Box>
 
         {configsLoading ? (
@@ -248,95 +372,113 @@ export default function SystemLLMConfigPage() {
               <Skeleton key={key} height="120px" borderRadius="xl" />
             ))}
           </Stack>
-        ) : configs.length === 0 ? (
+        ) : visibleConfigs.length === 0 ? (
           <EmptyState
-            title="还没有全局模型配置"
-            description="未配置时后台任务会回退到 conf/llm-config.yml 中的默认模型；建议至少配置一条可用配置。"
+            title={
+              activeTab === "embedding"
+                ? "还没有配置系统向量模型（Embedding）"
+                : "还没有全局对话模型配置"
+            }
+            description={
+              activeTab === "embedding"
+                ? "审标、评标与写标的语义向量检索均依赖此处配置，请添加一条 OpenAI 兼容的 Embedding 模型并通过连通性测试。"
+                : "未配置时后台任务会回退到 conf/llm-config.yml 中的默认模型；建议至少配置一条可用配置。"
+            }
             action={
-              <Button colorScheme="primary" onClick={openCreate}>
-                新增配置
+              <Button
+                h={FIELD_H}
+                colorScheme="primary"
+                onClick={() => openCreate(activeTab)}
+              >
+                {activeTab === "embedding" ? "新增向量模型" : "新增对话模型"}
               </Button>
             }
           />
         ) : (
           <Stack spacing={3}>
-            {configs.map((item, index) => (
-              <Box
-                key={item.id}
-                bg="white"
-                borderRadius="xl"
-                borderWidth="1px"
-                borderColor={item.complete ? "neutral.100" : "orange.200"}
-                p={{ base: 4, md: 5 }}
-              >
-                <Flex
-                  justify="space-between"
-                  align="flex-start"
-                  gap={3}
-                  wrap="wrap"
+            {visibleConfigs.map((item) => {
+              const isCurrent = activeId !== null && item.id === activeId;
+              const isEmb = normalizeModelType(item.model_type) === "embedding";
+              return (
+                <Box
+                  key={item.id}
+                  bg="white"
+                  borderRadius="xl"
+                  borderWidth="1px"
+                  borderColor={item.complete ? "neutral.100" : "orange.200"}
+                  p={{ base: 4, md: 5 }}
                 >
-                  <Box minW={0}>
-                    <HStack spacing={2} wrap="wrap">
-                      <Text fontWeight="700" color="workbench.text">
-                        {item.name || `配置 #${item.id}`}
-                      </Text>
-                      <Badge
-                        colorScheme={
-                          index === 0 && item.complete ? "success" : "neutral"
-                        }
-                        variant="subtle"
-                      >
-                        {index === 0 && item.complete
-                          ? "当前生效"
-                          : `sort=${item.sort}`}
-                      </Badge>
-                      {!item.complete && (
-                        <Badge colorScheme="orange" variant="subtle">
-                          字段不完整，会被跳过
+                  <Flex
+                    justify="space-between"
+                    align="flex-start"
+                    gap={3}
+                    wrap="wrap"
+                  >
+                    <Box minW={0}>
+                      <HStack spacing={2} wrap="wrap">
+                        <Text fontWeight="700" color="workbench.text">
+                          {item.name || `配置 #${item.id}`}
+                        </Text>
+                        <Badge
+                          colorScheme={isCurrent ? "success" : "neutral"}
+                          variant="subtle"
+                        >
+                          {isCurrent ? "当前生效" : `sort=${item.sort}`}
                         </Badge>
-                      )}
+                        {isEmb && item.embedding_dim > 0 && (
+                          <Badge colorScheme="primary" variant="subtle">
+                            {item.embedding_dim} 维
+                          </Badge>
+                        )}
+                        {!item.complete && (
+                          <Badge colorScheme="orange" variant="subtle">
+                            字段不完整，会被跳过
+                          </Badge>
+                        )}
+                      </HStack>
+                      <Text
+                        mt={2}
+                        fontSize="sm"
+                        color="workbench.muted"
+                        overflowWrap="anywhere"
+                      >
+                        {item.base_url} · {item.model} ·{" "}
+                        {item.endpoint_path ||
+                          (isEmb ? "/embeddings" : "/chat/completions")}
+                      </Text>
+                      <Text mt={1} fontSize="sm" color="workbench.muted">
+                        API Key：{item.api_key || "未设置"} · 更新时间：
+                        {item.update_time || "-"}
+                      </Text>
+                    </Box>
+                    <HStack spacing={2}>
+                      <Button
+                        h={FIELD_H}
+                        size="sm"
+                        variant="ghost"
+                        leftIcon={<FiEdit3 aria-hidden />}
+                        onClick={() => openEdit(item)}
+                        _hover={{ bg: "primary.50", color: "primary.700" }}
+                      >
+                        编辑
+                      </Button>
+                      <Button
+                        h={FIELD_H}
+                        size="sm"
+                        variant="ghost"
+                        color="neutral.500"
+                        leftIcon={<FiTrash2 aria-hidden />}
+                        isLoading={deleteLoading}
+                        onClick={() => handleDelete(item)}
+                        _hover={{ bg: "red.50", color: "red.600" }}
+                      >
+                        删除
+                      </Button>
                     </HStack>
-                    <Text
-                      mt={2}
-                      fontSize="sm"
-                      color="workbench.muted"
-                      overflowWrap="anywhere"
-                    >
-                      {item.base_url} · {item.model} ·{" "}
-                      {item.endpoint_path || "/chat/completions"}
-                    </Text>
-                    <Text mt={1} fontSize="sm" color="workbench.muted">
-                      API Key：{item.api_key || "未设置"} · 更新时间：
-                      {item.update_time || "-"}
-                    </Text>
-                  </Box>
-                  <HStack spacing={2}>
-                    <Button
-                      h="44px"
-                      size="sm"
-                      variant="ghost"
-                      leftIcon={<FiEdit3 aria-hidden />}
-                      onClick={() => openEdit(item)}
-                      _hover={{ bg: "primary.50", color: "primary.700" }}
-                    >
-                      编辑
-                    </Button>
-                    <Button
-                      h="44px"
-                      size="sm"
-                      variant="ghost"
-                      color="neutral.500"
-                      leftIcon={<FiTrash2 aria-hidden />}
-                      isLoading={deleteLoading}
-                      onClick={() => handleDelete(item)}
-                      _hover={{ bg: "red.50", color: "red.600" }}
-                    >
-                      删除
-                    </Button>
-                  </HStack>
-                </Flex>
-              </Box>
-            ))}
+                  </Flex>
+                </Box>
+              );
+            })}
           </Stack>
         )}
 
@@ -344,38 +486,71 @@ export default function SystemLLMConfigPage() {
           <ModalOverlay />
           <ModalContent maxH="90dvh" overflowY="auto">
             <ModalHeader>
-              {editing ? "编辑全局模型配置" : "新增全局模型配置"}
+              {editing
+                ? isEmbeddingForm
+                  ? "编辑系统向量模型"
+                  : "编辑全局对话模型"
+                : isEmbeddingForm
+                  ? "新增系统向量模型"
+                  : "新增全局对话模型"}
             </ModalHeader>
             <ModalCloseButton />
             <ModalBody>
               <Stack spacing={4}>
-                <FormControl>
-                  <FormLabel fontSize="sm">配置名称</FormLabel>
-                  <Input
-                    h={FIELD_H}
-                    value={form.name}
-                    onChange={(event) => patch({ name: event.target.value })}
-                    placeholder="例如：DeepSeek 主力"
-                    _focusVisible={{
-                      borderColor: "primary.500",
-                      boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
-                    }}
-                  />
-                </FormControl>
+                <HStack spacing={4} wrap="wrap">
+                  <FormControl flex={1} minW="180px">
+                    <FormLabel fontSize="sm">模型类型</FormLabel>
+                    <Select
+                      h={FIELD_H}
+                      value={form.modelType}
+                      onChange={(event) =>
+                        handleModelTypeChange(
+                          normalizeModelType(event.target.value),
+                        )
+                      }
+                      _focusVisible={{
+                        borderColor: "primary.500",
+                        boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
+                      }}
+                    >
+                      <option value="chat">对话模型（Chat / 后台任务）</option>
+                      <option value="embedding">向量模型（Embedding）</option>
+                    </Select>
+                  </FormControl>
+                  <FormControl flex={1} minW="180px">
+                    <FormLabel fontSize="sm">配置名称</FormLabel>
+                    <Input
+                      h={FIELD_H}
+                      value={form.name}
+                      onChange={(event) => patch({ name: event.target.value })}
+                      placeholder={
+                        isEmbeddingForm
+                          ? "例如：BGE-M3 / text-embedding-v3"
+                          : "例如：DeepSeek 主力"
+                      }
+                      _focusVisible={{
+                        borderColor: "primary.500",
+                        boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
+                      }}
+                    />
+                  </FormControl>
+                </HStack>
+
                 <FormControl isRequired>
                   <FormLabel fontSize="sm">API 地址（base_url）</FormLabel>
                   <Input
                     h={FIELD_H}
                     value={form.baseUrl}
                     onChange={(event) => patch({ baseUrl: event.target.value })}
-                    placeholder="https://api.deepseek.com"
+                    placeholder="https://api.example.com/v1"
                     _focusVisible={{
                       borderColor: "primary.500",
                       boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
                     }}
                   />
                 </FormControl>
-                <FormControl isRequired>
+
+                <FormControl isRequired={!editing}>
                   <FormLabel fontSize="sm">
                     API Key{editing ? "（留空则不修改）" : ""}
                   </FormLabel>
@@ -391,6 +566,7 @@ export default function SystemLLMConfigPage() {
                     }}
                   />
                 </FormControl>
+
                 <HStack spacing={4} wrap="wrap">
                   <FormControl flex={1} minW="180px" isRequired>
                     <FormLabel fontSize="sm">模型名称</FormLabel>
@@ -398,7 +574,11 @@ export default function SystemLLMConfigPage() {
                       h={FIELD_H}
                       value={form.model}
                       onChange={(event) => patch({ model: event.target.value })}
-                      placeholder="deepseek-v4-flash"
+                      placeholder={
+                        isEmbeddingForm
+                          ? "text-embedding-v3"
+                          : "deepseek-v4-flash"
+                      }
                       _focusVisible={{
                         borderColor: "primary.500",
                         boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
@@ -413,7 +593,9 @@ export default function SystemLLMConfigPage() {
                       onChange={(event) =>
                         patch({ endpointPath: event.target.value })
                       }
-                      placeholder="/chat/completions"
+                      placeholder={
+                        isEmbeddingForm ? "/embeddings" : "/chat/completions"
+                      }
                       _focusVisible={{
                         borderColor: "primary.500",
                         boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
@@ -421,53 +603,93 @@ export default function SystemLLMConfigPage() {
                     />
                   </FormControl>
                 </HStack>
-                <HStack spacing={4} wrap="wrap">
-                  <FormControl maxW="200px">
-                    <FormLabel fontSize="sm">上下文窗口</FormLabel>
-                    <Input
-                      h={FIELD_H}
-                      inputMode="numeric"
-                      value={form.contextWindowTokens}
-                      onChange={(event) =>
-                        patch({ contextWindowTokens: event.target.value })
-                      }
-                      placeholder="留空使用默认"
-                      _focusVisible={{
-                        borderColor: "primary.500",
-                        boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
-                      }}
-                    />
-                  </FormControl>
-                  <FormControl maxW="200px">
-                    <FormLabel fontSize="sm">单次输出上限</FormLabel>
-                    <Input
-                      h={FIELD_H}
-                      inputMode="numeric"
-                      value={form.maxOutputTokens}
-                      onChange={(event) =>
-                        patch({ maxOutputTokens: event.target.value })
-                      }
-                      placeholder="留空使用默认"
-                      _focusVisible={{
-                        borderColor: "primary.500",
-                        boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
-                      }}
-                    />
-                  </FormControl>
-                  <FormControl maxW="160px">
-                    <FormLabel fontSize="sm">sort（越小越优先）</FormLabel>
-                    <Input
-                      h={FIELD_H}
-                      inputMode="numeric"
-                      value={form.sort}
-                      onChange={(event) => patch({ sort: event.target.value })}
-                      _focusVisible={{
-                        borderColor: "primary.500",
-                        boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
-                      }}
-                    />
-                  </FormControl>
-                </HStack>
+
+                {isEmbeddingForm ? (
+                  <HStack spacing={4} wrap="wrap">
+                    <FormControl maxW="240px">
+                      <FormLabel fontSize="sm">向量维度（留空自动探测）</FormLabel>
+                      <Input
+                        h={FIELD_H}
+                        inputMode="numeric"
+                        value={form.embeddingDim}
+                        onChange={(event) =>
+                          patch({ embeddingDim: event.target.value })
+                        }
+                        placeholder="如 1024 或 1536"
+                        _focusVisible={{
+                          borderColor: "primary.500",
+                          boxShadow:
+                            "0 0 0 2px var(--chakra-colors-primary-200)",
+                        }}
+                      />
+                    </FormControl>
+                    <FormControl maxW="160px">
+                      <FormLabel fontSize="sm">sort（越小越优先）</FormLabel>
+                      <Input
+                        h={FIELD_H}
+                        inputMode="numeric"
+                        value={form.sort}
+                        onChange={(event) => patch({ sort: event.target.value })}
+                        _focusVisible={{
+                          borderColor: "primary.500",
+                          boxShadow:
+                            "0 0 0 2px var(--chakra-colors-primary-200)",
+                        }}
+                      />
+                    </FormControl>
+                  </HStack>
+                ) : (
+                  <HStack spacing={4} wrap="wrap">
+                    <FormControl maxW="200px">
+                      <FormLabel fontSize="sm">上下文窗口</FormLabel>
+                      <Input
+                        h={FIELD_H}
+                        inputMode="numeric"
+                        value={form.contextWindowTokens}
+                        onChange={(event) =>
+                          patch({ contextWindowTokens: event.target.value })
+                        }
+                        placeholder="留空使用默认"
+                        _focusVisible={{
+                          borderColor: "primary.500",
+                          boxShadow:
+                            "0 0 0 2px var(--chakra-colors-primary-200)",
+                        }}
+                      />
+                    </FormControl>
+                    <FormControl maxW="200px">
+                      <FormLabel fontSize="sm">单次输出上限</FormLabel>
+                      <Input
+                        h={FIELD_H}
+                        inputMode="numeric"
+                        value={form.maxOutputTokens}
+                        onChange={(event) =>
+                          patch({ maxOutputTokens: event.target.value })
+                        }
+                        placeholder="留空使用默认"
+                        _focusVisible={{
+                          borderColor: "primary.500",
+                          boxShadow:
+                            "0 0 0 2px var(--chakra-colors-primary-200)",
+                        }}
+                      />
+                    </FormControl>
+                    <FormControl maxW="160px">
+                      <FormLabel fontSize="sm">sort（越小越优先）</FormLabel>
+                      <Input
+                        h={FIELD_H}
+                        inputMode="numeric"
+                        value={form.sort}
+                        onChange={(event) => patch({ sort: event.target.value })}
+                        _focusVisible={{
+                          borderColor: "primary.500",
+                          boxShadow:
+                            "0 0 0 2px var(--chakra-colors-primary-200)",
+                        }}
+                      />
+                    </FormControl>
+                  </HStack>
+                )}
               </Stack>
             </ModalBody>
             <Divider />
