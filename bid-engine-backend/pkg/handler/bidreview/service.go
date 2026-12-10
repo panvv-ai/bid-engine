@@ -31,6 +31,7 @@ type Service interface {
 	CreateFromGen(c *gin.Context)       // 从标书生成项目发起
 	PageListProject(c *gin.Context)     // 项目列表（含三维结论摘要）
 	GetProjectDetail(c *gin.Context)    // 项目详情（项目 + 文件 + 维度 + 清单 + 判定 + 证据 + 整改 + 阶段）
+	GetDeleteImpact(c *gin.Context)     // 删除前关联项目检查（来源标书项目等）
 	DeleteProject(c *gin.Context)       // 删除项目（级联清理）
 	RetryStage(c *gin.Context)          // 阶段断点重跑（重置该阶段及后续）
 	CancelProject(c *gin.Context)       // 取消执行中的审核任务

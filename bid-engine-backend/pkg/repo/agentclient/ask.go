@@ -200,6 +200,34 @@ func (c *clientImpl) DeleteAskSession(
 	return c.doJSON(ctx, http.MethodDelete, path, companyID, userID, nil, nil)
 }
 
+// AskSessionRef 用于跨用户批量清理问标会话的 Checkpointer 状态。
+type AskSessionRef struct {
+	UserID    int64  `json:"user_id"`
+	SessionID string `json:"session_id"`
+}
+
+func (c *clientImpl) BatchDeleteAskSessions(
+	ctx context.Context,
+	companyID, userID int64,
+	sessions []AskSessionRef,
+) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	const batchSize = 500
+	for start := 0; start < len(sessions); start += batchSize {
+		end := start + batchSize
+		if end > len(sessions) {
+			end = len(sessions)
+		}
+		body := map[string]any{"sessions": sessions[start:end]}
+		if err := c.doJSON(ctx, http.MethodPost, "/v1/ask/sessions/batch-delete", companyID, userID, body, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *clientImpl) ListAskMemories(
 	ctx context.Context,
 	companyID, userID int64,

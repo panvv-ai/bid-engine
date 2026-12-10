@@ -10,69 +10,173 @@ import (
 	"gorm.io/gorm/clause"
 
 	"bid-engine/pkg/db/model"
+	"bid-engine/pkg/repo/agentclient"
+	askrepo "bid-engine/pkg/repo/bidask"
 )
 
+// AssociatedProjectRef 删前影响评估返回的关联项目摘要。
+type AssociatedProjectRef struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// DeleteImpact 删除招标解析项目前的跨模块关联提示（仅解除关联，不级联删除独立项目）。
+type DeleteImpact struct {
+	BidGenProjects    []AssociatedProjectRef `json:"bid_gen_projects"`
+	BidReviewProjects []AssociatedProjectRef `json:"bid_review_projects"`
+}
+
+// DeleteProjectResult 删除解析项目事务的产出（供后续异步清理 MinIO / 向量索引 / 问标 Checkpoints）。
+type DeleteProjectResult struct {
+	JobID       int64
+	CompanyID   int64
+	AskSessions []agentclient.AskSessionRef
+}
+
+// GetDeleteImpact 查询待删除招标解析项目关联的写标与审标项目列表。
+func (r *Repository) GetDeleteImpact(ctx context.Context, projectID, userID int64) (*DeleteImpact, error) {
+	if _, err := r.Project(ctx, projectID, userID); err != nil {
+		return nil, err
+	}
+	impact := &DeleteImpact{
+		BidGenProjects:    []AssociatedProjectRef{},
+		BidReviewProjects: []AssociatedProjectRef{},
+	}
+	migrator := r.db.Migrator()
+	if migrator.HasTable(model.TableNameBidGenProject) {
+		var genRows []AssociatedProjectRef
+		q := r.db.WithContext(ctx).Table(model.TableNameBidGenProject).Select("id, name").Where("user_id = ?", userID)
+		hasTenderID := migrator.HasColumn(&model.BidGenProject{}, "tender_project_id")
+		hasBlueprintID := migrator.HasTable(model.TableNameBidAnalysisV3BlueprintGeneration) &&
+			migrator.HasColumn(&model.BidGenProject{}, "blueprint_generation_id")
+		switch {
+		case hasTenderID && hasBlueprintID:
+			genIDs := r.db.Table(model.TableNameBidAnalysisV3BlueprintGeneration).
+				Select("id").Where("project_id = ?", projectID)
+			q = q.Where("tender_project_id = ? OR blueprint_generation_id IN (?)", projectID, genIDs)
+		case hasTenderID:
+			q = q.Where("tender_project_id = ?", projectID)
+		case hasBlueprintID:
+			genIDs := r.db.Table(model.TableNameBidAnalysisV3BlueprintGeneration).
+				Select("id").Where("project_id = ?", projectID)
+			q = q.Where("blueprint_generation_id IN (?)", genIDs)
+		default:
+			q = nil
+		}
+		if q != nil {
+			if err := q.Order("id DESC").Scan(&genRows).Error; err != nil {
+				return nil, err
+			}
+			if len(genRows) > 0 {
+				impact.BidGenProjects = genRows
+			}
+		}
+	}
+	if migrator.HasTable("bid_review_v2_project") &&
+		migrator.HasColumn(&model.BidReviewV2Project{}, "analysis_project_id") {
+		var reviewRows []AssociatedProjectRef
+		if err := r.db.WithContext(ctx).Table("bid_review_v2_project").
+			Select("id, name").
+			Where("user_id = ? AND analysis_project_id = ?", userID, projectID).
+			Order("id DESC").
+			Scan(&reviewRows).Error; err != nil {
+			return nil, err
+		}
+		if len(reviewRows) > 0 {
+			impact.BidReviewProjects = reviewRows
+		}
+	}
+	return impact, nil
+}
+
 func (r *Repository) DeleteProject(ctx context.Context, projectID, userID, deletedBy int64, reason string) (int64, error) {
-	var jobID int64
+	res, err := r.DeleteProjectDetail(ctx, projectID, userID, deletedBy, reason)
+	if err != nil {
+		return 0, err
+	}
+	return res.JobID, nil
+}
+
+func (r *Repository) DeleteProjectDetail(ctx context.Context, projectID, userID, deletedBy int64, reason string) (*DeleteProjectResult, error) {
+	var res *DeleteProjectResult
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var innerErr error
-		jobID, innerErr = DeleteProjectTx(tx, projectID, userID, deletedBy, reason)
+		res, innerErr = DeleteProjectTxDetail(tx, projectID, userID, deletedBy, reason)
 		return innerErr
 	})
-	return jobID, err
+	return res, err
 }
 
 func DeleteProjectTx(tx *gorm.DB, projectID, userID, deletedBy int64, reason string) (int64, error) {
+	res, err := DeleteProjectTxDetail(tx, projectID, userID, deletedBy, reason)
+	if err != nil {
+		return 0, err
+	}
+	return res.JobID, nil
+}
+
+func DeleteProjectTxDetail(tx *gorm.DB, projectID, userID, deletedBy int64, reason string) (*DeleteProjectResult, error) {
 	var p model.BidAnalysisV3Project
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND user_id=?", projectID, userID).First(&p).Error; err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return 0, fmt.Errorf("锁定待删除项目: %w", err)
+			return nil, fmt.Errorf("锁定待删除项目: %w", err)
 		}
 		var tomb model.BidAnalysisV3ProjectDeleted
 		if err := tx.Unscoped().Where("original_project_id=? AND user_id=?", projectID, userID).First(&tomb).Error; err != nil {
-			return 0, err
+			return nil, err
 		}
 		var job model.BidAnalysisV3DeletionJob
 		if err := tx.Where("deleted_project_id=? AND original_project_id=?", tomb.ID, projectID).Order("id DESC").First(&job).Error; err != nil {
-			return 0, fmt.Errorf("查找已有删除任务: %w", err)
+			return nil, fmt.Errorf("查找已有删除任务: %w", err)
 		}
-		return job.ID, nil
+		return &DeleteProjectResult{JobID: job.ID, CompanyID: int64(tomb.UserCompanyID)}, nil
 	}
 	var fieldCount, evidenceCount int64
 	if err := tx.Model(&model.BidAnalysisV3Field{}).Where("project_id=?", projectID).Count(&fieldCount).Error; err != nil {
-		return 0, err
+		return nil, err
 	}
 	if err := tx.Model(&model.BidAnalysisV3FieldValueEvidence{}).Where("project_id=?", projectID).Count(&evidenceCount).Error; err != nil {
-		return 0, err
+		return nil, err
 	}
 	tomb := &model.BidAnalysisV3ProjectDeleted{OriginalProjectID: p.ID, Name: p.Name, SourceFileName: p.SourceFileName, SourceSha256: p.SourceSha256, FinalStatus: p.Status, PageCount: p.PageCount, FieldCount: int32(fieldCount), EvidenceCount: int32(evidenceCount), WarningCount: p.WarningCount, UserID: p.UserID, UserTeamID: p.UserTeamID, UserCompanyID: p.UserCompanyID, CreatedAt: p.CreatedAt, DeletedBy: deletedBy, DeleteReason: reason}
 	if err := tx.Create(tomb).Error; err != nil {
-		return 0, err
+		return nil, err
 	}
 	var assets []*model.BidAnalysisV3DocumentAsset
 	if err := tx.Where("project_id=?", projectID).Find(&assets).Error; err != nil {
-		return 0, err
+		return nil, err
 	}
 	job := &model.BidAnalysisV3DeletionJob{DeletedProjectID: tomb.ID, OriginalProjectID: p.ID, Status: "pending", TotalObjects: int32(len(assets))}
 	if err := tx.Create(job).Error; err != nil {
-		return 0, err
+		return nil, err
 	}
 	for _, asset := range assets {
 		object := &model.BidAnalysisV3DeletionObject{JobID: job.ID, Bucket: asset.Bucket, ObjectKey: asset.ObjectKey, Status: "pending"}
 		if err := tx.Create(object).Error; err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	if err := releaseBidProjectAssociations(tx, projectID); err != nil {
-		return 0, err
+		return nil, err
+	}
+	if err := releaseReviewProjectAssociations(tx, projectID); err != nil {
+		return nil, err
+	}
+	askSessions, err := askrepo.DeleteSessionsByScopesTx(tx, "analysis", []int64{projectID})
+	if err != nil {
+		return nil, fmt.Errorf("删除解析关联问标会话: %w", err)
 	}
 	if err := deleteProjectDataTx(tx, projectID); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if err := tx.Delete(&p).Error; err != nil {
-		return 0, err
+		return nil, err
 	}
-	return job.ID, nil
+	return &DeleteProjectResult{
+		JobID:       job.ID,
+		CompanyID:   int64(p.UserCompanyID),
+		AskSessions: askSessions,
+	}, nil
 }
 
 func deleteProjectDataTx(tx *gorm.DB, projectID int64) error {
@@ -157,6 +261,25 @@ func releaseBidProjectAssociations(tx *gorm.DB, projectID int64) error {
 		Where("blueprint_generation_id IN (?)", generationIDs).
 		Updates(updates).Error; err != nil {
 		return fmt.Errorf("解除投标书与标书蓝图关联: %w", err)
+	}
+	return nil
+}
+
+// releaseReviewProjectAssociations 解除审标项目对已删招标解析项目的悬空引用（保留审标项目及其冻结快照）。
+func releaseReviewProjectAssociations(tx *gorm.DB, projectID int64) error {
+	migrator := tx.Migrator()
+	if !migrator.HasTable("bid_review_v2_project") ||
+		!migrator.HasColumn(&model.BidReviewV2Project{}, "analysis_project_id") {
+		return nil
+	}
+	updates := map[string]any{"analysis_project_id": 0}
+	if migrator.HasColumn(&model.BidReviewV2Project{}, "analysis_run_id") {
+		updates["analysis_run_id"] = 0
+	}
+	if err := tx.Table("bid_review_v2_project").
+		Where("analysis_project_id = ?", projectID).
+		Updates(updates).Error; err != nil {
+		return fmt.Errorf("解除审标项目与招标解析关联: %w", err)
 	}
 	return nil
 }

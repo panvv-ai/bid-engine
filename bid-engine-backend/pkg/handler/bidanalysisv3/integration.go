@@ -94,17 +94,13 @@ func (s *Service) DeleteInternalProject(ctx context.Context, projectID, userID i
 	if err := s.redis.Client().Set(ctx, cancelKey, "1", 24*time.Hour).Err(); err != nil {
 		return fmt.Errorf("无法安全撤销内部解析任务: %w", err)
 	}
-	jobID, err := s.repo.DeleteProject(ctx, projectID, userID, userID, "关联标书生成项目删除")
+	delRes, err := s.repo.DeleteProjectDetail(ctx, projectID, userID, userID, "关联标书生成项目删除")
 	if err != nil {
 		if cleanupErr := s.redis.Client().Del(ctx, cancelKey).Err(); cleanupErr != nil {
 			s.logger.Warnw("删除内部V3项目失败后回滚取消标记失败", "project_id", projectID, "err", cleanupErr)
 		}
 		return fmt.Errorf("删除内部解析项目: %w", err)
 	}
-	go func() {
-		if err := s.processDeletionJob(context.Background(), jobID, projectID); err != nil {
-			s.logger.Warnw("内部V3项目后台对象清理未完成", "project_id", projectID, "job_id", jobID, "err", err)
-		}
-	}()
+	s.CleanupDeletedProjectAsync(delRes.CompanyID, userID, projectID, delRes.JobID, delRes.AskSessions)
 	return nil
 }

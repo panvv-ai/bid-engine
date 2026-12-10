@@ -56,6 +56,7 @@ import {
 import {
   useBidGenList,
   useBidGenDelete,
+  useBidGenDeleteImpact,
 } from "@/service/bid-gen";
 import { useLlmConfigExist } from "@/service/llm-config";
 import CreateBidModal from "@/components/file-gen/create-bid-modal";
@@ -64,6 +65,9 @@ import StatusFilterBar from "@/components/common/status-filter-bar";
 import EmptyState from "@/components/common/empty-state";
 import InfiniteScrollList from "@/components/common/infinite-scroll";
 import DeleteConfirmModal from "@/components/common/delete-confirm-modal";
+import DeleteImpactNotice, {
+  type AssociatedProjectItem,
+} from "@/components/common/delete-impact-notice";
 import { useInfiniteList } from "@/hooks/use-infinite-list";
 import { useStatusTotals } from "@/hooks/use-status-totals";
 
@@ -195,6 +199,10 @@ export default function FileGenPage() {
   const { exists: genLlmExists } = useLlmConfigExist("bid_generation");
 
   const [deleteTargetId, setDeleteTargetId] = useState<number | null>(null);
+  const [deleteTargetName, setDeleteTargetName] = useState("");
+  const [deleteImpactReviews, setDeleteImpactReviews] = useState<
+    AssociatedProjectItem[]
+  >([]);
   const {
     isOpen: deleteIsOpen,
     onOpen: deleteOnOpen,
@@ -209,6 +217,8 @@ export default function FileGenPage() {
     name: keyword || undefined,
   });
   const { deleteLoading, fetchDelete } = useBidGenDelete();
+  const { impactLoading: deleteImpactLoading, fetchDeleteImpact } =
+    useBidGenDeleteImpact();
 
   useEffect(() => {
     const t = window.setTimeout(() => setKeyword(keywordInput.trim()), 400);
@@ -277,10 +287,22 @@ export default function FileGenPage() {
 
   const handleDelete = useCallback(
     (id: number) => {
+      const target = items.find((p) => p.id === id);
       setDeleteTargetId(id);
+      setDeleteTargetName(target?.name || "");
+      setDeleteImpactReviews([]);
       deleteOnOpen();
+      fetchDeleteImpact({ data: { ids: [id] } })
+        .then((res) => {
+          const rows = (res?.data?.data?.bid_review_projects ||
+            []) as AssociatedProjectItem[];
+          setDeleteImpactReviews(rows);
+        })
+        .catch(() => {
+          setDeleteImpactReviews([]);
+        });
     },
-    [deleteOnOpen],
+    [items, deleteOnOpen, fetchDeleteImpact],
   );
 
   const handleDeleteConfirm = useCallback(async () => {
@@ -562,9 +584,39 @@ export default function FileGenPage() {
       {/* 删除确认弹窗 */}
       <DeleteConfirmModal
         isOpen={deleteIsOpen}
-        onClose={deleteOnClose}
-        title="确认删除"
-        description="确认删除此标书项目？"
+        onClose={() => {
+          setDeleteImpactReviews([]);
+          deleteOnClose();
+        }}
+        title="确认删除标书项目"
+        description={
+          <>
+            <Text color="neutral.700">
+              确定删除
+              {deleteTargetName ? (
+                <>
+                  “
+                  <Text as="span" fontWeight="700" color="workbench.text">
+                    {deleteTargetName}
+                  </Text>
+                  ”
+                </>
+              ) : (
+                "此标书项目"
+              )}
+              吗？其大纲、章节正文、源文件与关联解析索引将被彻底清理，且无法恢复。
+            </Text>
+            <DeleteImpactNotice
+              loading={deleteImpactLoading}
+              groups={[
+                {
+                  label: "关联的投标书审核项目",
+                  items: deleteImpactReviews,
+                },
+              ]}
+            />
+          </>
+        }
         isLoading={deleteLoading}
         handleConfirm={handleDeleteConfirm}
       />

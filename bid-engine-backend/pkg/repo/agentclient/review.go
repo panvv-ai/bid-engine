@@ -152,6 +152,20 @@ func (c *clientImpl) DeleteBidPages(
 	return c.doJSON(ctx, http.MethodDelete, path, companyID, userID, nil, nil)
 }
 
+func (c *clientImpl) DeleteReviewCheckpoints(
+	ctx context.Context,
+	companyID, userID, projectID, itemID int64,
+) error {
+	if projectID <= 0 {
+		return nil
+	}
+	path := fmt.Sprintf("/v1/review/projects/%d/checkpoints", projectID)
+	if itemID > 0 {
+		path = fmt.Sprintf("%s?item_id=%d", path, itemID)
+	}
+	return c.doJSON(ctx, http.MethodDelete, path, companyID, userID, nil, nil)
+}
+
 func (c *clientImpl) RunReviewStream(
 	ctx context.Context,
 	companyID, userID int64,

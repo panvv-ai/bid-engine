@@ -20,6 +20,7 @@ import (
 
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
+	"bid-engine/pkg/repo/agentclient"
 	repoLLM "bid-engine/pkg/repo/llm"
 	"bid-engine/pkg/repo/taskqueue"
 	"bid-engine/pkg/service/biddoc"
@@ -492,22 +493,87 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 	c.JSON(200, gin.H{"code": 200, "data": resp})
 }
 
-// deleteProjectCascade 级联删除单个标书项目（含内部招标解析项目清理，单删/批量删共用）
+// GetDeleteImpact 删除标书生成项目前的关联检查（返回关联的审标项目列表，供二次确认弹窗提示）。
+func (s *svcImpl) GetDeleteImpact(c *gin.Context) {
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+		c.JSON(400, gin.H{"code": 400, "msg": "ids 不能为空"})
+		return
+	}
+	userID := entity.GetUserIDFromCtx(c)
+	reviews, err := s.repo.ListAssociatedReviewProjects(c.Request.Context(), userID, req.IDs)
+	if err != nil {
+		s.logger.Warnw("查询标书删除关联审标项目失败", "user_id", userID, "ids", req.IDs, "err", err)
+		c.JSON(500, gin.H{"code": 500, "msg": "查询关联项目失败"})
+		return
+	}
+	c.JSON(200, gin.H{"code": 200, "data": gin.H{
+		"bid_review_projects": reviews,
+	}})
+}
+
+// deleteProjectCascade 级联删除单个标书项目（解除外部审标关联 + 取消运行中任务 + 清理 MinIO 与内部 V3 解析向量/Checkpoints）
 func (s *svcImpl) deleteProjectCascade(c *gin.Context, pid int64) error {
 	userID := entity.GetUserIDFromCtx(c)
-	proj, err := s.repo.DeleteProjectCascadeForUser(c, userID, pid)
-	if errors.Is(err, gorm.ErrRecordNotFound) || proj == nil {
+	delRes, err := s.repo.DeleteProjectCascadeWithCleanupForUser(c, userID, pid)
+	if errors.Is(err, gorm.ErrRecordNotFound) || delRes == nil || delRes.Project == nil {
 		return errProjectNotFound
 	}
 	if err != nil {
 		return err
 	}
-	// 清理内部招标解析项目（仅 create_type=tender_file 的内部解析项目；
-	// create_type=analysis 关联的是用户真实的招标解析项目，禁止删除）
-	if proj.TenderProjectID > 0 && proj.CreateType == "tender_file" {
-		if err := s.analysisSvc.DeleteInternalProject(c, proj.TenderProjectID, proj.UserID); err != nil {
-			return err
+	proj := delRes.Project
+
+	// 1. 取消运行中的生成任务并清理 Redis 临时键
+	for _, task := range delRes.ActiveTasks {
+		if task == nil {
+			continue
 		}
+		if s.redisSvc != nil {
+			_ = s.redisSvc.Client().Set(c.Request.Context(), generationCancelKey(task.ProjectID, task.ID), "1", 24*time.Hour).Err()
+			_ = s.redisSvc.Client().Publish(c.Request.Context(), generationCancelChannel(task.ID), "cancel").Err()
+			s.clearGenerationPartial(c.Request.Context(), task.ID)
+		}
+		if s.taskqueueRepo != nil && task.QueueTaskID != nil && *task.QueueTaskID != "" {
+			_ = s.taskqueueRepo.CancelTask(c.Request.Context(), *task.QueueTaskID)
+		}
+	}
+
+	// 2. 清理内部招标解析项目（仅 create_type=tender_file 的内部解析项目；
+	// create_type=analysis 关联的是用户真实的招标解析项目，禁止删除）
+	if proj.TenderProjectID > 0 && proj.CreateType == "tender_file" && delRes.InternalAnalysis != nil {
+		if s.redisSvc != nil {
+			cancelKey := fmt.Sprintf("cancel:tender_parse_v3:%d", proj.TenderProjectID)
+			_ = s.redisSvc.Client().Set(c.Request.Context(), cancelKey, "1", 24*time.Hour).Err()
+		}
+		s.analysisSvc.CleanupDeletedProjectAsync(
+			delRes.InternalAnalysis.CompanyID,
+			proj.UserID,
+			proj.TenderProjectID,
+			delRes.InternalAnalysis.JobID,
+			delRes.InternalAnalysis.AskSessions,
+		)
+	}
+
+	// 3. 异步带重试清理归属本项目的 MinIO 源文件（bid-gen/ 前缀下）
+	if len(delRes.OwnedObjectKeys) > 0 {
+		keys := append([]string(nil), delRes.OwnedObjectKeys...)
+		go func() {
+			bg := context.Background()
+			for _, objKey := range keys {
+				key := objKey
+				cleanCtx, cancel := context.WithTimeout(bg, 15*time.Second)
+				derr := agentclient.RetryBestEffort(cleanCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+					return s.oss.Delete(callCtx, key)
+				})
+				cancel()
+				if derr != nil {
+					s.logger.Warnw("清理已删除标书项目的 MinIO 源文件失败（已重试）", "project_id", pid, "object_key", key, "err", derr)
+				}
+			}
+		}()
 	}
 	return nil
 }

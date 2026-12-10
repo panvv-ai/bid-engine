@@ -14,6 +14,7 @@ import (
 
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
+	"bid-engine/pkg/repo/agentclient"
 	bidreviewRepo "bid-engine/pkg/repo/bidreview"
 	repoLLM "bid-engine/pkg/repo/llm"
 )
@@ -537,7 +538,36 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 	}})
 }
 
-// DeleteProject 删除审核项目
+// GetDeleteImpact 查询删除审核项目前关联的来源标书项目信息（仅解绑不删来源标书）。
+func (s *svcImpl) GetDeleteImpact(c *gin.Context) {
+	projectID := parseInt64(c.Query("id"))
+	if projectID <= 0 {
+		c.JSON(400, gin.H{"code": 400, "msg": "id 不能为空"})
+		return
+	}
+	ctx := c.Request.Context()
+	userID := entity.GetUserIDFromCtx(c)
+	proj, err := s.repo.GetProjectForUser(ctx, userID, projectID)
+	if err != nil || proj == nil {
+		c.JSON(404, gin.H{"code": 404, "msg": "项目不存在"})
+		return
+	}
+	type assocRef struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	bidGenProjects := make([]assocRef, 0, 1)
+	if proj.SourceBidGenProjectID > 0 {
+		if gp, gerr := s.genRepo.GetProjectForUser(ctx, userID, proj.SourceBidGenProjectID); gerr == nil && gp != nil {
+			bidGenProjects = append(bidGenProjects, assocRef{ID: gp.ID, Name: gp.Name})
+		}
+	}
+	c.JSON(200, gin.H{"code": 200, "data": gin.H{
+		"bid_gen_projects": bidGenProjects,
+	}})
+}
+
+// DeleteProject 删除审核项目（解除外部关联 + 彻底清理 MySQL / MinIO / Redis / idx_bid_pages / Checkpointer）
 func (s *svcImpl) DeleteProject(c *gin.Context) {
 	projectID := parseInt64(c.Query("id"))
 	if projectID <= 0 {
@@ -545,23 +575,55 @@ func (s *svcImpl) DeleteProject(c *gin.Context) {
 		return
 	}
 	userID := entity.GetUserIDFromCtx(c)
-	deletedProj, err := s.repo.DeleteProjectCascadeForUser(c.Request.Context(), userID, projectID)
+	// 先写入取消标记，阻断运行中的审核 Worker 继续回写脏数据
+	if s.redisSvc != nil {
+		if err := s.redisSvc.Client().Set(c.Request.Context(), cancelKey(projectID), "1", 6*time.Hour).Err(); err != nil {
+			s.logger.Warnw("删除审核项目前写入取消标记失败（继续删除）", "project_id", projectID, "err", err)
+		}
+	}
+	delRes, err := s.repo.DeleteProjectCascadeWithAssetsForUser(c.Request.Context(), userID, projectID)
 	if err != nil {
 		s.logger.Errorw("删除审核项目失败", "project_id", projectID, "err", err)
 		c.JSON(500, gin.H{"code": 500, "msg": "删除失败: " + err.Error()})
 		return
 	}
-	// 异步清理 bid-agent 投标页向量索引，失败仅记录告警日志
 	var companyID int64
-	if deletedProj != nil {
-		companyID = int64(deletedProj.UserCompanyID)
-	}
-	go func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if derr := s.agentClient.DeleteBidPages(cleanCtx, companyID, userID, projectID, 0); derr != nil {
-			s.logger.Warnw("清理已删除项目的投标页向量索引失败", "project_id", projectID, "err", derr)
+	var ownedKeys []string
+	if delRes != nil {
+		if delRes.Project != nil {
+			companyID = int64(delRes.Project.UserCompanyID)
 		}
+		ownedKeys = delRes.OwnedObjectKeys
+	}
+	// 异步带重试清理外部派生资源：MinIO 自有对象、idx_bid_pages、LangGraph Checkpoints
+	go func() {
+		bg := context.Background()
+		for _, key := range ownedKeys {
+			objKey := key
+			cleanCtx, cancel := context.WithTimeout(bg, 15*time.Second)
+			derr := agentclient.RetryBestEffort(cleanCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+				return s.oss.Delete(callCtx, objKey)
+			})
+			cancel()
+			if derr != nil {
+				s.logger.Warnw("清理已删除审核项目的 MinIO 对象失败（已重试）", "project_id", projectID, "object_key", objKey, "err", derr)
+			}
+		}
+		idxCtx, idxCancel := context.WithTimeout(bg, 20*time.Second)
+		if derr := agentclient.RetryBestEffort(idxCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+			return s.agentClient.DeleteBidPages(callCtx, companyID, userID, projectID, 0)
+		}); derr != nil {
+			s.logger.Warnw("清理已删除审核项目的投标页向量索引失败（已重试）", "project_id", projectID, "err", derr)
+		}
+		idxCancel()
+
+		cpCtx, cpCancel := context.WithTimeout(bg, 20*time.Second)
+		if derr := agentclient.RetryBestEffort(cpCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+			return s.agentClient.DeleteReviewCheckpoints(callCtx, companyID, userID, projectID, 0)
+		}); derr != nil {
+			s.logger.Warnw("清理已删除审核项目的 LangGraph Checkpointer 失败（已重试）", "project_id", projectID, "err", derr)
+		}
+		cpCancel()
 	}()
 	c.JSON(200, gin.H{"code": 200, "msg": "删除成功"})
 }

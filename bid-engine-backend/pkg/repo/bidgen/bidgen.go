@@ -12,7 +12,23 @@ import (
 	"bid-engine/lib/common/storage"
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
+	repov3 "bid-engine/pkg/repo/bidanalysisv3"
 )
+
+// AssociatedReviewRef 删前影响评估返回的关联审标项目摘要。
+type AssociatedReviewRef struct {
+	ID                    int64  `json:"id"`
+	Name                  string `json:"name"`
+	SourceBidGenProjectID int64  `json:"source_bid_gen_project_id"`
+}
+
+// DeleteProjectResult 级联删除标书生成项目事务的产出（供后续清理 MinIO / Redis / 内部解析向量）。
+type DeleteProjectResult struct {
+	Project          *model.BidGenProject
+	OwnedObjectKeys  []string
+	ActiveTasks      []*model.BidGenTask
+	InternalAnalysis *repov3.DeleteProjectResult
+}
 
 var (
 	ErrGenerationActive = errors.New("标书已有生成任务")
@@ -33,6 +49,8 @@ type Service interface {
 	DeleteProjectByID(ctx context.Context, id int64) error
 	DeleteProjectForUser(ctx context.Context, userID, id int64) error
 	DeleteProjectCascadeForUser(ctx context.Context, userID, id int64) (*model.BidGenProject, error)
+	DeleteProjectCascadeWithCleanupForUser(ctx context.Context, userID, id int64) (*DeleteProjectResult, error)
+	ListAssociatedReviewProjects(ctx context.Context, userID int64, projectIDs []int64) ([]AssociatedReviewRef, error)
 	GetSourceSnapshot(ctx context.Context, bidProjectID int64) (*model.BidGenSourceSnapshot, error)
 
 	// ===== bid_gen_outline =====

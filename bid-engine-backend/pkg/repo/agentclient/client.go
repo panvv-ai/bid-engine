@@ -124,6 +124,7 @@ type Client interface {
 	SearchMaterials(ctx context.Context, companyID, userID int64, req MaterialSearchRequest) ([]MaterialSearchHit, error)
 	UpsertBidPages(ctx context.Context, companyID, userID, projectID int64, embCfg EmbeddingConfig, pages []BidPageIndexItem) (*BidPagesUpsertResult, error)
 	DeleteBidPages(ctx context.Context, companyID, userID, projectID, fileID int64) error
+	DeleteReviewCheckpoints(ctx context.Context, companyID, userID, projectID, itemID int64) error
 	RunReviewStream(ctx context.Context, companyID, userID int64, req ReviewRunRequest, onEvent func(SSEEvent) error) error
 	RecheckReview(ctx context.Context, companyID, userID int64, req ReviewRecheckRequest) ([]ReviewItemEventPayload, error)
 	ResumeReview(ctx context.Context, companyID, userID int64, req ReviewResumeRequest) (*ReviewResumeResponse, error)
@@ -134,6 +135,7 @@ type Client interface {
 	AskResumeStream(ctx context.Context, companyID, userID int64, req AskResumeRequest, onEvent func(SSEEvent) error) error
 	GetAskSessionMessages(ctx context.Context, companyID, userID int64, sessionID string) (*AskSessionMessagesResp, error)
 	DeleteAskSession(ctx context.Context, companyID, userID int64, sessionID string) error
+	BatchDeleteAskSessions(ctx context.Context, companyID, userID int64, sessions []AskSessionRef) error
 	ListAskMemories(ctx context.Context, companyID, userID int64) ([]AskMemoryItem, error)
 	UpsertAskMemory(ctx context.Context, companyID, userID int64, req AskMemoryUpsertRequest) (*AskMemoryItem, error)
 	DeleteAskMemory(ctx context.Context, companyID, userID int64, key string) error

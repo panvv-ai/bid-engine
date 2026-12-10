@@ -68,9 +68,11 @@ import {
 } from "react-icons/fi";
 
 import {
+  useAnalysisDeleteImpact,
   useAnalysisMutation,
   useAnalysisProjects,
   useCreateAnalysisProject,
+  type V3DeleteImpact,
   type V3ProjectListItem,
   type V3ControlMode,
   type V3StatusCounts,
@@ -84,6 +86,7 @@ import {
   stageLabel,
   stageProgressFloor,
 } from "@/components/analysis/bid-analysis-v3/workspace";
+import DeleteImpactNotice from "@/components/common/delete-impact-notice";
 import InfiniteScrollList from "@/components/common/infinite-scroll";
 import { useInfiniteList } from "@/hooks/use-infinite-list";
 
@@ -168,6 +171,9 @@ export default function AnalysisWorkbenchPage() {
   const [deleteTarget, setDeleteTarget] = useState<V3ProjectListItem | null>(
     null,
   );
+  const [deleteImpact, setDeleteImpact] = useState<V3DeleteImpact | null>(null);
+  const { loading: deleteImpactLoading, execute: fetchDeleteImpact } =
+    useAnalysisDeleteImpact();
   const [retryTarget, setRetryTarget] = useState<V3ProjectListItem | null>(
     null,
   );
@@ -995,7 +1001,19 @@ export default function AnalysisWorkbenchPage() {
                 onResume={() => resume(item)}
                 onDelete={() => {
                   setDeleteTarget(item);
+                  setDeleteImpact(null);
                   deleteDialog.onOpen();
+                  fetchDeleteImpact({
+                    url: `/zb/v3/projects/${item.id}/delete-impact`,
+                  })
+                    .then((res) => {
+                      setDeleteImpact(
+                        (res?.data?.data as V3DeleteImpact) || null,
+                      );
+                    })
+                    .catch(() => {
+                      setDeleteImpact(null);
+                    });
                 }}
               />
             ))}
@@ -1036,7 +1054,10 @@ export default function AnalysisWorkbenchPage() {
 
       <AlertDialog
         isOpen={deleteDialog.isOpen}
-        onClose={deleteDialog.onClose}
+        onClose={() => {
+          setDeleteImpact(null);
+          deleteDialog.onClose();
+        }}
         leastDestructiveRef={cancelRef}
       >
         <AlertDialogOverlay>
@@ -1047,12 +1068,31 @@ export default function AnalysisWorkbenchPage() {
                 <Icon as={FiAlertTriangle} mt={1} color="error.500" />
                 <Text color="workbench.muted">
                   删除“{deleteTarget?.name}
-                  ”后，解析结果、关联数据和源文件将被清理，且无法恢复。
+                  ”后，解析结果、检索索引、问标记录和源文件将被彻底清理，且无法恢复。
                 </Text>
               </HStack>
+              <DeleteImpactNotice
+                loading={deleteImpactLoading}
+                groups={[
+                  {
+                    label: "关联的投标文件生成项目",
+                    items: deleteImpact?.bid_gen_projects || [],
+                  },
+                  {
+                    label: "关联的投标书审核项目",
+                    items: deleteImpact?.bid_review_projects || [],
+                  },
+                ]}
+              />
             </AlertDialogBody>
             <AlertDialogFooter gap={2}>
-              <Button ref={cancelRef} onClick={deleteDialog.onClose}>
+              <Button
+                ref={cancelRef}
+                onClick={() => {
+                  setDeleteImpact(null);
+                  deleteDialog.onClose();
+                }}
+              >
                 取消
               </Button>
               <Button colorScheme="red" isLoading={mutating} onClick={remove}>

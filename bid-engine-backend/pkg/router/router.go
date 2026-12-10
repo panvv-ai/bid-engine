@@ -250,6 +250,7 @@ func registerSmartBid(e gin.IRouter) {
 	e.POST("/zb/v3/projects/:id/pause", auth, v3.Pause)
 	e.POST("/zb/v3/projects/:id/resume", auth, v3.Resume)
 	e.POST("/zb/v3/projects/:id/skip-stage", auth, v3.SkipCurrentStage)
+	e.GET("/zb/v3/projects/:id/delete-impact", auth, v3.GetDeleteImpact)
 	e.DELETE("/zb/v3/projects/:id", auth, v3.DeleteProject)
 	e.POST("/zb/v3/projects/:id/sync-index", auth, v3.SyncTenderBlocksIndex)
 	e.PATCH("/zb/v3/field-values/:id", auth, v3.UpdateFieldValue)
@@ -380,6 +381,7 @@ func registerBidGen(e gin.IRouter) {
 	e.POST("/zb/file-gen/project/confirm-outline", auth, g.ConfirmOutline)          // 大纲确认
 	e.GET("/zb/file-gen/project/list", auth, g.PageListProject)                     // 项目列表
 	e.GET("/zb/file-gen/project/detail", auth, g.GetProjectDetail)                  // 项目详情
+	e.POST("/zb/file-gen/project/delete-impact", auth, g.GetDeleteImpact)           // 删除前关联审标检查
 	e.DELETE("/zb/file-gen/project/delete", auth, g.DeleteProject)                  // 删除项目
 	e.DELETE("/zb/file-gen/project/delete/batch", auth, g.BatchDeleteProject)       // 批量删除项目
 	e.PUT("/zb/file-gen/project/save", auth, g.SaveDocContent)                      // 自动保存文档
@@ -415,6 +417,7 @@ func registerBidReview(e gin.IRouter) {
 	e.POST("/zb/review/project/create-from-gen", auth, r.CreateFromGen)     // 从标书生成项目发起
 	e.GET("/zb/review/project/list", auth, r.PageListProject)               // 项目列表
 	e.GET("/zb/review/project/detail", auth, r.GetProjectDetail)            // 项目详情
+	e.GET("/zb/review/project/delete-impact", auth, r.GetDeleteImpact)      // 删除前关联标书检查
 	e.DELETE("/zb/review/project/delete", auth, r.DeleteProject)            // 删除项目
 	e.POST("/zb/review/project/retry-stage/:id", auth, r.RetryStage)        // 阶段断点重跑（重置该阶段及后续）
 	e.POST("/zb/review/project/cancel/:id", auth, r.CancelProject)          // 取消执行中的审核任务

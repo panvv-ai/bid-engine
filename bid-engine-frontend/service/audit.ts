@@ -60,6 +60,19 @@ export const useReviewDetail = (projectId) => {
   };
 };
 
+// ===== 删除前关联检查 =====
+export const useReviewDeleteImpact = () => {
+  const [{ loading, error }, fetchDeleteImpact] = useAxios(
+    { url: "/zb/review/project/delete-impact", method: "GET" },
+    { useCache: false, manual: true },
+  );
+  return {
+    impactError: error,
+    impactLoading: loading,
+    fetchDeleteImpact,
+  };
+};
+
 // ===== 删除项目 =====
 export const useReviewDelete = () => {
   const [{ loading, error }, fetchDelete] = useAxios(

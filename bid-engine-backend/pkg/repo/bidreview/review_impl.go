@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -131,15 +133,49 @@ func (s *svcImpl) GetProjectsForUser(ctx context.Context, userID int64, pageNum,
 
 // DeleteProjectCascadeForUser 级联删除审核项目及其全部子数据（事务内完成）
 func (s *svcImpl) DeleteProjectCascadeForUser(ctx context.Context, userID, id int64) (*model.BidReviewV2Project, error) {
+	res, err := s.DeleteProjectCascadeWithAssetsForUser(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	return res.Project, nil
+}
+
+// DeleteProjectCascadeWithAssetsForUser 级联删除审核项目及其全部子数据，并返回归属本项目的 MinIO 对象键列表。
+func (s *svcImpl) DeleteProjectCascadeWithAssetsForUser(ctx context.Context, userID, id int64) (*DeleteProjectResult, error) {
 	if userID <= 0 || id <= 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var project model.BidReviewV2Project
+	ownedKeys := make(map[string]struct{})
+	ownedPrefix := fmt.Sprintf("bid-review/%d/", id)
+	collectOwnedKey := func(raw string) {
+		key := strings.TrimSpace(raw)
+		if key != "" && strings.HasPrefix(key, ownedPrefix) {
+			ownedKeys[key] = struct{}{}
+		}
+	}
+
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND user_id = ?", id, userID).First(&project).Error; err != nil {
 			return err
 		}
+		var files []*model.BidReviewV2File
+		if err := tx.Where("project_id = ?", id).Find(&files).Error; err != nil {
+			return fmt.Errorf("查询审核文件: %w", err)
+		}
+		for _, f := range files {
+			collectOwnedKey(f.FileObject)
+			collectOwnedKey(f.PdfObject)
+		}
+		var exports []*model.BidReviewV2ExportRecord
+		if err := tx.Where("project_id = ?", id).Find(&exports).Error; err != nil {
+			return fmt.Errorf("查询审核导出记录: %w", err)
+		}
+		for _, exp := range exports {
+			collectOwnedKey(exp.FileObject)
+		}
+
 		tables := []struct {
 			name  string
 			model any
@@ -163,7 +199,7 @@ func (s *svcImpl) DeleteProjectCascadeForUser(ctx context.Context, userID, id in
 				return fmt.Errorf("删除审核%s: %w", t.name, err)
 			}
 		}
-		if project.CreateType == "gen" && project.SourceBidGenProjectID > 0 {
+		if project.SourceBidGenProjectID > 0 {
 			if err := tx.Model(&model.BidGenProject{}).
 				Where("id = ? AND review_project_id = ?", project.SourceBidGenProjectID, id).
 				Update("review_project_id", 0).Error; err != nil {
@@ -178,7 +214,15 @@ func (s *svcImpl) DeleteProjectCascadeForUser(ctx context.Context, userID, id in
 	if err != nil {
 		return nil, err
 	}
-	return &project, nil
+	keys := make([]string, 0, len(ownedKeys))
+	for k := range ownedKeys {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return &DeleteProjectResult{
+		Project:         &project,
+		OwnedObjectKeys: keys,
+	}, nil
 }
 
 // ================================================================

@@ -12,6 +12,7 @@ import (
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
 	"bid-engine/pkg/repo/agentclient"
+	askrepo "bid-engine/pkg/repo/bidask"
 	"bid-engine/pkg/repo/sysllm"
 )
 
@@ -34,16 +35,43 @@ func (s *Service) syncTenderBlocksAsync(projectID, runID int64, stage string) {
 	}()
 }
 
-// deleteTenderBlocksBestEffort 删除项目或重跑时清理 idx_tender_blocks。
+// deleteTenderBlocksBestEffort 删除项目或重跑时带重试清理 idx_tender_blocks。
 func (s *Service) deleteTenderBlocksBestEffort(ctx context.Context, companyID, userID, projectID int64) {
 	if projectID <= 0 {
 		return
 	}
-	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
-	if err := agentclient.GetInstance().DeleteTenderBlocks(cleanCtx, companyID, userID, projectID, ""); err != nil {
-		s.logger.Warnw("清理招标块向量索引失败", "project_id", projectID, "err", err)
+	if err := agentclient.RetryBestEffort(cleanCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+		return agentclient.GetInstance().DeleteTenderBlocks(callCtx, companyID, userID, projectID, "")
+	}); err != nil {
+		s.logger.Warnw("清理招标块向量索引失败（已重试）", "project_id", projectID, "err", err)
 	}
+}
+
+// CleanupDeletedProjectAsync 统一异步清理已删除 V3 解析项目的外部派生资源：
+// 1. MinIO 原件/规范化 PDF 等资产（通过 deletion_job）
+// 2. agent-postgres idx_tender_blocks 向量索引（带重试）
+// 3. 关联评标/问标会话的 LangGraph Checkpointer 状态（带重试）
+func (s *Service) CleanupDeletedProjectAsync(
+	companyID, userID, projectID, jobID int64,
+	askSessions []agentclient.AskSessionRef,
+) {
+	go func() {
+		bg := context.Background()
+		if jobID > 0 {
+			if err := s.processDeletionJob(bg, jobID, projectID); err != nil {
+				s.logger.Warnw("V3项目后台对象清理未完成", "project_id", projectID, "job_id", jobID, "err", err)
+			}
+		}
+		s.deleteTenderBlocksBestEffort(bg, companyID, userID, projectID)
+		if len(askSessions) > 0 {
+			if err := askrepo.PurgeCheckpointsBestEffort(bg, companyID, userID, askSessions); err != nil {
+				s.logger.Warnw("清理V3项目关联问标会话Checkpointer失败（已重试）",
+					"project_id", projectID, "sessions", len(askSessions), "err", err)
+			}
+		}
+	}()
 }
 
 // EnsureTenderBlocksIndexed 供问标模块调用：若存量项目尚未同步索引，则按需构建一次。

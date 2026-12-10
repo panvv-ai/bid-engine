@@ -17,6 +17,10 @@ from app.core.models import (
     ReviewRunRequest,
 )
 from app.core.observability import get_langfuse_callbacks
+from app.core.persistence import (
+    delete_checkpoints_by_prefix,
+    delete_checkpoints_by_thread_ids,
+)
 from app.core.sse import format_sse, heartbeat_sse
 from app.graphs.review.batch import compile_review_graphs, make_item_thread_id
 from app.graphs.review.tools import ReviewRuntimeDeps
@@ -299,3 +303,28 @@ async def resume_review_item(
         "model": str((final_state or {}).get("model_name") or payload.llm_config.model),
         "latency_ms": int((final_state or {}).get("latency_ms") or 0),
     }
+
+
+@router.delete("/projects/{project_id}/checkpoints")
+async def delete_review_checkpoints(
+    project_id: int,
+    request: Request,
+    item_id: int | None = None,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict[str, Any]:
+    """清理审标项目（或指定检查项）在 agent-postgres Checkpointer 中的持久化状态。"""
+    del tenant
+    if project_id <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="invalid project_id",
+        )
+    persistence = _get_persistence(request)
+    if item_id is not None and item_id > 0:
+        thread_id = make_item_thread_id(project_id, item_id)
+        deleted = await delete_checkpoints_by_thread_ids(persistence.pool, [thread_id])
+        return {"ok": True, "project_id": project_id, "item_id": item_id, "deleted": deleted}
+
+    prefix = f"review:{project_id}:"
+    deleted = await delete_checkpoints_by_prefix(persistence.pool, prefix)
+    return {"ok": True, "project_id": project_id, "deleted": deleted}

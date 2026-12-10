@@ -63,7 +63,7 @@ func (s *svcImpl) syncMaterialIndexAsync(companyID int32, userID int64, material
 	}()
 }
 
-// deleteMaterialIndexAsync 异步清理已删除素材的向量索引。
+// deleteMaterialIndexAsync 异步带重试清理已删除素材的向量索引。
 func (s *svcImpl) deleteMaterialIndexAsync(companyID int32, userID int64, materialType string, materialID int64) {
 	if userID <= 0 || materialID <= 0 || materialType == "" {
 		return
@@ -72,8 +72,10 @@ func (s *svcImpl) deleteMaterialIndexAsync(companyID int32, userID int64, materi
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
-		if err := s.agentClient.DeleteMaterial(ctx, int64(companyID), userID, materialType, materialID); err != nil {
-			s.logger.Warnw("素材向量删除同步失败",
+		if err := agentclient.RetryBestEffort(ctx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+			return s.agentClient.DeleteMaterial(callCtx, int64(companyID), userID, materialType, materialID)
+		}); err != nil {
+			s.logger.Warnw("素材向量删除同步失败（已重试）",
 				"user_id", userID, "company_id", companyID, "material_type", materialType, "material_id", materialID, "err", err)
 		}
 	}()

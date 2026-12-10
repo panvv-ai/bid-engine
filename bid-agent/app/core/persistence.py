@@ -86,3 +86,73 @@ class PersistenceManager:
             "checkpointer": self.checkpointer is not None and self._ready,
             "store": self.store is not None and self._ready,
         }
+
+
+CHECKPOINT_TABLES: tuple[str, ...] = (
+    "checkpoint_writes",
+    "checkpoint_blobs",
+    "checkpoints",
+)
+
+
+async def delete_checkpoints_by_thread_ids(
+    pool: AsyncConnectionPool,
+    thread_ids: list[str],
+) -> int:
+    """按精确 thread_id 列表批量清理 LangGraph Checkpointer 三张表中的持久化状态。"""
+    cleaned = list(dict.fromkeys(t.strip() for t in thread_ids if isinstance(t, str) and t.strip()))
+    if not cleaned:
+        return 0
+    deleted = 0
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            for tbl in CHECKPOINT_TABLES:
+                try:
+                    await cur.execute(
+                        f"DELETE FROM {tbl} WHERE thread_id = ANY(%s)",
+                        (cleaned,),
+                    )
+                    deleted += cur.rowcount or 0
+                except Exception as exc:
+                    logger.warning(
+                        "delete from %s failed thread_count=%s err=%s",
+                        tbl,
+                        len(cleaned),
+                        exc,
+                    )
+    return deleted
+
+
+async def delete_checkpoints_by_prefix(
+    pool: AsyncConnectionPool,
+    prefix: str,
+) -> int:
+    """按 thread_id 前缀清理 LangGraph Checkpointer 三张表（如 review:{project_id}:item:）。"""
+    clean_prefix = (prefix or "").strip()
+    if not clean_prefix:
+        return 0
+    # 转义 LIKE 通配符，防止意外跨前缀匹配
+    escaped = (
+        clean_prefix.replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
+    )
+    pattern = f"{escaped}%"
+    deleted = 0
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            for tbl in CHECKPOINT_TABLES:
+                try:
+                    await cur.execute(
+                        f"DELETE FROM {tbl} WHERE thread_id LIKE %s ESCAPE '\\\\'",
+                        (pattern,),
+                    )
+                    deleted += cur.rowcount or 0
+                except Exception as exc:
+                    logger.warning(
+                        "delete by prefix from %s failed prefix=%s err=%s",
+                        tbl,
+                        clean_prefix,
+                        exc,
+                    )
+    return deleted

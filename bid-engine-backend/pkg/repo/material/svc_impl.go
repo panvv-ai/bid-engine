@@ -2,6 +2,7 @@ package material
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -490,7 +491,7 @@ func (s *svcImpl) DeleteMaterialFileGraph(c *gin.Context, id int64) (*model.Mate
 		if err := tx.Where("material_file_id=?", id).Find(&images).Error; err != nil {
 			return fmt.Errorf("查询素材文件图片: %w", err)
 		}
-		if err := tx.Where("file_id=?", id).Delete(&model.MaterialOcrResult{}).Error; err != nil {
+		if err := tx.Where("material_id=? AND file_id=?", file.MaterialID, id).Delete(&model.MaterialOcrResult{}).Error; err != nil {
 			return fmt.Errorf("删除素材文件OCR: %w", err)
 		}
 		if err := tx.Where("material_file_id=?", id).Delete(&model.MaterialImageInfo{}).Error; err != nil {
@@ -616,9 +617,23 @@ func (s *svcImpl) DeleteMaterialImage(c *gin.Context, id int64) error {
 	if c == nil {
 		return fmt.Errorf("context is nil")
 	}
-	mi := query.Use(s.db).MaterialImageInfo
-	_, err := mi.WithContext(c).Where(mi.ID.Eq(id)).Delete(&model.MaterialImageInfo{})
-	return err
+	return s.db.WithContext(c).Transaction(func(tx *gorm.DB) error {
+		var img model.MaterialImageInfo
+		if err := tx.Where("id = ?", id).First(&img).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		// 直接上传的图片（MaterialFileID == 0）在 material_ocr_result 中以 file_id = -img.ID 落库，删除时必须一并清理
+		if img.MaterialID > 0 && img.MaterialFileID == 0 {
+			if err := tx.Where("material_id = ? AND file_id = ?", img.MaterialID, -img.ID).
+				Delete(&model.MaterialOcrResult{}).Error; err != nil {
+				return fmt.Errorf("删除素材图片OCR: %w", err)
+			}
+		}
+		return tx.Where("id = ?", id).Delete(&model.MaterialImageInfo{}).Error
+	})
 }
 
 func (s *svcImpl) GetCompanyName(c *gin.Context, companyID int32) (string, error) {

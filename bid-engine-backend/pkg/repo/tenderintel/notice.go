@@ -8,6 +8,8 @@ import (
 	"gorm.io/gorm"
 
 	"bid-engine/pkg/db/model"
+	"bid-engine/pkg/repo/agentclient"
+	askrepo "bid-engine/pkg/repo/bidask"
 )
 
 // NoticeFilter 情报大厅列表筛选条件。
@@ -297,12 +299,44 @@ func (r *Repository) ListNoticeTypes(ctx context.Context) ([]string, error) {
 	return out, err
 }
 
-// DeleteNoticesBefore 清理保留期之外的公告，返回删除条数。
+// DeleteNoticesBefore 清理保留期之外的公告及其全部派生数据，返回删除条数。
 func (r *Repository) DeleteNoticesBefore(ctx context.Context, before time.Time) (int64, error) {
-	res := r.db.WithContext(ctx).
-		Where("publish_date IS NOT NULL AND publish_date < ?", before).
-		Delete(&model.TenderIntelNotice{})
-	return res.RowsAffected, res.Error
+	affected, _, err := r.DeleteNoticesBeforeWithSessions(ctx, before)
+	return affected, err
+}
+
+// DeleteNoticesBeforeWithSessions 分批清理保留期之外的公告及全部派生表（含关联问标会话），
+// 并返回需在 agent-postgres 侧清理 Checkpointer 的会话引用列表。
+func (r *Repository) DeleteNoticesBeforeWithSessions(ctx context.Context, before time.Time) (int64, []agentclient.AskSessionRef, error) {
+	const batchSize = 500
+	var totalDeleted int64
+	var allSessions []agentclient.AskSessionRef
+	for {
+		var ids []int64
+		if err := r.db.WithContext(ctx).
+			Model(&model.TenderIntelNotice{}).
+			Where("publish_date IS NOT NULL AND publish_date < ?", before).
+			Order("id ASC").
+			Limit(batchSize).
+			Pluck("id", &ids).Error; err != nil {
+			return totalDeleted, allSessions, err
+		}
+		if len(ids) == 0 {
+			break
+		}
+		deleted, sessions, err := r.DeleteNoticesWithSessions(ctx, ids)
+		if err != nil {
+			return totalDeleted, allSessions, err
+		}
+		totalDeleted += deleted
+		if len(sessions) > 0 {
+			allSessions = append(allSessions, sessions...)
+		}
+		if len(ids) < batchSize {
+			break
+		}
+	}
+	return totalDeleted, allSessions, nil
 }
 
 // ── 情报管理（超管） ────────────────────────────────────────────
@@ -330,14 +364,22 @@ func (r *Repository) UpdateNoticeFields(ctx context.Context, id int64, updates m
 		Updates(updates).Error
 }
 
-// DeleteNotices 删除公告及其派生的行业标签、提醒、收藏与 AI 解读缓存。
+// DeleteNotices 删除公告及其派生的行业标签、提醒、收藏、AI 解读缓存与关联问标会话。
+func (r *Repository) DeleteNotices(ctx context.Context, ids []int64) (int64, error) {
+	affected, _, err := r.DeleteNoticesWithSessions(ctx, ids)
+	return affected, err
+}
+
+// DeleteNoticesWithSessions 在同一事务内删除公告及全部派生表（含 bid_ask_session），
+// 并返回需清理 agent-postgres Checkpointer 的问标会话列表。
 //
 // 全库无外键，关联数据必须在同一个事务里显式清理，避免留下孤儿行。
-func (r *Repository) DeleteNotices(ctx context.Context, ids []int64) (int64, error) {
+func (r *Repository) DeleteNoticesWithSessions(ctx context.Context, ids []int64) (int64, []agentclient.AskSessionRef, error) {
 	if len(ids) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	var affected int64
+	var askSessions []agentclient.AskSessionRef
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("notice_id IN ?", ids).Delete(&model.TenderIntelNoticeIndustry{}).Error; err != nil {
 			return err
@@ -351,11 +393,16 @@ func (r *Repository) DeleteNotices(ctx context.Context, ids []int64) (int64, err
 		if err := tx.Where("notice_id IN ?", ids).Delete(&model.TenderIntelFavorite{}).Error; err != nil {
 			return err
 		}
+		var err error
+		askSessions, err = askrepo.DeleteSessionsByScopesTx(tx, "intel", ids)
+		if err != nil {
+			return err
+		}
 		res := tx.Where("id IN ?", ids).Delete(&model.TenderIntelNotice{})
 		affected = res.RowsAffected
 		return res.Error
 	})
-	return affected, err
+	return affected, askSessions, err
 }
 
 // CountNoticesByStatus 按状态统计公告数（情报管理页概览）。

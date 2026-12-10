@@ -16,8 +16,10 @@ from app.core.models import (
     AskChatRequest,
     AskMemoryUpsertRequest,
     AskResumeRequest,
+    AskSessionsBatchDeleteRequest,
 )
 from app.core.observability import get_langfuse_callbacks
+from app.core.persistence import delete_checkpoints_by_thread_ids
 from app.core.sse import format_sse, heartbeat_sse
 from app.graphs.ask.graph import compile_bid_ask_graph, make_ask_thread_id
 from app.graphs.ask.memory import delete_memory, list_memories, upsert_memory
@@ -357,19 +359,28 @@ async def delete_session_checkpoint(
     """清理指定会话在 agent-postgres Checkpointer 中的持久化状态。"""
     persistence = _get_persistence(request)
     thread_id = make_ask_thread_id(tenant.user_id, session_id)
-    deleted = 0
-    async with persistence.pool.connection() as conn:
-        async with conn.cursor() as cur:
-            for tbl in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
-                try:
-                    await cur.execute(
-                        f"DELETE FROM {tbl} WHERE thread_id = %s",
-                        (thread_id,),
-                    )
-                    deleted += cur.rowcount or 0
-                except Exception as exc:
-                    logger.warning("delete from %s failed thread=%s err=%s", tbl, thread_id, exc)
+    deleted = await delete_checkpoints_by_thread_ids(persistence.pool, [thread_id])
     return {"ok": True, "deleted": deleted}
+
+
+@router.post("/sessions/batch-delete")
+async def batch_delete_session_checkpoints(
+    payload: AskSessionsBatchDeleteRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict[str, Any]:
+    """按 (user_id, session_id) 列表批量清理问标会话在 Checkpointer 中的持久化状态。"""
+    del tenant
+    if not payload.sessions:
+        return {"ok": True, "deleted": 0, "sessions": 0}
+    persistence = _get_persistence(request)
+    thread_ids = [
+        make_ask_thread_id(item.user_id, item.session_id)
+        for item in payload.sessions
+        if item.session_id.strip()
+    ]
+    deleted = await delete_checkpoints_by_thread_ids(persistence.pool, thread_ids)
+    return {"ok": True, "deleted": deleted, "sessions": len(thread_ids)}
 
 
 @router.get("/memories")

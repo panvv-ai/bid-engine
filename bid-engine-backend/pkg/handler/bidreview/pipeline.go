@@ -481,8 +481,10 @@ func (s *svcImpl) clearStageData(ctx context.Context, proj *model.BidReviewV2Pro
 		if err := s.repo.DeleteDocumentContentByType(ctx, proj.ID, "bid"); err != nil {
 			return err
 		}
-		if err := s.agentClient.DeleteBidPages(ctx, int64(proj.UserCompanyID), proj.UserID, proj.ID, 0); err != nil {
-			s.logger.Warnw("清理 bid-agent 投标页索引失败（继续）", "project_id", proj.ID, "err", err)
+		if err := agentclient.RetryBestEffort(ctx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+			return s.agentClient.DeleteBidPages(callCtx, int64(proj.UserCompanyID), proj.UserID, proj.ID, 0)
+		}); err != nil {
+			s.logger.Warnw("清理 bid-agent 投标页索引失败（已重试，继续）", "project_id", proj.ID, "err", err)
 		}
 		files, err := s.repo.GetFilesByProjectAndType(ctx, proj.ID, "bid")
 		if err != nil {
@@ -496,9 +498,19 @@ func (s *svcImpl) clearStageData(ctx context.Context, proj *model.BidReviewV2Pro
 			}
 		}
 	case bidreviewRepo.StageChecklistBuild:
+		if err := agentclient.RetryBestEffort(ctx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+			return s.agentClient.DeleteReviewCheckpoints(callCtx, int64(proj.UserCompanyID), proj.UserID, proj.ID, 0)
+		}); err != nil {
+			s.logger.Warnw("清理 bid-agent 审标 Checkpointer 失败（已重试，继续）", "project_id", proj.ID, "err", err)
+		}
 		return s.repo.DeleteChecklistItemsBySource(ctx, proj.ID,
 			[]string{SourcePreset, SourceAnalysis, SourceRule, SourceFormat})
 	case bidreviewRepo.StageAgentVerdict:
+		if err := agentclient.RetryBestEffort(ctx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+			return s.agentClient.DeleteReviewCheckpoints(callCtx, int64(proj.UserCompanyID), proj.UserID, proj.ID, 0)
+		}); err != nil {
+			s.logger.Warnw("清理 bid-agent 审标 Checkpointer 失败（已重试，继续）", "project_id", proj.ID, "err", err)
+		}
 		if err := s.repo.ResetChecklistHITLByProject(ctx, proj.ID); err != nil {
 			s.logger.Warnw("重置 HITL 挂起状态失败（继续）", "project_id", proj.ID, "err", err)
 		}

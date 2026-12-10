@@ -132,14 +132,51 @@ func (s *svcImpl) DeleteProjectForUser(ctx context.Context, userID, id int64) er
 	return nil
 }
 
+func (s *svcImpl) ListAssociatedReviewProjects(ctx context.Context, userID int64, projectIDs []int64) ([]AssociatedReviewRef, error) {
+	if userID <= 0 || len(projectIDs) == 0 {
+		return []AssociatedReviewRef{}, nil
+	}
+	migrator := s.db.Migrator()
+	if !migrator.HasTable("bid_review_v2_project") ||
+		!migrator.HasColumn(&model.BidReviewV2Project{}, "source_bid_gen_project_id") {
+		return []AssociatedReviewRef{}, nil
+	}
+	var rows []AssociatedReviewRef
+	if err := s.db.WithContext(ctx).Table("bid_review_v2_project").
+		Select("id, name, source_bid_gen_project_id").
+		Where("user_id = ? AND source_bid_gen_project_id IN ?", userID, projectIDs).
+		Order("id DESC").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []AssociatedReviewRef{}, nil
+	}
+	return rows, nil
+}
+
 func (s *svcImpl) DeleteProjectCascadeForUser(ctx context.Context, userID, id int64) (*model.BidGenProject, error) {
+	res, err := s.DeleteProjectCascadeWithCleanupForUser(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	return res.Project, nil
+}
+
+func (s *svcImpl) DeleteProjectCascadeWithCleanupForUser(ctx context.Context, userID, id int64) (*DeleteProjectResult, error) {
 	if userID <= 0 || id <= 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var project model.BidGenProject
+	var activeTasks []*model.BidGenTask
+	var internalRes *repov3.DeleteProjectResult
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND user_id=?", id, userID).First(&project).Error; err != nil {
 			return err
+		}
+		if err := tx.Where("project_id=? AND status IN ?", id, []string{"pending", "running", "cancelling"}).
+			Find(&activeTasks).Error; err != nil {
+			return fmt.Errorf("查询运行中生成任务: %w", err)
 		}
 		if err := tx.Where("bid_project_id=?", id).Delete(&model.BidGenSourceSnapshot{}).Error; err != nil {
 			return fmt.Errorf("删除标书来源快照: %w", err)
@@ -171,9 +208,20 @@ func (s *svcImpl) DeleteProjectCascadeForUser(ctx context.Context, userID, id in
 				return fmt.Errorf("释放标书项目蓝图字段: %w", err)
 			}
 		}
+		// 解除审标项目对本标书的悬空引用（保留审标项目，不级联删除）
+		if tx.Migrator().HasTable("bid_review_v2_project") &&
+			tx.Migrator().HasColumn(&model.BidReviewV2Project{}, "source_bid_gen_project_id") {
+			if err := tx.Table("bid_review_v2_project").
+				Where("source_bid_gen_project_id = ?", id).
+				Update("source_bid_gen_project_id", 0).Error; err != nil {
+				return fmt.Errorf("解除审标项目与标书生成关联: %w", err)
+			}
+		}
 		if project.TenderProjectID > 0 && project.CreateType == "tender_file" {
-			if _, err := repov3.DeleteProjectTx(tx, project.TenderProjectID, project.UserID, project.UserID, "关联标书生成项目删除"); err != nil {
-				return fmt.Errorf("删除内部招标解析项目: %w", err)
+			var innerErr error
+			internalRes, innerErr = repov3.DeleteProjectTxDetail(tx, project.TenderProjectID, project.UserID, project.UserID, "关联标书生成项目删除")
+			if innerErr != nil {
+				return fmt.Errorf("删除内部招标解析项目: %w", innerErr)
 			}
 		}
 		if err := tx.Delete(&project).Error; err != nil {
@@ -184,7 +232,16 @@ func (s *svcImpl) DeleteProjectCascadeForUser(ctx context.Context, userID, id in
 	if err != nil {
 		return nil, err
 	}
-	return &project, nil
+	ownedKeys := make([]string, 0, 1)
+	if key := strings.TrimSpace(project.SourceFileObject); key != "" && strings.HasPrefix(key, "bid-gen/") {
+		ownedKeys = append(ownedKeys, key)
+	}
+	return &DeleteProjectResult{
+		Project:          &project,
+		OwnedObjectKeys:  ownedKeys,
+		ActiveTasks:      activeTasks,
+		InternalAnalysis: internalRes,
+	}, nil
 }
 
 func (s *svcImpl) GetSourceSnapshot(ctx context.Context, bidProjectID int64) (*model.BidGenSourceSnapshot, error) {
@@ -466,7 +523,7 @@ func (s *svcImpl) GetTaskForUser(ctx context.Context, userID, id int64) (*model.
 func (s *svcImpl) GetRunningTask(ctx context.Context, projectID int64) (*model.BidGenTask, error) {
 	t := query.Use(s.db).BidGenTask
 	return t.WithContext(ctx).
-		Where(t.ProjectID.Eq(projectID), t.Status.In("pending", "running", "cancelling")).
+		Where(t.ProjectID.Eq(projectID), t.Status.In("pending", "running", "awaiting_approval", "cancelling")).
 		Order(t.ID.Desc()).First()
 }
 
@@ -485,7 +542,7 @@ func (s *svcImpl) CreateGenerationTask(ctx context.Context, userID int64, task *
 		}
 		var active int64
 		if err := tx.Model(&model.BidGenTask{}).
-			Where("project_id=? AND status IN ?", task.ProjectID, []string{"pending", "running", "cancelling"}).
+			Where("project_id=? AND status IN ?", task.ProjectID, []string{"pending", "running", "awaiting_approval", "cancelling"}).
 			Count(&active).Error; err != nil {
 			return err
 		}
@@ -510,7 +567,7 @@ func (s *svcImpl) ClaimGenerationTask(ctx context.Context, taskID int64) (*model
 		if task.Status == "cancelling" || task.Status == "cancelled" {
 			return nil
 		}
-		if task.Status != "pending" && task.Status != "running" {
+		if task.Status != "pending" && task.Status != "running" && task.Status != "awaiting_approval" {
 			return ErrTaskNotRunnable
 		}
 		now := time.Now()

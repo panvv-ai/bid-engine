@@ -316,8 +316,12 @@ func (s *svcImpl) DeleteSession(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeNotFound, "会话不存在", nil)
 		return
 	}
-	if err := s.agent.DeleteAskSession(c.Request.Context(), companyID, userID, sessionID); err != nil {
-		s.logger.Warnw("清理 bid-agent 会话状态失败", "session_id", sessionID, "err", err)
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
+	defer cancel()
+	if err := agentclient.RetryBestEffort(cleanCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+		return s.agent.DeleteAskSession(callCtx, companyID, userID, sessionID)
+	}); err != nil {
+		s.logger.Warnw("清理 bid-agent 会话状态失败（已重试）", "session_id", sessionID, "err", err)
 	}
 	handler.SendOKResp(c, gin.H{"deleted": true, "session_id": sessionID})
 }

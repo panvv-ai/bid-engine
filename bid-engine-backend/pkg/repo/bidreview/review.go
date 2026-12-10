@@ -28,6 +28,12 @@ type DocumentPayload struct {
 	Terms  []*TermSeed
 }
 
+// DeleteProjectResult 级联删除审核项目事务的产出（含待清理的自有 MinIO 对象键）。
+type DeleteProjectResult struct {
+	Project         *model.BidReviewV2Project
+	OwnedObjectKeys []string
+}
+
 // Service 投标书审核模块（V2）数据访问接口
 type Service interface {
 	// ===== 项目 =====
@@ -38,6 +44,7 @@ type Service interface {
 	UpdateProjectStageStatus(ctx context.Context, id int64, stageStatus map[string]string, stage string, progress int32) error
 	GetProjectsForUser(ctx context.Context, userID int64, pageNum, pageSize int, status, keyword string) ([]*model.BidReviewV2Project, int64, error)
 	DeleteProjectCascadeForUser(ctx context.Context, userID, id int64) (*model.BidReviewV2Project, error)
+	DeleteProjectCascadeWithAssetsForUser(ctx context.Context, userID, id int64) (*DeleteProjectResult, error)
 
 	// ===== 文件 =====
 	BatchCreateFiles(ctx context.Context, files []*model.BidReviewV2File) error

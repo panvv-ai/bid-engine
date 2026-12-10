@@ -1,6 +1,7 @@
 package feedback
 
 import (
+	"context"
 	"fmt"
 	"mime/multipart"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
 	"bid-engine/pkg/handler"
+	"bid-engine/pkg/repo/agentclient"
 	"bid-engine/pkg/repo/feedback"
 )
 
@@ -404,6 +406,22 @@ func (s *svcImpl) DeleteRecord(c *gin.Context) {
 		return
 	}
 
+	// 删除前先读取记录，以便删库后异步清理 MinIO 中的反馈截图
+	var photoKeys []string
+	var existing *model.FeedbackRecord
+	if entity.IsSuperAdmin(c) {
+		existing, _ = s.repo.GetRecord(c, req.RecordID)
+	} else {
+		existing, _ = s.repo.GetRecordForUser(c.Request.Context(), entity.GetUserIDFromCtx(c), req.RecordID)
+	}
+	if existing != nil && strings.TrimSpace(existing.PhotoKeys) != "" {
+		for _, raw := range strings.Split(existing.PhotoKeys, entity.FeedbackPhotoKeySep) {
+			if k := strings.TrimSpace(raw); k != "" && strings.HasPrefix(k, "feedback/") {
+				photoKeys = append(photoKeys, k)
+			}
+		}
+	}
+
 	var err error
 	if entity.IsSuperAdmin(c) {
 		err = s.repo.DeleteRecord(c, req.RecordID)
@@ -414,6 +432,22 @@ func (s *svcImpl) DeleteRecord(c *gin.Context) {
 		logger.Warnw("删除反馈记录失败", "id", req.RecordID, "err", err)
 		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "删除失败", nil)
 		return
+	}
+	if len(photoKeys) > 0 {
+		go func() {
+			bg := context.Background()
+			for _, key := range photoKeys {
+				objKey := key
+				cleanCtx, cancel := context.WithTimeout(bg, 15*time.Second)
+				derr := agentclient.RetryBestEffort(cleanCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+					return s.oss.Delete(callCtx, objKey)
+				})
+				cancel()
+				if derr != nil {
+					s.logger.Warnw("清理已删除反馈记录的 MinIO 截图失败（已重试）", "record_id", req.RecordID, "object_key", objKey, "err", derr)
+				}
+			}
+		}()
 	}
 	handler.SendOKResp(c, map[string]any{"id": req.RecordID})
 }

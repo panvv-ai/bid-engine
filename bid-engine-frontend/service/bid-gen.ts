@@ -143,6 +143,19 @@ export const useBidGenSaveDoc = () => {
   return { saveError: error, saveLoading: loading, fetchSave };
 };
 
+// ===== 删除前关联检查 =====
+export const useBidGenDeleteImpact = () => {
+  const [{ loading, error }, fetchDeleteImpact] = useAxios(
+    { url: "/zb/file-gen/project/delete-impact", method: "POST" },
+    { useCache: false, manual: true },
+  );
+  return {
+    impactError: error,
+    impactLoading: loading,
+    fetchDeleteImpact,
+  };
+};
+
 // ===== 删除项目 =====
 export const useBidGenDelete = () => {
   const [{ loading, error }, fetchDelete] = useAxios(

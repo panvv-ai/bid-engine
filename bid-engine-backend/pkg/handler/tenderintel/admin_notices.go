@@ -1,6 +1,7 @@
 package tenderintel
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/csv"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
 	"bid-engine/pkg/handler"
+	askrepo "bid-engine/pkg/repo/bidask"
 	"bid-engine/pkg/repo/tenderintel"
 )
 
@@ -658,11 +660,19 @@ func (s *svcImpl) DeleteAdminNotices(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, "请先选择要删除的公告", nil)
 		return
 	}
-	affected, err := s.repo.DeleteNotices(c.Request.Context(), req.IDs)
+	affected, askSessions, err := s.repo.DeleteNoticesWithSessions(c.Request.Context(), req.IDs)
 	if err != nil {
 		logger.Warnw("删除情报失败", "count", len(req.IDs), "err", err)
 		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "删除失败："+err.Error(), nil)
 		return
+	}
+	if len(askSessions) > 0 {
+		operatorID := entity.GetUserIDFromCtx(c)
+		go func() {
+			if cerr := askrepo.PurgeCheckpointsBestEffort(context.Background(), 0, operatorID, askSessions); cerr != nil {
+				s.logger.Warnw("清理已删情报关联的问标 Checkpointer 失败（已重试）", "sessions", len(askSessions), "err", cerr)
+			}
+		}()
 	}
 	handler.SendOKResp(c, map[string]any{"deleted": affected})
 }

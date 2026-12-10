@@ -187,6 +187,19 @@ export const useAnalysisProgress = (projectId: string) => {
   return { data: data?.data, loading, error, execute };
 };
 
+export interface V3DeleteImpact {
+  bid_gen_projects: { id: number; name: string }[];
+  bid_review_projects: { id: number; name: string }[];
+}
+
+export const useAnalysisDeleteImpact = () => {
+  const [{ loading, error }, execute] = useAxios(
+    { method: "GET" },
+    { manual: true, useCache: false },
+  );
+  return { loading, error, execute };
+};
+
 export const useAnalysisMutation = () => {
   const [{ loading, error }, execute] = useAxios({}, { manual: true });
   return { loading, error, execute };

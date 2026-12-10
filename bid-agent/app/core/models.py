@@ -221,3 +221,12 @@ class AskMemoryUpsertRequest(BaseModel):
     key: Optional[str] = None
     category: Literal["redline", "industry", "preference", "company_profile"] = "redline"
     content: str = Field(min_length=1, max_length=500)
+
+
+class AskSessionRef(BaseModel):
+    user_id: int = Field(ge=0)
+    session_id: str = Field(min_length=1, max_length=64)
+
+
+class AskSessionsBatchDeleteRequest(BaseModel):
+    sessions: list[AskSessionRef] = Field(default_factory=list, max_length=2000)

@@ -9,6 +9,7 @@ import (
 	"github.com/robfig/cron/v3"
 
 	"bid-engine/pkg/middleware/schedule"
+	askrepo "bid-engine/pkg/repo/bidask"
 	"bid-engine/pkg/repo/redis"
 	intelRepo "bid-engine/pkg/repo/tenderintel"
 )
@@ -161,13 +162,18 @@ func StartCleanupSchedule(svc Service) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		before := NowFunc().AddDate(0, 0, -retentionDays)
-		rows, err := impl.repo.DeleteNoticesBefore(ctx, before)
+		rows, askSessions, err := impl.repo.DeleteNoticesBeforeWithSessions(ctx, before)
 		if err != nil {
 			impl.logger.Warnw("清理过期招标情报失败", "err", err)
 			return
 		}
+		if len(askSessions) > 0 {
+			if cerr := askrepo.PurgeCheckpointsBestEffort(ctx, 0, 0, askSessions); cerr != nil {
+				impl.logger.Warnw("清理过期招标情报关联的问标 Checkpointer 失败（已重试）", "sessions", len(askSessions), "err", cerr)
+			}
+		}
 		if rows > 0 {
-			impl.logger.Infow("清理过期招标情报完成", "rows", rows, "before", before.Format("2006-01-02"))
+			impl.logger.Infow("清理过期招标情报完成", "rows", rows, "ask_sessions", len(askSessions), "before", before.Format("2006-01-02"))
 		}
 	})
 	if err != nil {

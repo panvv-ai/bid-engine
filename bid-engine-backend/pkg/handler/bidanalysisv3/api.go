@@ -1528,6 +1528,26 @@ type deleteReq struct {
 	Reason string `json:"reason"`
 }
 
+// GetDeleteImpact 删除招标解析项目前的跨模块关联检查（返回关联的写标/审标项目，供二次确认弹窗提示）。
+func (s *Service) GetDeleteImpact(c *gin.Context) {
+	id, ok := parseID(c, "id")
+	if !ok {
+		return
+	}
+	uid := entity.GetUserIDFromCtx(c)
+	impact, err := s.repo.GetDeleteImpact(c.Request.Context(), id, uid)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"code": http.StatusNotFound, "msg": "项目不存在"})
+			return
+		}
+		s.logger.Warnw("查询招标解析删除影响失败", "project_id", id, "user_id", uid, "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "msg": "查询关联项目失败"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"code": http.StatusOK, "data": impact})
+}
+
 func (s *Service) DeleteProject(c *gin.Context) {
 	id, ok := parseID(c, "id")
 	if !ok {
@@ -1549,7 +1569,7 @@ func (s *Service) DeleteProject(c *gin.Context) {
 		c.JSON(503, gin.H{"code": 503, "msg": "解析任务暂时无法安全撤销，请稍后重试"})
 		return
 	}
-	jobID, err := s.repo.DeleteProject(c, id, uid, uid, req.Reason)
+	delRes, err := s.repo.DeleteProjectDetail(c, id, uid, uid, req.Reason)
 	if err != nil {
 		if cleanupErr := s.redis.Client().Del(c, cancelKey).Err(); cleanupErr != nil {
 			s.logger.Warnw("删除V3项目失败后回滚取消标记失败", "project_id", id, "err", cleanupErr)
@@ -1562,11 +1582,6 @@ func (s *Service) DeleteProject(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "msg": "删除项目失败，请稍后重试"})
 		return
 	}
-	go func() {
-		if err := s.processDeletionJob(context.Background(), jobID, id); err != nil {
-			s.logger.Warnw("V3项目后台对象清理未完成", "project_id", id, "job_id", jobID, "err", err)
-		}
-		s.deleteTenderBlocksBestEffort(context.Background(), 0, uid, id)
-	}()
-	c.JSON(200, gin.H{"code": 200, "data": gin.H{"deletion_job_id": jobID}, "msg": "项目已从工作区移除，关联文件正在清理"})
+	s.CleanupDeletedProjectAsync(delRes.CompanyID, uid, id, delRes.JobID, delRes.AskSessions)
+	c.JSON(200, gin.H{"code": 200, "data": gin.H{"deletion_job_id": delRes.JobID}, "msg": "项目已从工作区移除，关联文件与索引正在清理"})
 }

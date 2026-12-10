@@ -23,6 +23,9 @@ import StatusFilterBar from "@/components/common/status-filter-bar";
 import EmptyState from "@/components/common/empty-state";
 import InfiniteScrollList from "@/components/common/infinite-scroll";
 import DeleteConfirmModal from "@/components/common/delete-confirm-modal";
+import DeleteImpactNotice, {
+  type AssociatedProjectItem,
+} from "@/components/common/delete-impact-notice";
 import { useInfiniteList } from "@/hooks/use-infinite-list";
 import { useStatusTotals } from "@/hooks/use-status-totals";
 import ProjectCard from "@/components/audit/project-card";
@@ -30,6 +33,7 @@ import CreateAuditModal from "@/components/audit/create-modal";
 import {
   useReviewList,
   useReviewDelete,
+  useReviewDeleteImpact,
   useReviewRetryStage,
 } from "@/service/audit";
 import {
@@ -72,6 +76,9 @@ export default function BidAuditListPage() {
   const [deckOpen, setDeckOpen] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<ReviewProject | null>(null);
+  const [deleteImpactGens, setDeleteImpactGens] = useState<
+    AssociatedProjectItem[]
+  >([]);
   const {
     isOpen: createIsOpen,
     onOpen: createOnOpen,
@@ -97,6 +104,8 @@ export default function BidAuditListPage() {
 
   const { fetchList } = useReviewList({});
   const { deleteLoading, fetchDelete } = useReviewDelete();
+  const { impactLoading: deleteImpactLoading, fetchDeleteImpact } =
+    useReviewDeleteImpact();
   const { fetchRetryStage } = useReviewRetryStage();
 
   useEffect(() => {
@@ -488,7 +497,19 @@ export default function BidAuditListPage() {
                   onRetry={handleRetry}
                   onDelete={(proj) => {
                     setDeleteTarget(proj);
+                    setDeleteImpactGens([]);
                     deleteOnOpen();
+                    if (proj.source_bid_gen_project_id > 0) {
+                      fetchDeleteImpact({ params: { id: proj.id } })
+                        .then((res) => {
+                          const rows = (res?.data?.data?.bid_gen_projects ||
+                            []) as AssociatedProjectItem[];
+                          setDeleteImpactGens(rows);
+                        })
+                        .catch(() => {
+                          setDeleteImpactGens([]);
+                        });
+                    }
                   }}
                 />
               ))}
@@ -506,16 +527,28 @@ export default function BidAuditListPage() {
         isOpen={deleteIsOpen}
         onClose={() => {
           setDeleteTarget(null);
+          setDeleteImpactGens([]);
           deleteOnClose();
         }}
         title="删除审核项目"
         description={
           <>
-            确定删除
-            <Text as="span" fontWeight="700" color="workbench.text">
-              {deleteTarget?.name || ""}
+            <Text color="neutral.700">
+              确定删除“
+              <Text as="span" fontWeight="700" color="workbench.text">
+                {deleteTarget?.name || ""}
+              </Text>
+              ”吗？将同时彻底清理检查项、检索索引、审核状态、操作记录与上传文件，且不可恢复。
             </Text>
-            吗？将同时删除其检查项与操作记录，且不可恢复。
+            <DeleteImpactNotice
+              loading={deleteImpactLoading}
+              groups={[
+                {
+                  label: "关联的来源投标文件生成项目",
+                  items: deleteImpactGens,
+                },
+              ]}
+            />
           </>
         }
         isLoading={deleteLoading}

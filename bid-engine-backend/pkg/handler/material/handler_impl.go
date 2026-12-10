@@ -2,6 +2,7 @@ package material
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -26,6 +27,7 @@ import (
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
 	"bid-engine/pkg/handler"
+	"bid-engine/pkg/repo/agentclient"
 	"bid-engine/pkg/repo/converter"
 	repoMaterial "bid-engine/pkg/repo/material"
 	"bid-engine/pkg/utils"
@@ -559,9 +561,19 @@ func (s *svcImpl) deleteMaterialPreviewCaches(c *gin.Context, materialID int64, 
 
 func (s *svcImpl) deleteMaterialObjectKeys(c *gin.Context, objectKeys []string) {
 	logger := s.logger.With(entity.Ctx(c)...)
+	baseCtx := context.WithoutCancel(entity.ConvertContext(c))
 	for _, objectKey := range objectKeys {
-		if err := s.oss.Delete(entity.ConvertContext(c), objectKey); err != nil {
-			logger.Warnw("删除素材对象存储失败", "object", objectKey, "err", err)
+		key := strings.TrimSpace(objectKey)
+		if key == "" {
+			continue
+		}
+		cleanCtx, cancel := context.WithTimeout(baseCtx, 15*time.Second)
+		err := agentclient.RetryBestEffort(cleanCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+			return s.oss.Delete(callCtx, key)
+		})
+		cancel()
+		if err != nil {
+			logger.Warnw("删除素材对象存储失败（已重试）", "object", key, "err", err)
 		}
 	}
 }
@@ -707,7 +719,6 @@ func (s *svcImpl) GalleryUpload(c *gin.Context) {
 }
 
 func (s *svcImpl) GalleryDelete(c *gin.Context) {
-	logger := s.logger.With(entity.Ctx(c)...)
 	u := entity.GetUserFromCtx(c)
 	if u == nil || u.UserID <= 0 {
 		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
@@ -721,19 +732,22 @@ func (s *svcImpl) GalleryDelete(c *gin.Context) {
 
 	deleted := make([]int64, 0, len(req.ImageIDs))
 	ossKeys := make(map[string]struct{})
+	affectedMaterials := make(map[int64]*repoMaterial.MaterialSummary)
 
 	for _, id := range req.ImageIDs {
 		img, err := s.repo.GetMaterialImage(c, id)
 		if err != nil || img == nil {
 			continue
 		}
+		var summary *repoMaterial.MaterialSummary
 		if img.MaterialID == 0 {
 			if img.UserID != u.UserID {
 				handler.SendNormalResp(c, entity.ErrCodeNotFound, "图片不存在", nil)
 				return
 			}
 		} else {
-			summary, err2 := s.repo.LookupMaterialForUser(c.Request.Context(), u.UserID, img.MaterialID)
+			var err2 error
+			summary, err2 = s.repo.LookupMaterialForUser(c.Request.Context(), u.UserID, img.MaterialID)
 			if err2 != nil || summary == nil {
 				continue
 			}
@@ -750,13 +764,19 @@ func (s *svcImpl) GalleryDelete(c *gin.Context) {
 			handler.SendNormalResp(c, entity.ErrCodeDBWrite, "删除失败", nil)
 			return
 		}
+		if summary != nil {
+			affectedMaterials[summary.ID] = summary
+		}
 		deleted = append(deleted, img.ID)
 	}
 
+	keysList := make([]string, 0, len(ossKeys))
 	for k := range ossKeys {
-		if err := s.oss.Delete(entity.ConvertContext(c), k); err != nil {
-			logger.Warnw("删除对象存储失败", "object", k, "err", err)
-		}
+		keysList = append(keysList, k)
+	}
+	s.deleteMaterialObjectKeys(c, keysList)
+	for _, summary := range affectedMaterials {
+		s.syncMaterialIndexAsync(summary.CompanyID, u.UserID, summary.Type, summary.ID)
 	}
 
 	handler.SendOKResp(c, map[string]interface{}{"deleted_ids": deleted, "count": len(deleted)})
@@ -917,7 +937,6 @@ func (s *svcImpl) AddFile(c *gin.Context) {
 }
 
 func (s *svcImpl) DeleteFile(c *gin.Context) {
-	logger := s.logger.With(entity.Ctx(c)...)
 	u := entity.GetUserFromCtx(c)
 	if u == nil || u.UserID <= 0 {
 		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
@@ -957,17 +976,18 @@ func (s *svcImpl) DeleteFile(c *gin.Context) {
 			keys[key] = struct{}{}
 		}
 	}
+	keysList := make([]string, 0, len(keys))
 	for key := range keys {
-		if err := s.oss.Delete(entity.ConvertContext(c), key); err != nil {
-			logger.Warnw("删除对象存储失败", "object", key, "err", err)
-		}
+		keysList = append(keysList, key)
 	}
+	s.deleteMaterialObjectKeys(c, keysList)
+	// 删除单个附件后异步刷新该素材向量索引，移除已删附件的 OCR 文本与图片元数据
+	s.syncMaterialIndexAsync(summary.CompanyID, u.UserID, summary.Type, summary.ID)
 
 	handler.SendOKResp(c, nil)
 }
 
 func (s *svcImpl) DeleteImage(c *gin.Context) {
-	logger := s.logger.With(entity.Ctx(c)...)
 	u := entity.GetUserFromCtx(c)
 	if u == nil || u.UserID <= 0 {
 		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
@@ -999,11 +1019,13 @@ func (s *svcImpl) DeleteImage(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "删除失败", nil)
 		return
 	}
+	keysList := make([]string, 0, len(keys))
 	for k := range keys {
-		if err := s.oss.Delete(entity.ConvertContext(c), k); err != nil {
-			logger.Warnw("删除对象存储失败", "object", k, "err", err)
-		}
+		keysList = append(keysList, k)
 	}
+	s.deleteMaterialObjectKeys(c, keysList)
+	// 删除单张图片后异步刷新该素材向量索引，移除已删图片的 OCR 文本与图片元数据
+	s.syncMaterialIndexAsync(summary.CompanyID, u.UserID, summary.Type, summary.ID)
 
 	handler.SendOKResp(c, nil)
 }

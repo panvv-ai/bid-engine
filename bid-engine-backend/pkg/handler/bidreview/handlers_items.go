@@ -344,7 +344,8 @@ func (s *svcImpl) DeleteChecklistItem(c *gin.Context) {
 		c.JSON(404, gin.H{"code": 404, "msg": "检查项不存在"})
 		return
 	}
-	if _, err := s.repo.GetProjectForUser(ctx, userID, item.ProjectID); err != nil {
+	proj, err := s.repo.GetProjectForUser(ctx, userID, item.ProjectID)
+	if err != nil || proj == nil {
 		c.JSON(404, gin.H{"code": 404, "msg": "检查项不存在"})
 		return
 	}
@@ -356,6 +357,19 @@ func (s *svcImpl) DeleteChecklistItem(c *gin.Context) {
 		c.JSON(500, gin.H{"code": 500, "msg": "删除失败: " + err.Error()})
 		return
 	}
+	// 异步带重试清理该检查项在 agent-postgres Checkpointer 中的持久化状态
+	companyID := int64(proj.UserCompanyID)
+	projectID := item.ProjectID
+	itemID := req.ItemID
+	go func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if derr := agentclient.RetryBestEffort(cleanCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+			return s.agentClient.DeleteReviewCheckpoints(callCtx, companyID, userID, projectID, itemID)
+		}); derr != nil {
+			s.logger.Warnw("清理已删检查项的 LangGraph Checkpointer 失败（已重试）", "project_id", projectID, "item_id", itemID, "err", derr)
+		}
+	}()
 	_ = s.repo.AddOpLog(ctx, &model.BidReviewV2OpLog{
 		ProjectID: item.ProjectID, ChecklistItemID: req.ItemID, Action: "delete_item", OperatorID: userID,
 		Detail: "删除自定义检查项“" + item.Title + "”",
