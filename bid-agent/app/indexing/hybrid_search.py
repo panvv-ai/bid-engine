@@ -434,3 +434,54 @@ async def get_materials_by_ids(
             await cur.execute(sql, params)
             rows = await cur.fetchall()
     return [_row_to_dict(r) for r in rows]
+
+
+async def get_materials_by_keys(
+    pool: AsyncConnectionPool,
+    *,
+    user_id: int,
+    material_keys: Sequence[tuple[str, int]],
+    valid_only: bool = False,
+) -> list[dict[str, Any]]:
+    """按 user_id + (material_type, material_id) 复合键批量查询素材元数据，避免跨表主键碰撞。"""
+    clean_pairs: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for mtype, mid in material_keys:
+        norm_type = (mtype or "").strip().lower()
+        norm_id = int(mid or 0)
+        if norm_id <= 0:
+            continue
+        pair = (norm_type, norm_id)
+        if pair in seen:
+            continue
+        seen.add(pair)
+        clean_pairs.append(pair)
+    if not clean_pairs:
+        return []
+
+    pair_clauses: list[str] = []
+    params: list[Any] = [user_id]
+    for mtype, mid in clean_pairs:
+        if mtype:
+            pair_clauses.append("(material_type = %s AND material_id = %s)")
+            params.extend([mtype, mid])
+        else:
+            pair_clauses.append("(material_id = %s)")
+            params.append(mid)
+
+    where_clauses = ["user_id = %s", "(" + " OR ".join(pair_clauses) + ")"]
+    if valid_only:
+        where_clauses.append("(valid_to IS NULL OR valid_to >= CURRENT_DATE)")
+    sql = f"""
+        SELECT material_type, material_id, name, description, ocr_text,
+               structured_json, valid_to, contract_amount, labels,
+               has_images, image_meta
+        FROM idx_company_materials
+        WHERE {" AND ".join(where_clauses)}
+        ORDER BY material_type ASC, material_id ASC
+    """
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(sql, params)
+            rows = await cur.fetchall()
+    return [_row_to_dict(r) for r in rows]

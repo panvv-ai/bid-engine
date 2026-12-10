@@ -2,6 +2,8 @@ package agentclient
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 )
 
 // ================================================================
@@ -70,19 +72,26 @@ type BidGenRunRequest struct {
 	EmbeddingConfig        *EmbeddingConfig         `json:"embedding_config,omitempty"`
 }
 
+// BidGenMaterialSelector 跨素材表复合定位键（区分 qualification / performance / template）。
+type BidGenMaterialSelector struct {
+	MaterialType string `json:"material_type"`
+	MaterialID   int64  `json:"material_id"`
+}
+
 // BidGenResumeRequest 恢复 spec_gate 挂起章节请求。
 type BidGenResumeRequest struct {
-	ProjectID              int64            `json:"project_id"`
-	TaskID                 int64            `json:"task_id"`
-	OutlineID              int64            `json:"outline_id"`
-	ThreadID               string           `json:"thread_id,omitempty"`
-	Approved               bool             `json:"approved"`
-	Points                 []map[string]any `json:"points,omitempty"`
-	SelectedMaterialIDs    []int64          `json:"selected_material_ids,omitempty"`
-	ExtraInstruction       string           `json:"extra_instruction,omitempty"`
-	WriterLLMConfig        LLMConfig        `json:"writer_llm_config"`
-	PlannerCriticLLMConfig *LLMConfig       `json:"planner_critic_llm_config,omitempty"`
-	EmbeddingConfig        *EmbeddingConfig `json:"embedding_config,omitempty"`
+	ProjectID              int64                    `json:"project_id"`
+	TaskID                 int64                    `json:"task_id"`
+	OutlineID              int64                    `json:"outline_id"`
+	ThreadID               string                   `json:"thread_id,omitempty"`
+	Approved               bool                     `json:"approved"`
+	Points                 []map[string]any         `json:"points,omitempty"`
+	SelectedMaterialIDs    []int64                  `json:"selected_material_ids,omitempty"`
+	SelectedMaterials      []BidGenMaterialSelector `json:"selected_materials,omitempty"`
+	ExtraInstruction       string                   `json:"extra_instruction,omitempty"`
+	WriterLLMConfig        LLMConfig                `json:"writer_llm_config"`
+	PlannerCriticLLMConfig *LLMConfig               `json:"planner_critic_llm_config,omitempty"`
+	EmbeddingConfig        *EmbeddingConfig         `json:"embedding_config,omitempty"`
 }
 
 // BidGenMaterialImageMeta bid-agent 返回的素材图片元数据。
@@ -140,4 +149,15 @@ func (c *clientImpl) ResumeBidGenStream(
 	onEvent func(SSEEvent) error,
 ) error {
 	return c.PostSSE(ctx, "/v1/bidgen/resume", companyID, userID, req, onEvent)
+}
+
+func (c *clientImpl) DeleteBidGenProjectState(
+	ctx context.Context,
+	companyID, userID, projectID int64,
+) error {
+	if projectID <= 0 {
+		return nil
+	}
+	path := fmt.Sprintf("/v1/bidgen/projects/%d", projectID)
+	return c.doJSON(ctx, http.MethodDelete, path, companyID, userID, nil, nil)
 }

@@ -22,7 +22,12 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from app.core.llm_factory import build_chat_model
+from app.core.llm_factory import (
+    build_chat_model,
+    invoke_llm_with_retry,
+    is_fatal_llm_error,
+    stream_llm_with_retry,
+)
 from app.core.models import LLMConfig
 from app.graphs.bidgen.prompts import (
     build_critic_prompts,
@@ -44,6 +49,7 @@ from app.graphs.bidgen.tools import (
     build_hunter_tools,
     deduplicate_claims,
     run_fetch_materials_by_ids,
+    run_fetch_materials_by_keys,
     run_search_materials,
     run_search_tender_clauses,
 )
@@ -163,6 +169,13 @@ def _clean_word_count(text: str) -> int:
     stripped = re.sub(r"\[\[\s*表\s*[:：][^\]]+\]\]", "", stripped)
     stripped = re.sub(r"[#*_`|>\-\s]+", "", stripped)
     return len(stripped)
+
+
+def is_concise_fast_path(state: ChapterState) -> bool:
+    """精简档位且未开启 HITL 精写确认时走轻量快车道，压降单节 LLM 调用次数。"""
+    return str(state.get("length_tier") or "standard") == "concise" and not bool(
+        state.get("enable_spec_hitl")
+    )
 
 
 def should_trigger_spec_hitl(state: ChapterState) -> bool:
@@ -309,28 +322,56 @@ async def spec_planner_node(state: ChapterState, config: RunnableConfig) -> dict
         detail={"target_words": target_words, "gen_mode": str(state.get("gen_mode") or "write")},
     )
 
-    system, prompt = build_spec_planner_prompts(
-        outline_node=outline,
-        all_titles=state.get("all_titles") or [],
-        global_context=str(state.get("global_context") or ""),
-        global_facts=state.get("global_facts") or [],
-        all_scoring_rows=all_scoring,
-        committed_claims=state.get("committed_claims") or [],
-        gen_mode=str(state.get("gen_mode") or "write"),
-        instruction=str(state.get("instruction") or ""),
-        existing_content=str(state.get("existing_content") or ""),
-    )
-
     spec_obj: dict[str, Any] = {}
-    try:
-        planner_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.2, max_output_tokens=2048)
-        llm = build_chat_model(planner_cfg, streaming=False)
-        resp = await llm.ainvoke([SystemMessage(content=system), HumanMessage(content=prompt)])
-        parsed = parse_json_object(_extract_text_content(resp.content))
-        if parsed:
-            spec_obj = parsed
-    except Exception as exc:
-        logger.warning("spec_planner LLM failed outline=%s err=%s, using fallback", outline_id, exc)
+    if is_concise_fast_path(state):
+        # 精简快车道：跳过独立规划 LLM 调用，使用确定性要点与检索意图直连取证与撰写
+        base_q = " ".join(p for p in (title, str(state.get("instruction") or "")[:80]) if p).strip()
+        fast_intents: list[dict[str, Any]] = []
+        if base_q:
+            fast_intents.append({"target": "materials", "query": base_q})
+            if int(state.get("tender_project_id") or 0) > 0:
+                fast_intents.append({"target": "clauses", "query": base_q})
+        spec_obj = {
+            "points": [
+                {
+                    "title": f"紧扣招标要求与核心方案（{title}）",
+                    "detail": "直接给出明确响应结论、可执行落地步骤与事实支撑",
+                    "evidence_refs": [],
+                }
+            ],
+            "tables": [],
+            "scoring_refs": [],
+            "search_intents": fast_intents,
+        }
+    else:
+        system, prompt = build_spec_planner_prompts(
+            outline_node=outline,
+            all_titles=state.get("all_titles") or [],
+            global_context=str(state.get("global_context") or ""),
+            global_facts=state.get("global_facts") or [],
+            all_scoring_rows=all_scoring,
+            committed_claims=state.get("committed_claims") or [],
+            gen_mode=str(state.get("gen_mode") or "write"),
+            instruction=str(state.get("instruction") or ""),
+            existing_content=str(state.get("existing_content") or ""),
+        )
+        try:
+            planner_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.2, max_output_tokens=2048)
+            llm = build_chat_model(planner_cfg, streaming=False)
+            resp = await invoke_llm_with_retry(
+                llm,
+                [SystemMessage(content=system), HumanMessage(content=prompt)],
+                max_attempts=3,
+                base_delay_sec=2.0,
+                label=f"spec_planner:{outline_id}",
+            )
+            parsed = parse_json_object(_extract_text_content(resp.content))
+            if parsed:
+                spec_obj = parsed
+        except Exception as exc:
+            if is_fatal_llm_error(exc):
+                raise
+            logger.warning("spec_planner LLM failed outline=%s err=%s, using fallback", outline_id, exc)
 
     # 规范化要点
     raw_points = spec_obj.get("points") if isinstance(spec_obj.get("points"), list) else []
@@ -486,9 +527,11 @@ async def evidence_hunter_node(state: ChapterState, config: RunnableConfig) -> d
     steps_used = 0
 
     # Step 1: 执行规划器给出的结构化检索意图（强制默认 valid_only=True 过滤过期资质）
+    concise_mode = str(state.get("length_tier") or "standard") == "concise"
+    intent_limit = 2 if concise_mode else 4
     if intents:
         steps_used = 1
-        for idx, intent in enumerate(intents[:4], start=1):
+        for idx, intent in enumerate(intents[:intent_limit], start=1):
             target = intent.get("target")
             q = str(intent.get("query") or "").strip()
             if not q:
@@ -607,10 +650,10 @@ async def evidence_hunter_node(state: ChapterState, config: RunnableConfig) -> d
         )
         raw_materials.extend(hits)
 
-    # Step 2 (有界追查，max_steps=2): 当初检召回较稀少或有高分评分项且尚未触及步数上限时，
-    # 由 LLM 绑定工具决定是否换词二次追查（例如换同义词补检 ISO 资质或行业业绩）
+    # Step 2 (有界追查，max_steps=2): 精简模式跳过二次 LLM 追查；其他模式在召回稀少时由 LLM 补检
     need_second_hop = (
-        steps_used < MAX_HUNTER_STEPS
+        not concise_mode
+        and steps_used < MAX_HUNTER_STEPS
         and not (outline.get("children") or [])
         and (len(raw_materials) < 2 or (len(selected_scoring) > 0 and len(raw_clauses) < 2))
     )
@@ -637,7 +680,13 @@ async def evidence_hunter_node(state: ChapterState, config: RunnableConfig) -> d
                     "如需补检请发起最多 2 个工具调用："
                 )
             )
-            ai_resp = await llm.ainvoke([sys_msg, human_msg])
+            ai_resp = await invoke_llm_with_retry(
+                llm,
+                [sys_msg, human_msg],
+                max_attempts=2,
+                base_delay_sec=2.0,
+                label=f"evidence_hunter:{outline_id}",
+            )
             tool_calls = getattr(ai_resp, "tool_calls", None) or []
             if tool_calls:
                 steps_used += 1
@@ -882,8 +931,33 @@ async def spec_gate_node(state: ChapterState, config: RunnableConfig) -> dict[st
         if edited_points:
             spec["points"] = edited_points[:8]
 
-    # 合并人工勾选/增删的素材 ID
-    if isinstance(resume_data.get("selected_material_ids"), list):
+    # 合并人工勾选/增删的素材（优先使用 (material_type, material_id) 复合键，避免跨表主键碰撞）
+    if isinstance(resume_data.get("selected_materials"), list):
+        wanted_keys: list[tuple[str, int]] = []
+        for entry in resume_data["selected_materials"]:
+            if not isinstance(entry, dict):
+                continue
+            mid = int(entry.get("material_id") or 0)
+            mtype = str(entry.get("material_type") or "").strip().lower()
+            if mid > 0:
+                wanted_keys.append((mtype, mid))
+        existing_by_key = {
+            (str(m.get("material_type") or "").strip().lower(), int(m["material_id"])): m
+            for m in materials
+            if int(m.get("material_id") or 0) > 0
+        }
+        missing_keys = [k for k in wanted_keys if k not in existing_by_key]
+        fetched = await run_fetch_materials_by_keys(
+            deps, user_id=user_id, material_keys=missing_keys, valid_only=True
+        )
+        for item in fetched:
+            k = (str(item.get("material_type") or "").strip().lower(), int(item["material_id"]))
+            existing_by_key[k] = item
+        reordered = [existing_by_key[k] for k in wanted_keys if k in existing_by_key]
+        materials = assign_material_refs(reordered, limit=10)
+        spec["material_refs"] = [str(m["ref"]) for m in materials]
+        spec["material_ids"] = [int(m["material_id"]) for m in materials]
+    elif isinstance(resume_data.get("selected_material_ids"), list):
         wanted_ids = [int(mid) for mid in resume_data["selected_material_ids"] if int(mid) > 0]
         existing_by_id = {int(m["material_id"]): m for m in materials if int(m.get("material_id") or 0) > 0}
         missing_ids = [mid for mid in wanted_ids if mid not in existing_by_id]
@@ -1018,8 +1092,37 @@ async def writer_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
     )
 
     chunks: list[str] = []
+
+    def _on_writer_retry(attempt: int) -> None:
+        if chunks:
+            chunks.clear()
+            _emit(
+                "chapter_reset",
+                {
+                    "outlineId": outline_id,
+                    "reason": "transient_retry",
+                    "revision": revision_count,
+                },
+            )
+        _emit(
+            "chapter_stage",
+            {
+                "outlineId": outline_id,
+                "stage": "writing",
+                "revision": revision_count,
+                "message": f"模型响应波动，正在自动重试（第 {attempt} 次）",
+            },
+        )
+
     try:
-        async for chunk in llm.astream([SystemMessage(content=system), HumanMessage(content=prompt)]):
+        async for chunk in stream_llm_with_retry(
+            llm,
+            [SystemMessage(content=system), HumanMessage(content=prompt)],
+            max_attempts=4,
+            base_delay_sec=2.0,
+            on_retry=_on_writer_retry,
+            label=f"writer:{outline_id}",
+        ):
             piece = _sanitize_copy(_extract_text_content(getattr(chunk, "content", "")))
             if not piece:
                 continue
@@ -1041,7 +1144,23 @@ async def writer_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
                 "error": err_text,
             },
         )
-        raise
+        # 鉴权/参数/IP封禁等项目级致命错误直接上抛快速失败；
+        # 单章瞬时故障耗尽重试后做章节级隔离，避免一节卡死拖垮整篇生成。
+        if is_fatal_llm_error(exc):
+            raise
+        user_err = f"章节“{title}”撰写失败（已自动重试）：{err_text}"
+        _emit(
+            "chapter_error",
+            {
+                "outlineId": outline_id,
+                "msg": user_err,
+            },
+        )
+        return {
+            "draft_content": "",
+            "chapter_failed": True,
+            "chapter_error_msg": user_err,
+        }
 
     draft = "".join(chunks).strip()
     actual_words = _clean_word_count(draft)
@@ -1127,9 +1246,16 @@ async def critic_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
         company_forbidden_terms=list(state.get("company_forbidden_terms") or []),
     )
 
-    # Layer 2: 轻量 LLM 语义评审（纯概述且无评分项章节跳过，节省 Token）
+    # Layer 2: 轻量 LLM 语义评审
+    # 精简档位 / 纯概述无评分项 / 无评分项且无素材与前序口径时跳过语义评审，仅跑 0-Token 规则质检
     children = outline.get("children") or []
-    skip_semantic = bool(children) and len(selected_scoring) == 0
+    length_tier = str(state.get("length_tier") or "standard")
+    committed_claims = state.get("committed_claims") or []
+    skip_semantic = (
+        length_tier == "concise"
+        or (bool(children) and len(selected_scoring) == 0)
+        or (len(selected_scoring) == 0 and len(materials) == 0 and len(committed_claims) == 0)
+    )
     sem_issues: list[CriticIssue] = []
     scoring_coverage: list[dict[str, Any]] = []
 
@@ -1140,12 +1266,18 @@ async def critic_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
             selected_scoring=selected_scoring,
             global_facts=state.get("global_facts") or [],
             materials=materials,
-            committed_claims=state.get("committed_claims") or [],
+            committed_claims=committed_claims,
         )
         try:
             critic_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.0, max_output_tokens=2048)
             llm = build_chat_model(critic_cfg, streaming=False)
-            resp = await llm.ainvoke([SystemMessage(content=system), HumanMessage(content=prompt)])
+            resp = await invoke_llm_with_retry(
+                llm,
+                [SystemMessage(content=system), HumanMessage(content=prompt)],
+                max_attempts=2,
+                base_delay_sec=2.0,
+                label=f"critic:{outline_id}",
+            )
             parsed = parse_json_object(_extract_text_content(resp.content))
             if parsed:
                 raw_cov = parsed.get("scoring_coverage")
@@ -1287,12 +1419,18 @@ async def extract_claims_node(state: ChapterState, config: RunnableConfig) -> di
     revision_count = int(state.get("revision_count") or 0)
 
     new_claims: list[ClaimRecord] = []
-    if _clean_word_count(draft) >= 120:
+    if str(state.get("length_tier") or "standard") != "concise" and _clean_word_count(draft) >= 120:
         system, prompt = build_extract_claims_prompts(outline_node=outline, draft_content=draft)
         try:
             ext_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.0, max_output_tokens=1024)
             llm = build_chat_model(ext_cfg, streaming=False)
-            resp = await llm.ainvoke([SystemMessage(content=system), HumanMessage(content=prompt)])
+            resp = await invoke_llm_with_retry(
+                llm,
+                [SystemMessage(content=system), HumanMessage(content=prompt)],
+                max_attempts=2,
+                base_delay_sec=2.0,
+                label=f"extract_claims:{outline_id}",
+            )
             parsed = parse_json_object(_extract_text_content(resp.content))
             raw_claims = parsed.get("claims") if isinstance(parsed, dict) else None
             if isinstance(raw_claims, list):
@@ -1367,6 +1505,12 @@ async def extract_claims_node(state: ChapterState, config: RunnableConfig) -> di
     }
 
 
+def route_after_writer(state: ChapterState) -> Literal["critic", "__end__"]:
+    if state.get("chapter_failed"):
+        return "__end__"
+    return "critic"
+
+
 def build_chapter_subgraph():
     """编译单章质量闭环子图（不独立挂载 checkpointer，由父图 BidDocGraph 统一持久化）。"""
     builder = StateGraph(ChapterState)
@@ -1381,7 +1525,14 @@ def build_chapter_subgraph():
     builder.add_edge("spec_planner", "evidence_hunter")
     builder.add_edge("evidence_hunter", "spec_gate")
     builder.add_edge("spec_gate", "writer")
-    builder.add_edge("writer", "critic")
+    builder.add_conditional_edges(
+        "writer",
+        route_after_writer,
+        {
+            "critic": "critic",
+            "__end__": END,
+        },
+    )
     builder.add_conditional_edges(
         "critic",
         route_critic_decision,

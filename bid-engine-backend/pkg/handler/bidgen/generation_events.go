@@ -37,12 +37,13 @@ type taskGenOptions struct {
 }
 
 type taskResumePayload struct {
-	OutlineID           int64            `json:"outline_id"`
-	ThreadID            string           `json:"thread_id,omitempty"`
-	Approved            bool             `json:"approved"`
-	Points              []map[string]any `json:"points,omitempty"`
-	SelectedMaterialIDs []int64          `json:"selected_material_ids,omitempty"`
-	ExtraInstruction    string           `json:"extra_instruction,omitempty"`
+	OutlineID           int64                           `json:"outline_id"`
+	ThreadID            string                          `json:"thread_id,omitempty"`
+	Approved            bool                            `json:"approved"`
+	Points              []map[string]any                `json:"points,omitempty"`
+	SelectedMaterialIDs []int64                         `json:"selected_material_ids,omitempty"`
+	SelectedMaterials   []entity.BidGenMaterialSelector `json:"selected_materials,omitempty"`
+	ExtraInstruction    string                          `json:"extra_instruction,omitempty"`
 }
 
 type generationSnapshot struct {
@@ -272,7 +273,10 @@ func (s *svcImpl) SubscribeGenerateEvents(c *gin.Context) {
 	_, _ = c.Writer.WriteString("retry: 2000\n\n")
 	c.Writer.Flush()
 
-	lastID := strings.TrimSpace(c.GetHeader("Last-Event-ID"))
+	clientLastID := strings.TrimSpace(c.GetHeader("Last-Event-ID"))
+	lastID := clientLastID
+	// 首次连接先捕获流尾游标，再读取任务状态与分片快照；
+	// 若分片快照记录的 event_id 早于流尾，从分片游标起读以避免丢掉刚结束的 chapter_done/progress 事件。
 	if lastID == "" {
 		if latest, _ := s.redisSvc.Client().XRevRangeN(ctx, generationEventKey(taskID), "+", "-", 1).Result(); len(latest) > 0 {
 			lastID = latest[0].ID
@@ -289,7 +293,7 @@ func (s *svcImpl) SubscribeGenerateEvents(c *gin.Context) {
 	}
 	sendSSEEvent(c, "snapshot", snapshot)
 
-	if strings.TrimSpace(c.GetHeader("Last-Event-ID")) == "" && snapshot.EventID != "" {
+	if clientLastID == "" && snapshot.EventID != "" {
 		lastID = snapshot.EventID
 	}
 	if lastID == "" {

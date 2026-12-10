@@ -28,6 +28,7 @@ type Service interface {
 	ConfirmOutline(c *gin.Context)     // 大纲确认
 	PageListProject(c *gin.Context)
 	GetProjectDetail(c *gin.Context)
+	GetProjectStatus(c *gin.Context)   // 轻量生成状态轮询（不含 docJson/docHtml）
 	GetDeleteImpact(c *gin.Context)    // 删前关联影响检查（关联审标项目列表）
 	DeleteProject(c *gin.Context)      // 单个删除（级联清理）
 	BatchDeleteProject(c *gin.Context) // 批量删除（级联清理）

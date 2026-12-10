@@ -141,6 +141,7 @@ type Client interface {
 	DeleteAskMemory(ctx context.Context, companyID, userID int64, key string) error
 	RunBidGenStream(ctx context.Context, companyID, userID int64, req BidGenRunRequest, onEvent func(SSEEvent) error) error
 	ResumeBidGenStream(ctx context.Context, companyID, userID int64, req BidGenResumeRequest, onEvent func(SSEEvent) error) error
+	DeleteBidGenProjectState(ctx context.Context, companyID, userID, projectID int64) error
 	PostSSE(ctx context.Context, path string, companyID, userID int64, payload any, onEvent func(SSEEvent) error) error
 }
 

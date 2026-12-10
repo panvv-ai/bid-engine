@@ -21,6 +21,7 @@ import (
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
 	"bid-engine/pkg/repo/agentclient"
+	bidgenRepo "bid-engine/pkg/repo/bidgen"
 	repoLLM "bid-engine/pkg/repo/llm"
 	"bid-engine/pkg/repo/taskqueue"
 	"bid-engine/pkg/service/biddoc"
@@ -474,6 +475,7 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 	if dc, err := s.repo.GetDocContent(c, pid); err == nil && dc != nil {
 		resp.DocJSON = dc.DocJSON
 		resp.DocHTML = dc.DocHTML
+		resp.DocVersion = dc.Version
 	}
 
 	// 大纲树
@@ -507,6 +509,55 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 		}
 	}
 	c.JSON(200, gin.H{"code": 200, "data": resp})
+}
+
+// GetProjectStatus 轻量生成状态接口：供生成期低开销对账轮询使用（不查 docJson/docHtml/封面/暗标条款）。
+// GET /zb/file-gen/project/status?project_id=20
+func (s *svcImpl) GetProjectStatus(c *gin.Context) {
+	pid := parseInt64(c.Query("project_id"))
+	if pid <= 0 {
+		c.JSON(400, gin.H{"code": 400, "msg": "project_id 不能为空"})
+		return
+	}
+	proj, err := s.repo.GetProjectForUser(c, entity.GetUserIDFromCtx(c), pid)
+	if err != nil || proj == nil {
+		c.JSON(404, gin.H{"code": 404, "msg": "项目不存在"})
+		return
+	}
+	status := proj.Status
+	stage := proj.Stage
+	var runningTask *entity.BidGenTaskResp
+	if task, err := s.repo.GetRunningTask(c, pid); err == nil && task != nil {
+		value := taskResponse(task)
+		runningTask = &value
+		status = ProjectStatusGenerating
+		if task.Status == "awaiting_approval" {
+			stage = "awaiting_approval"
+		} else if stage == "" {
+			stage = "generating"
+		}
+	}
+	outlineNodes, _ := s.repo.GetOutlineByProjectID(c, pid)
+	type outlineStatusItem struct {
+		ID        int64  `json:"id"`
+		GenStatus string `json:"genStatus"`
+	}
+	outlineStatuses := make([]outlineStatusItem, 0, len(outlineNodes))
+	for _, n := range outlineNodes {
+		if n == nil {
+			continue
+		}
+		outlineStatuses = append(outlineStatuses, outlineStatusItem{ID: n.ID, GenStatus: n.GenStatus})
+	}
+	c.JSON(200, gin.H{"code": 200, "data": gin.H{
+		"id":              proj.ID,
+		"status":          status,
+		"stage":           stage,
+		"progress":        proj.Progress,
+		"lastError":       proj.LastError,
+		"runningTask":     runningTask,
+		"outlineStatuses": outlineStatuses,
+	}})
 }
 
 // GetDeleteImpact 删除标书生成项目前的关联检查（返回关联的审标项目列表，供二次确认弹窗提示）。
@@ -573,7 +624,22 @@ func (s *svcImpl) deleteProjectCascade(c *gin.Context, pid int64) error {
 		)
 	}
 
-	// 3. 异步带重试清理归属本项目的 MinIO 源文件（bid-gen/ 前缀下）
+	// 3. 异步清理 bid-agent 侧持久化的 LangGraph Checkpoints 与跨章口径 Store
+	if s.agent != nil {
+		companyID := int64(proj.UserCompanyID)
+		ownerUserID := proj.UserID
+		go func() {
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if derr := agentclient.RetryBestEffort(cleanCtx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
+				return s.agent.DeleteBidGenProjectState(callCtx, companyID, ownerUserID, pid)
+			}); derr != nil {
+				s.logger.Warnw("清理已删除标书项目的 bid-agent 状态失败（已重试）", "project_id", pid, "err", derr)
+			}
+		}()
+	}
+
+	// 4. 异步带重试清理归属本项目的 MinIO 源文件（bid-gen/ 前缀下）
 	if len(delRes.OwnedObjectKeys) > 0 {
 		keys := append([]string(nil), delRes.OwnedObjectKeys...)
 		go func() {
@@ -643,9 +709,13 @@ func (s *svcImpl) SaveDocContent(c *gin.Context) {
 		c.JSON(404, gin.H{"code": 404, "msg": "项目不存在"})
 		return
 	}
-	// 生成期间挂起自动保存
+	// 生成期间挂起自动保存（同时校验项目状态与真实活动任务，消除状态滞后竞态）
 	if proj.Status == ProjectStatusGenerating {
 		c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "生成中，文档暂不可修改"})
+		return
+	}
+	if activeTask, taskErr := s.repo.GetRunningTask(c, req.ProjectID); taskErr == nil && activeTask != nil {
+		c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "生成任务进行中，文档暂不可修改"})
 		return
 	}
 	dc := &model.BidGenDocContent{
@@ -653,11 +723,16 @@ func (s *svcImpl) SaveDocContent(c *gin.Context) {
 		DocJSON:   req.DocJSON,
 		DocHTML:   req.DocHTML,
 	}
-	if err := s.repo.UpsertDocContent(c, dc); err != nil {
+	version, err := s.repo.UpsertDocContentCAS(c, dc, req.ExpectedVersion)
+	if err != nil {
+		if errors.Is(err, bidgenRepo.ErrDocVersionConflict) {
+			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "文档版本已变更，请刷新后重试"})
+			return
+		}
 		c.JSON(500, gin.H{"code": 500, "msg": "保存失败: " + err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"code": 200, "msg": "保存成功"})
+	c.JSON(200, gin.H{"code": 200, "msg": "保存成功", "data": gin.H{"version": version}})
 }
 
 // ================================================================

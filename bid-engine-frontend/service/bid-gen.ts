@@ -370,6 +370,11 @@ export type SpecApprovalEvent = {
   scoringRows?: SpecApprovalScoringRow[];
 };
 
+export type SpecApprovalMaterialSelector = {
+  materialType: string;
+  materialId: number;
+};
+
 export type ResumeGenerationSpecReq = {
   projectId: number;
   taskId: number;
@@ -378,7 +383,18 @@ export type ResumeGenerationSpecReq = {
   approved?: boolean;
   points?: SpecApprovalPoint[];
   selectedMaterialIds?: number[];
+  selectedMaterials?: SpecApprovalMaterialSelector[];
   extraInstruction?: string;
+};
+
+export type BidGenProjectStatus = {
+  id: number;
+  status: string;
+  stage: string;
+  progress: number;
+  lastError?: string;
+  runningTask?: GenerationTask | null;
+  outlineStatuses?: Array<{ id: number; genStatus: string }>;
 };
 
 export type GenerationTask = {
@@ -527,6 +543,24 @@ export async function resumeGenerationSpec(
   }
   if (!res.ok || payload?.code !== 200) {
     throw new Error(payload?.msg || `提交确认失败（${res.status}）`);
+  }
+}
+
+export async function fetchBidGenStatus(
+  projectId: number,
+): Promise<BidGenProjectStatus | null> {
+  if (!projectId || projectId <= 0) return null;
+  try {
+    const res = await fetch(
+      `/api/zb/file-gen/project/status?project_id=${encodeURIComponent(projectId)}`,
+      { method: "GET", credentials: "include" },
+    );
+    if (!res.ok) return null;
+    const payload = await res.json();
+    if (payload?.code !== 200 || !payload?.data) return null;
+    return payload.data as BidGenProjectStatus;
+  } catch {
+    return null;
   }
 }
 

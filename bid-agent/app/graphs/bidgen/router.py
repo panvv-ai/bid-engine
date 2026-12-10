@@ -13,9 +13,11 @@ from langgraph.types import Command
 from app.core.auth import TenantContext, require_tenant_context, verify_internal_token
 from app.core.models import BidGenResumeRequest, BidGenRunRequest
 from app.core.observability import get_langfuse_callbacks
+from app.core.persistence import delete_checkpoints_by_prefix
 from app.core.sse import format_sse, heartbeat_sse
 from app.graphs.bidgen.parent import compile_bidgen_graph
 from app.graphs.bidgen.state import BidGenRuntimeDeps, make_bidgen_thread_id
+from app.graphs.bidgen.tools import delete_project_claims
 
 logger = logging.getLogger(__name__)
 
@@ -358,6 +360,12 @@ async def resume_bidgen_stream(
         graph_config["callbacks"] = callbacks
 
     snapshot = await graph.aget_state(graph_config, subgraphs=True)
+    # 按父图实际章节数动态放宽 recursion_limit，避免 60+ 节长标书 HITL 续写撞 500 步上限
+    snapshot_values = getattr(snapshot, "values", None) or {}
+    total_targets = len(snapshot_values.get("target_outlines") or [])
+    if total_targets > 0:
+        graph_config["recursion_limit"] = max(500, total_targets * 24 + 40)
+
     pending = _extract_pending_interrupt(snapshot)
     if pending is None:
         if _has_resumable_checkpoint(snapshot):
@@ -381,6 +389,11 @@ async def resume_bidgen_stream(
         }
         if payload.points is not None:
             resume_value["points"] = payload.points
+        if payload.selected_materials is not None:
+            resume_value["selected_materials"] = [
+                {"material_type": m.material_type, "material_id": m.material_id}
+                for m in payload.selected_materials
+            ]
         if payload.selected_material_ids is not None:
             resume_value["selected_material_ids"] = payload.selected_material_ids
         graph_input = Command(resume=resume_value)
@@ -402,3 +415,18 @@ async def resume_bidgen_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.delete("/projects/{project_id}")
+async def delete_bidgen_project_state(
+    project_id: int,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict[str, Any]:
+    """清理已删除标书项目在 agent-postgres 中的 Checkpoints 与跨章口径 Store。"""
+    if project_id <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="project_id 必须大于 0")
+    persistence = _get_persistence(request)
+    deleted_rows = await delete_checkpoints_by_prefix(persistence.pool, f"gen:{project_id}:")
+    await delete_project_claims(persistence.store, user_id=tenant.user_id, project_id=project_id)
+    return {"ok": True, "project_id": project_id, "deleted_checkpoint_rows": deleted_rows}

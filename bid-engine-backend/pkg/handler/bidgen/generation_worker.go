@@ -161,8 +161,21 @@ func (h *BidGenGenerateTaskHandler) Handle(ctx context.Context, queueTask *taskq
 	_ = s.repo.UpdateProjectFields(context.Background(), task.ProjectID, map[string]interface{}{
 		"status": ProjectStatusGenerating, "stage": "queued", "last_error": "",
 	})
+	retryCompleted := task.CompletedCount
+	retryTotal := task.TotalCount
+	retryProgress := task.Progress
+	if fresh != nil {
+		retryCompleted = fresh.CompletedCount
+		retryTotal = fresh.TotalCount
+		retryProgress = fresh.Progress
+	}
 	_, _ = s.publishGenerationEvent(context.Background(), task.ID, "task_state", map[string]any{
-		"taskId": task.ID, "status": "pending", "message": "生成服务暂时不可用，正在等待自动断点续写",
+		"taskId":   task.ID,
+		"status":   "pending",
+		"current":  retryCompleted,
+		"total":    retryTotal,
+		"progress": retryProgress,
+		"message":  "生成服务暂时不可用，正在等待自动断点续写",
 	})
 	return err
 }
@@ -316,10 +329,12 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 		nodeByID[n.ID] = n
 	}
 
+	completedOutlines := make(map[int64]bool, len(targets))
 	completed := 0
 	for _, node := range targets {
 		content := contentByOutline[node.ID]
 		if content != nil && content.GenTaskID == task.ID && node.GenStatus == OutlineGenSucceeded {
+			completedOutlines[node.ID] = true
 			completed++
 		}
 	}
@@ -327,6 +342,12 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 		_ = s.repo.UpdateTaskFields(ctx, task.ID, map[string]interface{}{
 			"completed_count": int32(completed), "progress": progressPct(completed, len(targets)),
 		})
+	}
+
+	opts := s.loadTaskGenOptions(ctx, task.ID)
+	isAnonymous, forbiddenTerms := s.resolveAnonymousAndForbiddenTerms(ctx, proj, opts.IsAnonymous, opts.ForbiddenTerms)
+	if forbiddenTerms == nil {
+		forbiddenTerms = make([]string, 0)
 	}
 
 	wordTargets := allocateChapterWords(ordered, task.LengthTier)
@@ -496,14 +517,19 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 				s.logger.Warnw("chapter_final 对应大纲节点不存在", "project_id", proj.ID, "outline_id", p.OutlineID)
 				return nil
 			}
-			nextCompleted := completed + 1
+			// 幂等去重：checkpoint 续跑时若同一章节已在本任务落库，不重复递增 completed
+			nextCompleted := completed
+			if !completedOutlines[node.ID] {
+				nextCompleted = completed + 1
+			}
 			segJSON, saveErr := s.renderAndSaveAgentChapter(
 				ctx, proj, node, ordered, allScoring, wordTargets[node.ID],
-				task.GenMode, task.ID, nextCompleted, len(targets), p,
+				task.GenMode, isAnonymous, task.ID, nextCompleted, len(targets), p,
 			)
 			if saveErr != nil {
 				return saveErr
 			}
+			completedOutlines[node.ID] = true
 			completed = nextCompleted
 			deltaBuf.Reset()
 			pendingDelta.Reset()
@@ -522,14 +548,14 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 				return nil
 			}
 			failedCount++
-			completed++
 			if p.OutlineID > 0 {
 				_ = s.repo.UpdateOutlineNode(ctx, p.OutlineID, map[string]interface{}{"gen_status": OutlineGenFailed})
 			}
+			processed := completed + failedCount
 			_ = s.repo.UpdateTaskFields(ctx, task.ID, map[string]interface{}{
 				"current_outline_id": p.OutlineID,
 				"completed_count":    int32(completed),
-				"progress":           progressPct(completed, len(targets)),
+				"progress":           progressPct(processed, len(targets)),
 				"heartbeat_at":       time.Now(),
 			})
 			deltaBuf.Reset()
@@ -537,7 +563,7 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 			s.clearGenerationPartial(ctx, task.ID)
 			_, _ = s.publishGenerationEvent(ctx, task.ID, "chapter_error", p)
 			_, _ = s.publishGenerationEvent(ctx, task.ID, "progress", sseProgress{
-				Current: completed, Total: len(targets), Pct: progressPct(completed, len(targets)),
+				Current: completed, Total: len(targets), Pct: progressPct(processed, len(targets)),
 			})
 
 		case "done":
@@ -565,33 +591,49 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 		return nil
 	}
 
+	runViaCheckpoint := !isResume
 	if isResume {
 		resumeData, loadErr := s.loadResumePayload(ctx, task.ID)
 		if loadErr != nil || resumeData == nil {
-			return false, permanentGeneration(fmt.Errorf("未找到待恢复的要点确认数据，请重新提交"))
+			// 若此前已完成 spec_gate 恢复并清理了载荷，后续重试优雅退回 /v1/bidgen/run 沿 Checkpointer 续跑
+			s.logger.Infow("未找到待恢复的要点确认载荷，回退为 Checkpointer 断点续跑", "project_id", proj.ID, "task_id", task.ID)
+			runViaCheckpoint = true
+		} else {
+			agentMats := make([]agentclient.BidGenMaterialSelector, 0, len(resumeData.SelectedMaterials))
+			for _, m := range resumeData.SelectedMaterials {
+				if m.MaterialID > 0 {
+					agentMats = append(agentMats, agentclient.BidGenMaterialSelector{
+						MaterialType: m.MaterialType,
+						MaterialID:   m.MaterialID,
+					})
+				}
+			}
+			req := agentclient.BidGenResumeRequest{
+				ProjectID:              proj.ID,
+				TaskID:                 task.ID,
+				OutlineID:              resumeData.OutlineID,
+				ThreadID:               resumeData.ThreadID,
+				Approved:               resumeData.Approved,
+				Points:                 resumeData.Points,
+				SelectedMaterialIDs:    resumeData.SelectedMaterialIDs,
+				SelectedMaterials:      agentMats,
+				ExtraInstruction:       resumeData.ExtraInstruction,
+				WriterLLMConfig:        writerCfg,
+				PlannerCriticLLMConfig: plannerCfg,
+				EmbeddingConfig:        embCfg,
+			}
+			err = s.agent.ResumeBidGenStream(ctx, int64(proj.UserCompanyID), proj.UserID, req, onEvent)
+			if err == nil {
+				s.clearResumePayload(ctx, task.ID)
+			}
 		}
-		req := agentclient.BidGenResumeRequest{
-			ProjectID:              proj.ID,
-			TaskID:                 task.ID,
-			OutlineID:              resumeData.OutlineID,
-			ThreadID:               resumeData.ThreadID,
-			Approved:               resumeData.Approved,
-			Points:                 resumeData.Points,
-			SelectedMaterialIDs:    resumeData.SelectedMaterialIDs,
-			ExtraInstruction:       resumeData.ExtraInstruction,
-			WriterLLMConfig:        writerCfg,
-			PlannerCriticLLMConfig: plannerCfg,
-			EmbeddingConfig:        embCfg,
-		}
-		err = s.agent.ResumeBidGenStream(ctx, int64(proj.UserCompanyID), proj.UserID, req, onEvent)
-		if err == nil {
-			s.clearResumePayload(ctx, task.ID)
-		}
-	} else {
-		opts := s.loadTaskGenOptions(ctx, task.ID)
-		isAnonymous, forbiddenTerms := s.resolveAnonymousAndForbiddenTerms(ctx, proj, opts.IsAnonymous, opts.ForbiddenTerms)
-		if forbiddenTerms == nil {
-			forbiddenTerms = make([]string, 0)
+	}
+	if runViaCheckpoint {
+		var authoritativeDocJSON string
+		if task.GenMode != GenModeWrite {
+			if dc, docErr := s.repo.GetDocContent(ctx, proj.ID); docErr == nil && dc != nil {
+				authoritativeDocJSON = dc.DocJSON
+			}
 		}
 
 		allTitles := make([]string, 0, len(ordered))
@@ -622,8 +664,14 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 				continue
 			}
 			existingText := ""
-			if task.GenMode != GenModeWrite && content != nil && strings.TrimSpace(content.ContentJSON) != "" {
-				existingText = extractChapterBodyText(content.ContentJSON)
+			if task.GenMode != GenModeWrite {
+				// 优先从权威主文档 doc_json 抽取当前章节正文，保留用户在编辑器中的手工修改
+				if authoritativeDocJSON != "" {
+					existingText = extractChapterBodyTextFromDoc(authoritativeDocJSON, node.ID)
+				}
+				if existingText == "" && content != nil && strings.TrimSpace(content.ContentJSON) != "" {
+					existingText = extractChapterBodyText(content.ContentJSON)
+				}
 			}
 			tw := wordTargets[node.ID]
 			if tw <= 0 {

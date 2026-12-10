@@ -3,13 +3,167 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Sequence
+import logging
+import random
+from collections.abc import AsyncIterator, Callable
+from typing import Any, Sequence
 
 import httpx
 from langchain_openai import ChatOpenAI
 
 from app.config import get_settings
 from app.core.models import EmbeddingConfig, LLMConfig
+
+logger = logging.getLogger(__name__)
+
+# 进程内缓存不支持 dimensions 可选参数的 (endpoint, model)，避免每次检索先打一次 400 再降级
+_EMBED_NO_DIM_ENDPOINTS: set[tuple[str, str]] = set()
+
+_FATAL_ERROR_MARKERS = (
+    "Error code: 400",
+    "Error code: 401",
+    "Error code: 403",
+    "Error code: 404",
+    "Error code: 422",
+    "AuthenticationError",
+    "PermissionDeniedError",
+    "InvalidApiKey",
+    "AccessDenied",
+    "IP access denied",
+    "model_not_found",
+)
+
+_TRANSIENT_ERROR_MARKERS = (
+    "Error code: 429",
+    "Error code: 500",
+    "Error code: 502",
+    "Error code: 503",
+    "Error code: 504",
+    "RateLimitError",
+    "Too Many Requests",
+    "APITimeoutError",
+    "APIConnectionError",
+    "InternalServerError",
+    "ServiceUnavailable",
+    "ReadTimeout",
+    "ConnectTimeout",
+    "RemoteProtocolError",
+)
+
+
+def is_fatal_llm_error(exc: BaseException) -> bool:
+    """判断是否为项目级致命错误（鉴权/参数/IP受限/模型不存在），应立即中止而非重试或单章吞错。"""
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and status_code in (400, 401, 403, 404, 422):
+        return True
+    msg = str(exc)
+    return any(marker in msg for marker in _FATAL_ERROR_MARKERS)
+
+
+def is_transient_llm_error(exc: BaseException) -> bool:
+    """判断是否为可退避重试的瞬时故障（限流 429、5xx、连接/读取超时）。"""
+    if is_fatal_llm_error(exc):
+        return False
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError)):
+        return True
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and (status_code == 429 or status_code >= 500):
+        return True
+    msg = str(exc)
+    return any(marker in msg for marker in _TRANSIENT_ERROR_MARKERS)
+
+
+def _extract_retry_after_sec(exc: BaseException) -> float | None:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if not headers:
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        val = float(str(raw).strip())
+        if val > 0:
+            return min(val, 60.0)
+    except ValueError:
+        return None
+    return None
+
+
+def compute_backoff_sec(exc: BaseException, attempt: int, *, base_sec: float = 2.0, cap_sec: float = 32.0) -> float:
+    retry_after = _extract_retry_after_sec(exc)
+    if retry_after is not None:
+        return retry_after
+    exp = min(cap_sec, base_sec * (2 ** max(0, attempt - 1)))
+    return exp + random.uniform(0.0, min(1.0, exp * 0.25))
+
+
+async def invoke_llm_with_retry(
+    llm: Any,
+    messages: list[Any],
+    *,
+    max_attempts: int = 3,
+    base_delay_sec: float = 2.0,
+    label: str = "llm",
+) -> Any:
+    """节点级 LLM 非流式调用封装：对 429/5xx/超时执行指数退避 + Retry-After 尊重，致命错误立即抛出。"""
+    last_exc: BaseException | None = None
+    for attempt in range(1, max(1, max_attempts) + 1):
+        try:
+            return await llm.ainvoke(messages)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt >= max_attempts or not is_transient_llm_error(exc):
+                raise
+            delay = compute_backoff_sec(exc, attempt, base_sec=base_delay_sec)
+            logger.warning(
+                "%s transient error (attempt %d/%d), retrying in %.2fs: %s",
+                label,
+                attempt,
+                max_attempts,
+                delay,
+                str(exc)[:200],
+            )
+            await asyncio.sleep(delay)
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError(f"{label} failed without exception")
+
+
+async def stream_llm_with_retry(
+    llm: Any,
+    messages: list[Any],
+    *,
+    max_attempts: int = 4,
+    base_delay_sec: float = 2.0,
+    on_retry: Callable[[int], None] | None = None,
+    label: str = "llm_stream",
+) -> AsyncIterator[Any]:
+    """节点级 LLM 流式调用封装：瞬时故障时退避重拉并通过 on_retry 回调通知调用方重置缓冲。"""
+    for attempt in range(1, max(1, max_attempts) + 1):
+        if attempt > 1 and on_retry is not None:
+            on_retry(attempt)
+        try:
+            async for chunk in llm.astream(messages):
+                yield chunk
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if attempt >= max_attempts or not is_transient_llm_error(exc):
+                raise
+            delay = compute_backoff_sec(exc, attempt, base_sec=base_delay_sec)
+            logger.warning(
+                "%s transient stream error (attempt %d/%d), retrying in %.2fs: %s",
+                label,
+                attempt,
+                max_attempts,
+                delay,
+                str(exc)[:200],
+            )
+            await asyncio.sleep(delay)
 
 
 def normalize_openai_endpoint(base_url: str, endpoint_path: str) -> str:
@@ -36,6 +190,7 @@ def build_chat_model(cfg: LLMConfig, *, streaming: bool = False) -> ChatOpenAI:
             break
 
     use_responses = cfg.endpoint_path.strip().rstrip("/").endswith("/responses")
+    # 关闭 OpenAI SDK 内部短重试（0.4s/0.8s），统一交由上层节点级指数退避 + Retry-After 控制
     kwargs = {
         "model": cfg.model.strip(),
         "api_key": cfg.api_key.strip(),
@@ -43,6 +198,8 @@ def build_chat_model(cfg: LLMConfig, *, streaming: bool = False) -> ChatOpenAI:
         "temperature": cfg.temperature,
         "max_tokens": cfg.max_output_tokens if cfg.max_output_tokens > 0 else None,
         "streaming": streaming,
+        "max_retries": 0,
+        "request_timeout": 120.0,
     }
     if use_responses:
         kwargs["use_responses_api"] = True
@@ -78,22 +235,26 @@ async def embed_texts(
 
     all_vectors: list[list[float]] = []
     detected_dim = 0
+    model_name = cfg.model.strip()
+    cache_key = (endpoint, model_name)
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         for start in range(0, len(texts), batch_size):
             chunk = [t if t.strip() else " " for t in texts[start : start + batch_size]]
             payload: dict = {
-                "model": cfg.model.strip(),
+                "model": model_name,
                 "input": chunk,
             }
-            if cfg.dimensions and cfg.dimensions > 0:
+            if cfg.dimensions and cfg.dimensions > 0 and cache_key not in _EMBED_NO_DIM_ENDPOINTS:
                 payload["dimensions"] = cfg.dimensions
 
             resp = await client.post(endpoint, headers=headers, json=payload)
-            # 某些兼容服务不支持可选 dimensions 参数，遇到 400 时自动去参重试一次
+            # 某些兼容服务不支持可选 dimensions 参数，遇到 400 时自动去参重试并记忆该端点能力
             if resp.status_code == 400 and "dimensions" in payload:
                 payload.pop("dimensions", None)
                 resp = await client.post(endpoint, headers=headers, json=payload)
+                if resp.status_code < 400:
+                    _EMBED_NO_DIM_ENDPOINTS.add(cache_key)
 
             if resp.status_code >= 400:
                 body_preview = resp.text[:300]

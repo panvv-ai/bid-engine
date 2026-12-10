@@ -9,7 +9,11 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from app.graphs.bidgen.state import BidGenRuntimeDeps, ClaimRecord
-from app.indexing.hybrid_search import get_materials_by_ids, hybrid_search_materials
+from app.indexing.hybrid_search import (
+    get_materials_by_ids,
+    get_materials_by_keys,
+    hybrid_search_materials,
+)
 from app.indexing.tender_blocks import hybrid_search_tender_blocks
 
 logger = logging.getLogger(__name__)
@@ -154,6 +158,28 @@ async def run_fetch_materials_by_ids(
         )
     except Exception as exc:
         logger.warning("bidgen get_materials_by_ids failed user=%s err=%s", user_id, exc)
+        return []
+    return [_normalize_material_hit(r) for r in rows if int(r.get("material_id") or 0) > 0]
+
+
+async def run_fetch_materials_by_keys(
+    deps: BidGenRuntimeDeps,
+    *,
+    user_id: int,
+    material_keys: Sequence[tuple[str, int]],
+    valid_only: bool = False,
+) -> list[dict[str, Any]]:
+    if not material_keys:
+        return []
+    try:
+        rows = await get_materials_by_keys(
+            deps.pool,
+            user_id=user_id,
+            material_keys=material_keys,
+            valid_only=valid_only,
+        )
+    except Exception as exc:
+        logger.warning("bidgen get_materials_by_keys failed user=%s err=%s", user_id, exc)
         return []
     return [_normalize_material_hit(r) for r in rows if int(r.get("material_id") or 0) > 0]
 
@@ -303,3 +329,14 @@ async def save_project_claims(
         await store.aput(namespace, "committed_claims", {"claims": deduped})
     except Exception as exc:
         logger.warning("save_project_claims failed project=%s err=%s", project_id, exc)
+
+
+async def delete_project_claims(store: Any, *, user_id: int, project_id: int) -> None:
+    """删除项目在 AsyncPostgresStore 中持久化的跨章承诺记录。"""
+    if store is None or project_id <= 0:
+        return
+    namespace = (_CLAIMS_NAMESPACE_PREFIX, str(user_id), str(project_id))
+    try:
+        await store.adelete(namespace, "committed_claims")
+    except Exception as exc:
+        logger.warning("delete_project_claims failed project=%s err=%s", project_id, exc)

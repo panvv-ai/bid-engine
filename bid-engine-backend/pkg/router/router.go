@@ -382,6 +382,7 @@ func registerBidGen(e gin.IRouter) {
 	e.POST("/zb/file-gen/project/confirm-outline", auth, g.ConfirmOutline)          // 大纲确认
 	e.GET("/zb/file-gen/project/list", auth, g.PageListProject)                     // 项目列表
 	e.GET("/zb/file-gen/project/detail", auth, g.GetProjectDetail)                  // 项目详情
+	e.GET("/zb/file-gen/project/status", auth, g.GetProjectStatus)                  // 项目轻量生成状态（轮询对账）
 	e.POST("/zb/file-gen/project/delete-impact", auth, g.GetDeleteImpact)           // 删除前关联审标检查
 	e.DELETE("/zb/file-gen/project/delete", auth, g.DeleteProject)                  // 删除项目
 	e.DELETE("/zb/file-gen/project/delete/batch", auth, g.BatchDeleteProject)       // 批量删除项目

@@ -17,9 +17,10 @@ type BidGenListReq struct {
 
 // BidGenSaveDocReq 自动保存文档内容
 type BidGenSaveDocReq struct {
-	ProjectID int64  `json:"projectId" binding:"required"`
-	DocJSON   string `json:"docJson"`
-	DocHTML   string `json:"docHtml"`
+	ProjectID       int64  `json:"projectId" binding:"required"`
+	DocJSON         string `json:"docJson"`
+	DocHTML         string `json:"docHtml"`
+	ExpectedVersion *int32 `json:"expectedVersion,omitempty"`
 }
 
 // BidGenConfirmOutlineReq 大纲确认
@@ -87,16 +88,23 @@ type BidGenGenerateReq struct {
 	EnableSpecHitl bool     `json:"enableSpecHitl,omitempty"` // 是否开启单章精写要点与素材确认（HITL）
 }
 
+// BidGenMaterialSelector 跨素材表复合定位键（避免 qualification/performance/template 自增 ID 碰撞）
+type BidGenMaterialSelector struct {
+	MaterialType string `json:"materialType"`
+	MaterialID   int64  `json:"materialId"`
+}
+
 // BidGenResumeSpecReq 恢复单章 spec_gate 人工确认请求
 type BidGenResumeSpecReq struct {
-	ProjectID           int64            `json:"projectId" binding:"required"`
-	TaskID              int64            `json:"taskId" binding:"required"`
-	OutlineID           int64            `json:"outlineId" binding:"required"`
-	ThreadID            string           `json:"threadId,omitempty"`
-	Approved            *bool            `json:"approved,omitempty"`
-	Points              []map[string]any `json:"points,omitempty"`
-	SelectedMaterialIDs []int64          `json:"selectedMaterialIds,omitempty"`
-	ExtraInstruction    string           `json:"extraInstruction,omitempty"`
+	ProjectID           int64                    `json:"projectId" binding:"required"`
+	TaskID              int64                    `json:"taskId" binding:"required"`
+	OutlineID           int64                    `json:"outlineId" binding:"required"`
+	ThreadID            string                   `json:"threadId,omitempty"`
+	Approved            *bool                    `json:"approved,omitempty"`
+	Points              []map[string]any         `json:"points,omitempty"`
+	SelectedMaterialIDs []int64                  `json:"selectedMaterialIds,omitempty"`
+	SelectedMaterials   []BidGenMaterialSelector `json:"selectedMaterials,omitempty"`
+	ExtraInstruction    string                   `json:"extraInstruction,omitempty"`
 }
 
 // BidGenCancelReq 取消生成
@@ -177,6 +185,7 @@ type BidGenProjectDetailResp struct {
 	SourceFileObject string              `json:"sourceFileObject"`
 	DocJSON          string              `json:"docJson"`
 	DocHTML          string              `json:"docHtml"`
+	DocVersion       int32               `json:"docVersion"`
 	Outline          []BidGenOutlineResp `json:"outline"`
 	RunningTask        *BidGenTaskResp     `json:"runningTask,omitempty"`
 	Cover              *BidGenCoverResp    `json:"cover,omitempty"`

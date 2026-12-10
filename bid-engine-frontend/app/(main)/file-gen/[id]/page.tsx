@@ -56,6 +56,7 @@ import {
   startGenerate,
   subscribeGenerate,
   resumeGenerationSpec,
+  fetchBidGenStatus,
   fetchBidGenTraces,
   streamRewrite,
   type AgentTraceItem,
@@ -63,6 +64,7 @@ import {
   type GenerationTask,
   type GenMode,
   type SpecApprovalEvent,
+  type SpecApprovalMaterialSelector,
   type SpecApprovalPoint,
 } from "@/service/bid-gen";
 import { useReviewCreateFromGen } from "@/service/audit";
@@ -107,7 +109,11 @@ export default function FileGenDetailPage() {
   const editorRef = useRef<BidEditorHandle>(null);
   const streamCloseRef = useRef<(() => void) | null>(null);
   const partialTextRef = useRef<Map<number, string>>(new Map());
+  const deltaRenderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDeltaOutlineRef = useRef<number>(0);
   const pendingChapterNodesRef = useRef<Map<number, any[]>>(new Map());
+  const docVersionRef = useRef<number>(0);
+  const localOutlineRef = useRef<BidGenOutlineNode[]>([]);
   const editorReadyRef = useRef(false);
   const editorRehydratingRef = useRef(false);
   const terminalTaskRef = useRef(0);
@@ -172,6 +178,11 @@ export default function FileGenDetailPage() {
   const { collapseForDetail, restoreSidebar } = useSidebarCollapse();
 
   const project = detailData;
+  useEffect(() => {
+    const v = Number((project as any)?.docVersion || 0);
+    if (v > 0) docVersionRef.current = v;
+  }, [project]);
+
   const generating =
     generationPhase !== "idle" ||
     project?.status === "generating" ||
@@ -252,6 +263,9 @@ export default function FileGenDetailPage() {
   useEffect(() => {
     setLocalOutline(outlineNodes);
   }, [outlineNodes]);
+  useEffect(() => {
+    localOutlineRef.current = localOutline;
+  }, [localOutline]);
   const contentOutline = useMemo(
     () => localOutline.filter((node) => !isDocumentRootOutline(node)),
     [localOutline],
@@ -289,17 +303,25 @@ export default function FileGenDetailPage() {
     );
   }, []);
 
-  // ===== 自动保存（debounce 2.5s，生成期间挂起）=====
+  // ===== 自动保存（debounce 2.5s，生成期间挂起，携带 docVersion 乐观锁）=====
   const saveNow = useCallback(async () => {
     if (!editorRef.current) return false;
     const json = editorRef.current.getJSON();
     const html = editorRef.current.getHTML();
     if (!json) return false;
     try {
-      const res = await fetchSave({
-        data: { projectId: id, docJson: JSON.stringify(json), docHtml: html },
-      });
+      const payload: Record<string, any> = {
+        projectId: id,
+        docJson: JSON.stringify(json),
+        docHtml: html,
+      };
+      if (docVersionRef.current > 0) {
+        payload.expectedVersion = docVersionRef.current;
+      }
+      const res = await fetchSave({ data: payload });
       if (res?.data?.code === 200) {
+        const nextVersion = Number(res?.data?.data?.version || 0);
+        if (nextVersion > 0) docVersionRef.current = nextVersion;
         setDirty(false);
         return true;
       }
@@ -318,11 +340,20 @@ export default function FileGenDetailPage() {
     // docEpoch 变更（生成结束重载权威文档）会取消在途防抖，避免把流式中/重载前状态写回
   }, [dirty, generating, saveNow, docEpoch]);
 
+  const clearPendingDeltaRender = useCallback(() => {
+    if (deltaRenderTimerRef.current) {
+      clearTimeout(deltaRenderTimerRef.current);
+      deltaRenderTimerRef.current = null;
+    }
+    pendingDeltaOutlineRef.current = 0;
+  }, []);
+
   // ===== 可恢复后台生成 =====
   const finishGenerationSession = useCallback(
     async (kind: "done" | "error" | "cancelled", message?: string) => {
       streamCloseRef.current?.();
       streamCloseRef.current = null;
+      clearPendingDeltaRender();
       terminalTaskRef.current = activeTaskIdRef.current;
       partialTextRef.current.clear();
       pendingChapterNodesRef.current.clear();
@@ -363,7 +394,7 @@ export default function FileGenDetailPage() {
         });
       }
     },
-    [fetchDetail, toast],
+    [clearPendingDeltaRender, fetchDetail, id, toast],
   );
 
   const applyPartialText = useCallback((outlineId: number, text: string) => {
@@ -384,6 +415,25 @@ export default function FileGenDetailPage() {
       setPreviewDegraded(true);
     }
   }, []);
+
+  // 流式 delta 节流渲染（250ms 合并重解析，避免长章节 10Hz 全章 ProseMirror 重建卡顿）
+  const schedulePartialRender = useCallback(
+    (outlineId: number) => {
+      pendingDeltaOutlineRef.current = outlineId;
+      if (deltaRenderTimerRef.current) return;
+      deltaRenderTimerRef.current = setTimeout(() => {
+        deltaRenderTimerRef.current = null;
+        const targetId = pendingDeltaOutlineRef.current;
+        pendingDeltaOutlineRef.current = 0;
+        if (!targetId) return;
+        const text = partialTextRef.current.get(targetId);
+        if (typeof text === "string") {
+          applyPartialText(targetId, text);
+        }
+      }, 250);
+    },
+    [applyPartialText],
+  );
 
   const connectGenerationTask = useCallback(
     (task: GenerationTask) => {
@@ -467,29 +517,53 @@ export default function FileGenDetailPage() {
               outlineId,
               title:
                 String(data?.title || "") ||
-                localOutline.find((node) => node.id === outlineId)?.title ||
+                localOutlineRef.current.find((node) => node.id === outlineId)
+                  ?.title ||
                 "正在生成",
             });
           }
           if (outlineId > 0 && partialText) {
             partialTextRef.current.set(outlineId, partialText);
           }
+          const prevVersion = docVersionRef.current;
+          const hadEditorReady = editorReadyRef.current;
           editorRehydratingRef.current = true;
           editorReadyRef.current = false;
           void (async () => {
             const response = await fetchDetail();
-            if (response) {
+            const fetchedVersion = Number(
+              response?.data?.data?.docVersion || 0,
+            );
+            if (fetchedVersion > 0) {
+              docVersionRef.current = fetchedVersion;
+            }
+            const needsReload =
+              Boolean(response) &&
+              (!hadEditorReady ||
+                (fetchedVersion > 0 && fetchedVersion !== prevVersion));
+            if (needsReload) {
               setDocEpoch((value) => value + 1);
               return;
             }
+            // 文档版本未变化或详情拉取失败：直接解除重水合锁定并回放缓存的章节/流式内容，防止永久锁死不上屏
             editorRehydratingRef.current = false;
             editorReadyRef.current = true;
+            pendingChapterNodesRef.current.forEach((content, oid) => {
+              try {
+                if (editorRef.current?.replaceChapter(oid, content)) {
+                  pendingChapterNodesRef.current.delete(oid);
+                }
+              } catch {
+                // ignore
+              }
+            });
             if (outlineId > 0 && partialText) {
               applyPartialText(outlineId, partialText);
             }
           })();
         },
         onChapterStart: (data) => {
+          clearPendingDeltaRender();
           partialTextRef.current.set(data.outlineId, "");
           setStreamInfo({ outlineId: data.outlineId, title: data.title });
           setPendingSpec(null);
@@ -513,6 +587,7 @@ export default function FileGenDetailPage() {
         },
         onChapterReset: (data) => {
           if (!data?.outlineId) return;
+          clearPendingDeltaRender();
           partialTextRef.current.set(data.outlineId, "");
           applyPartialText(data.outlineId, "");
         },
@@ -543,9 +618,12 @@ export default function FileGenDetailPage() {
             (partialTextRef.current.get(data.outlineId) || "") +
             String(data.text || "");
           partialTextRef.current.set(data.outlineId, accumulated);
-          applyPartialText(data.outlineId, accumulated);
+          schedulePartialRender(data.outlineId);
         },
         onChapterDone: (data) => {
+          if (pendingDeltaOutlineRef.current === data.outlineId) {
+            clearPendingDeltaRender();
+          }
           partialTextRef.current.delete(data.outlineId);
           setChapterStages((prev) => {
             if (!prev[data.outlineId]) return prev;
@@ -605,12 +683,13 @@ export default function FileGenDetailPage() {
     },
     [
       applyPartialText,
+      clearPendingDeltaRender,
       ensurePanelVisible,
       fetchDetail,
       finishGenerationSession,
       id,
-      localOutline,
       markOutlineStatus,
+      schedulePartialRender,
       toast,
       upsertAgentTrace,
     ],
@@ -701,6 +780,7 @@ export default function FileGenDetailPage() {
     async (payload: {
       points: SpecApprovalPoint[];
       selectedMaterialIds: number[];
+      selectedMaterials: SpecApprovalMaterialSelector[];
       extraInstruction: string;
     }) => {
       if (!pendingSpec || resumingSpec) return;
@@ -717,6 +797,7 @@ export default function FileGenDetailPage() {
           approved: true,
           points: payload.points,
           selectedMaterialIds: payload.selectedMaterialIds,
+          selectedMaterials: payload.selectedMaterials,
           extraInstruction: payload.extraInstruction || undefined,
         });
         setPendingSpec(null);
@@ -831,18 +912,56 @@ export default function FileGenDetailPage() {
     }
   }, [activeTaskId, connectGenerationTask, project]);
 
+  // 生成期轻量状态兜底轮询（仅拉状态与章节进度，不反复拉取数 MB 整篇 docJson）
   useEffect(() => {
-    if (!generating) return;
-    const timer = window.setInterval(() => void fetchDetail(), 3000);
-    return () => window.clearInterval(timer);
-  }, [fetchDetail, generating]);
+    if (!generating || !id) return;
+    let cancelled = false;
+    const poll = async () => {
+      const st = await fetchBidGenStatus(id);
+      if (cancelled || !st) return;
+      if (Array.isArray(st.outlineStatuses) && st.outlineStatuses.length > 0) {
+        const map = new Map(
+          st.outlineStatuses.map((item) => [item.id, item.genStatus]),
+        );
+        setLocalOutline((prev) => {
+          let changed = false;
+          const next = prev.map((node) => {
+            const latest = map.get(node.id);
+            if (latest && latest !== node.genStatus) {
+              changed = true;
+              return { ...node, genStatus: latest as any };
+            }
+            return node;
+          });
+          return changed ? next : prev;
+        });
+      }
+      if (!st.runningTask && st.status !== "generating") {
+        // SSE 终态事件可能已丢失，兜底结束会话并一次性重载权威文档
+        if (activeTaskIdRef.current > 0) {
+          void finishGenerationSession(
+            st.status === "failed" ? "error" : "done",
+            st.lastError || undefined,
+          );
+        } else {
+          void fetchDetail();
+        }
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [fetchDetail, finishGenerationSession, generating, id]);
 
   useEffect(
     () => () => {
+      clearPendingDeltaRender();
       streamCloseRef.current?.();
       streamCloseRef.current = null;
     },
-    [],
+    [clearPendingDeltaRender],
   );
 
   // ===== 重新编排结构（撤销大纲确认：draft → outline_review，仅未生成章节时）=====

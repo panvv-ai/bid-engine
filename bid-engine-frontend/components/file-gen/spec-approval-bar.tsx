@@ -30,6 +30,7 @@ import {
 import { LuSparkles } from "react-icons/lu";
 import type {
   SpecApprovalEvent,
+  SpecApprovalMaterialSelector,
   SpecApprovalPoint,
 } from "@/service/bid-gen";
 
@@ -40,9 +41,14 @@ type Props = {
   onConfirm: (payload: {
     points: SpecApprovalPoint[];
     selectedMaterialIds: number[];
+    selectedMaterials: SpecApprovalMaterialSelector[];
     extraInstruction: string;
   }) => void;
 };
+
+function materialCompositeKey(materialType: string, materialId: number): string {
+  return `${(materialType || "").trim().toLowerCase()}:${materialId}`;
+}
 
 const MATERIAL_TYPE_LABEL: Record<string, string> = {
   qualification: "资质",
@@ -71,7 +77,8 @@ export default function SpecApprovalBar({
 }: Props) {
   const [expanded, setExpanded] = useState(true);
   const [points, setPoints] = useState<SpecApprovalPoint[]>([]);
-  const [selectedMatIds, setSelectedMatIds] = useState<number[]>([]);
+  // 使用 "material_type:material_id" 复合键，避免资质/业绩/模板三张表自增 ID 重叠导致误勾选
+  const [selectedMatKeys, setSelectedMatKeys] = useState<string[]>([]);
   const [extraInstruction, setExtraInstruction] = useState("");
 
   useEffect(() => {
@@ -82,20 +89,19 @@ export default function SpecApprovalBar({
         evidence_refs: pt.evidence_refs || [],
       })),
     );
-    setSelectedMatIds(
+    setSelectedMatKeys(
       (specEvent.materials || [])
-        .map((m) => m.material_id)
-        .filter((id) => id > 0),
+        .filter((m) => m.material_id > 0)
+        .map((m) => materialCompositeKey(m.material_type, m.material_id)),
     );
     setExtraInstruction("");
     setExpanded(true);
   }, [specEvent]);
 
-  const toggleMaterial = (materialId: number) => {
-    setSelectedMatIds((prev) =>
-      prev.includes(materialId)
-        ? prev.filter((id) => id !== materialId)
-        : [...prev, materialId],
+  const toggleMaterial = (materialType: string, materialId: number) => {
+    const key = materialCompositeKey(materialType, materialId);
+    setSelectedMatKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
     );
   };
 
@@ -126,9 +132,23 @@ export default function SpecApprovalBar({
         detail: pt.detail.trim(),
       }))
       .filter((pt) => pt.title.length > 0);
+    const keySet = new Set(selectedMatKeys);
+    const selectedMaterials: SpecApprovalMaterialSelector[] = (
+      specEvent.materials || []
+    )
+      .filter(
+        (m) =>
+          m.material_id > 0 &&
+          keySet.has(materialCompositeKey(m.material_type, m.material_id)),
+      )
+      .map((m) => ({
+        materialType: m.material_type,
+        materialId: m.material_id,
+      }));
     onConfirm({
       points: validPoints,
-      selectedMaterialIds: selectedMatIds,
+      selectedMaterialIds: selectedMaterials.map((m) => m.materialId),
+      selectedMaterials,
       extraInstruction: extraInstruction.trim(),
     });
   };
@@ -352,7 +372,7 @@ export default function SpecApprovalBar({
           {/* 拟引用企业素材 */}
           <Box mb={3}>
             <Text fontSize="xs" fontWeight="600" color="gray.600" mb={1.5}>
-              拟引用企业素材（已选 {selectedMatIds.length}/{materials.length}，已自动过滤过期资质）
+              拟引用企业素材（已选 {selectedMatKeys.length}/{materials.length}，已自动过滤过期资质）
             </Text>
             {materials.length === 0 ? (
               <Text fontSize="xs" color="gray.400">
@@ -361,10 +381,11 @@ export default function SpecApprovalBar({
             ) : (
               <Flex gap={2} flexWrap="wrap">
                 {materials.map((m) => {
-                  const checked = selectedMatIds.includes(m.material_id);
+                  const key = materialCompositeKey(m.material_type, m.material_id);
+                  const checked = selectedMatKeys.includes(key);
                   return (
                     <Box
-                      key={`${m.material_type}-${m.material_id}`}
+                      key={key}
                       px={2.5}
                       py={1.5}
                       borderRadius="lg"
@@ -374,7 +395,7 @@ export default function SpecApprovalBar({
                       cursor={submitting ? "not-allowed" : "pointer"}
                       transition="border-color 0.15s ease, background-color 0.15s ease"
                       onClick={() => {
-                        if (!submitting) toggleMaterial(m.material_id);
+                        if (!submitting) toggleMaterial(m.material_type, m.material_id);
                       }}
                     >
                       <Flex align="center" gap={2}>

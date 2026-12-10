@@ -118,10 +118,8 @@ func findHeadingIndex(doc *pmNode, outlineID int64) int {
 		if n.Type != "heading" {
 			continue
 		}
-		if v, ok := n.Attrs["outlineId"]; ok {
-			if id, ok := v.(float64); ok && int64(id) == outlineID {
-				return i
-			}
+		if id, ok := outlineIDFromAttrs(n.Attrs); ok && id == outlineID {
+			return i
 		}
 	}
 	return -1
@@ -204,6 +202,7 @@ func mergeChapter(docJSON string, chapter []pmNode) (string, error) {
 	replaced := append([]pmNode{}, doc.Content[:start]...)
 	replaced = append(replaced, sanitizePMNodes(chapter)...)
 	replaced = append(replaced, doc.Content[end:]...)
+	doc.Content = replaced
 	doc = sanitizePMDoc(doc)
 	b, err := json.Marshal(doc)
 	if err != nil {
@@ -404,4 +403,56 @@ func extractChapterBodyText(contentJSON string) string {
 		walk(n)
 	}
 	return strings.Join(parts, "\n")
+}
+
+// extractChapterBodyTextFromDoc 从权威主文档 doc_json 中按 outlineId 提取当前章节正文纯文本，
+// 确保用户在编辑器中手动修改的内容在重写/扩写/缩写时被如实保留，而不被旧章节表覆盖。
+func extractChapterBodyTextFromDoc(docJSON string, outlineID int64) string {
+	if strings.TrimSpace(docJSON) == "" || outlineID <= 0 {
+		return ""
+	}
+	var doc pmNode
+	if err := json.Unmarshal([]byte(docJSON), &doc); err != nil {
+		return ""
+	}
+	start, end := bodyRange(&doc, outlineID)
+	if start < 0 || start+1 >= end {
+		return ""
+	}
+	var parts []string
+	var walk func(n pmNode)
+	walk = func(n pmNode) {
+		if n.Type == "image" {
+			return
+		}
+		if n.Type == "text" {
+			if t := strings.TrimSpace(n.Text); t != "" {
+				parts = append(parts, t)
+			}
+			return
+		}
+		for _, ch := range n.Content {
+			walk(ch)
+		}
+	}
+	for _, n := range doc.Content[start+1 : end] {
+		walk(n)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// extractImageNodesFromDoc 从权威主文档 doc_json 中按 outlineId 提取当前章节已有的图片与图注节点。
+func extractImageNodesFromDoc(docJSON string, outlineID int64) []pmNode {
+	if strings.TrimSpace(docJSON) == "" || outlineID <= 0 {
+		return nil
+	}
+	var doc pmNode
+	if err := json.Unmarshal([]byte(docJSON), &doc); err != nil {
+		return nil
+	}
+	start, end := bodyRange(&doc, outlineID)
+	if start < 0 || start+1 >= end {
+		return nil
+	}
+	return collectImageAndCaptionNodes(doc.Content[start+1 : end])
 }

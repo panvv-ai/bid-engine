@@ -92,17 +92,15 @@ func (w *Worker) consumeOne(ctx context.Context) {
 	}()
 }
 
-// popTask 尝试从高优队列/普通队列领取一个任务ID（BRPOP 原子弹出）
+// popTask 尝试从高优队列/普通队列领取一个任务ID（单条多键 BRPOP 原子弹出，高优优先且零空等）
 func (w *Worker) popTask(ctx context.Context) (string, bool) {
-	// 先检查高优队列，再检查普通队列
+	keys := make([]string, 0, 2)
 	if w.cfg.HighQueueKey != "" {
-		taskID, err := w.redis.Client().BRPop(ctx, w.cfg.PollInterval, w.cfg.HighQueueKey).Result()
-		if err == nil && len(taskID) > 1 {
-			return taskID[1], true
-		}
+		keys = append(keys, w.cfg.HighQueueKey)
 	}
+	keys = append(keys, w.cfg.QueueKey)
 
-	taskID, err := w.redis.Client().BRPop(ctx, w.cfg.PollInterval, w.cfg.QueueKey).Result()
+	taskID, err := w.redis.Client().BRPop(ctx, w.cfg.PollInterval, keys...).Result()
 	if err != nil || len(taskID) < 2 {
 		return "", false
 	}

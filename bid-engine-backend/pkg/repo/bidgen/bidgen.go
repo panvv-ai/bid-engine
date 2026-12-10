@@ -31,8 +31,9 @@ type DeleteProjectResult struct {
 }
 
 var (
-	ErrGenerationActive = errors.New("标书已有生成任务")
-	ErrTaskNotRunnable  = errors.New("生成任务当前不可执行")
+	ErrGenerationActive   = errors.New("标书已有生成任务")
+	ErrTaskNotRunnable    = errors.New("生成任务当前不可执行")
+	ErrDocVersionConflict = errors.New("文档已被更新，请刷新后重试")
 )
 
 // Service 标书生成数据仓库（7 张表 CRUD）
@@ -81,6 +82,7 @@ type Service interface {
 
 	// ===== bid_gen_doc_content =====
 	UpsertDocContent(ctx context.Context, dc *model.BidGenDocContent) error
+	UpsertDocContentCAS(ctx context.Context, dc *model.BidGenDocContent, expectedVersion *int32) (int32, error)
 	GetDocContent(ctx context.Context, projectID int64) (*model.BidGenDocContent, error)
 	DeleteDocContentByProjectID(ctx context.Context, projectID int64) error
 

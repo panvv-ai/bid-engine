@@ -303,6 +303,11 @@ class BidGenRunRequest(BaseModel):
         return [] if v is None else v
 
 
+class BidGenMaterialSelector(BaseModel):
+    material_type: str = ""
+    material_id: int = Field(gt=0)
+
+
 class BidGenResumeRequest(BaseModel):
     project_id: int = Field(gt=0)
     task_id: int = Field(gt=0)
@@ -311,6 +316,7 @@ class BidGenResumeRequest(BaseModel):
     approved: bool = True
     points: Optional[list[dict[str, Any]]] = None
     selected_material_ids: Optional[list[int]] = None
+    selected_materials: Optional[list[BidGenMaterialSelector]] = None
     extra_instruction: str = ""
     writer_llm_config: LLMConfig
     planner_critic_llm_config: Optional[LLMConfig] = None

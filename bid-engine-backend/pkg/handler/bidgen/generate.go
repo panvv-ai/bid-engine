@@ -196,10 +196,18 @@ func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 		return
 	}
 	if mode != GenModeWrite {
+		doc, _ := s.repo.GetDocContent(c, proj.ID)
 		for _, t := range targets {
-			cc, err := s.repo.GetChapterContent(c, proj.ID, t.ID)
-			if err != nil || cc == nil || strings.TrimSpace(cc.ContentJSON) == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "该章节暂无正文内容，请先使用“生成本章”"})
+			hasBody := false
+			if doc != nil && strings.TrimSpace(doc.DocJSON) != "" {
+				hasBody = strings.TrimSpace(extractChapterBodyTextFromDoc(doc.DocJSON, t.ID)) != ""
+			}
+			if !hasBody {
+				cc, err := s.repo.GetChapterContent(c, proj.ID, t.ID)
+				hasBody = err == nil && cc != nil && strings.TrimSpace(cc.ContentJSON) != ""
+			}
+			if !hasBody {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "该章节暂无正文内容，请先使用“生成本章”或手动撰写"})
 				return
 			}
 		}
@@ -295,6 +303,7 @@ func (s *svcImpl) ResumeGenerateSpec(c *gin.Context) {
 		Approved:            approved,
 		Points:              req.Points,
 		SelectedMaterialIDs: req.SelectedMaterialIDs,
+		SelectedMaterials:   req.SelectedMaterials,
 		ExtraInstruction:    strings.TrimSpace(req.ExtraInstruction),
 	}
 	if err := s.saveResumePayload(c.Request.Context(), task.ID, resumePayload); err != nil {
@@ -360,6 +369,7 @@ func (s *svcImpl) renderAndSaveAgentChapter(
 	allScoring []scoringRow,
 	targetWords int,
 	genMode string,
+	isAnonymous bool,
 	taskID int64,
 	completed, total int,
 	finalEvt agentclient.BidGenChapterFinalPayload,
@@ -369,31 +379,45 @@ func (s *svcImpl) renderAndSaveAgentChapter(
 		return nil, permanentGeneration(fmt.Errorf("章节内容为空"))
 	}
 
+	doc, err := s.repo.GetDocContent(ctx, proj.ID)
+	if err != nil {
+		return nil, fmt.Errorf("加载主文档失败: %w", err)
+	}
+	if doc == nil || strings.TrimSpace(doc.DocJSON) == "" {
+		return nil, fmt.Errorf("主文档内容为空")
+	}
+
 	ev := buildChapterEvidenceFromAgent(allScoring, finalEvt.ScoringRefs, finalEvt.Materials)
 	chapterNo := chapterOrdinal(ordered, node)
 
 	var existingImages []pmNode
-	if genMode != GenModeWrite {
-		if cc, err := s.repo.GetChapterContent(ctx, proj.ID, node.ID); err == nil && cc != nil && cc.ContentJSON != "" {
-			existingImages = extractImageNodes(cc.ContentJSON)
+	if !isAnonymous && genMode != GenModeWrite {
+		existingImages = extractImageNodesFromDoc(doc.DocJSON, node.ID)
+		if len(existingImages) == 0 {
+			if cc, err := s.repo.GetChapterContent(ctx, proj.ID, node.ID); err == nil && cc != nil && cc.ContentJSON != "" {
+				existingImages = extractImageNodes(cc.ContentJSON)
+			}
 		}
 	}
 
-	pendingRefs := make([]string, 0, len(ev.Materials))
-	for _, card := range ev.Materials {
-		if len(card.Images) > 0 {
-			pendingRefs = append(pendingRefs, card.Ref)
+	var pendingRefs []string
+	if !isAnonymous && genMode == GenModeWrite {
+		pendingRefs = make([]string, 0, len(ev.Materials))
+		for _, card := range ev.Materials {
+			if len(card.Images) > 0 {
+				pendingRefs = append(pendingRefs, card.Ref)
+			}
 		}
 	}
 
 	var chapterNodes []pmNode
 	var figures []chapterFigure
 	if genMode == GenModeWrite {
-		chapterNodes, figures = renderChapter(content, ev, chapterNo, pendingRefs)
+		chapterNodes, figures = renderChapterWithOptions(content, ev, chapterNo, pendingRefs, !isAnonymous)
 	} else {
-		// 重写/扩写/缩写支持新补检素材的 [[图:Mx]] 占位符，同时不丢失原有证明图片
-		chapterNodes, figures = renderChapter(content, ev, chapterNo, nil)
-		if len(figures) == 0 && len(existingImages) > 0 {
+		// 非暗标模式下重写/扩写/缩写支持新补检素材的 [[图:Mx]] 占位符，同时不丢失原有证明图片
+		chapterNodes, figures = renderChapterWithOptions(content, ev, chapterNo, nil, !isAnonymous)
+		if !isAnonymous && len(figures) == 0 && len(existingImages) > 0 {
 			chapterNodes = append(chapterNodes, existingImages...)
 		}
 	}
@@ -415,13 +439,6 @@ func (s *svcImpl) renderAndSaveAgentChapter(
 		WordCount:   int32(len([]rune(content))),
 		Source:      "ai",
 		GenTaskID:   taskID,
-	}
-	doc, err := s.repo.GetDocContent(ctx, proj.ID)
-	if err != nil {
-		return nil, fmt.Errorf("加载主文档失败: %w", err)
-	}
-	if doc == nil || strings.TrimSpace(doc.DocJSON) == "" {
-		return nil, fmt.Errorf("主文档内容为空")
 	}
 	newDoc, err := mergeChapter(doc.DocJSON, segment)
 	if err != nil {

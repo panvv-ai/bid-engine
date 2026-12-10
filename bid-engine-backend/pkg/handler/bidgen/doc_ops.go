@@ -8,7 +8,7 @@ import (
 	"bid-engine/pkg/db/model"
 )
 
-// insertHeadingToDoc 在文档中追加标题节点（大纲新增节点时同步）
+// insertHeadingToDoc 在文档中插入标题节点（大纲新增节点时同步；子章节插到父章节末尾，顶层追加到文档末尾）
 func (s *svcImpl) insertHeadingToDoc(c *gin.Context, projectID int64, node *model.BidGenOutline) {
 	dc, err := s.repo.GetDocContent(c, projectID)
 	if err != nil || dc == nil || dc.DocJSON == "" {
@@ -18,8 +18,18 @@ func (s *svcImpl) insertHeadingToDoc(c *gin.Context, projectID int64, node *mode
 	if err := json.Unmarshal([]byte(dc.DocJSON), &doc); err != nil {
 		return
 	}
-	doc.Content = append(doc.Content, headingNode(int(node.Level), node.ID, node.Title))
-	doc.Content = append(doc.Content, paragraphNode())
+	inserted := []pmNode{headingNode(int(node.Level), node.ID, node.Title), paragraphNode()}
+	insertPos := len(doc.Content)
+	if node.ParentID > 0 {
+		if _, end := chapterRange(&doc, node.ParentID); end >= 0 && end <= len(doc.Content) {
+			insertPos = end
+		}
+	}
+	next := make([]pmNode, 0, len(doc.Content)+len(inserted))
+	next = append(next, doc.Content[:insertPos]...)
+	next = append(next, inserted...)
+	next = append(next, doc.Content[insertPos:]...)
+	doc.Content = next
 	b, _ := json.Marshal(doc)
 	_ = s.repo.UpsertDocContent(c, &model.BidGenDocContent{ProjectID: projectID, DocJSON: string(b), DocHTML: dc.DocHTML})
 }

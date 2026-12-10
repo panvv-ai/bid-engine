@@ -478,20 +478,38 @@ func (s *svcImpl) DeleteChapterContentByProjectID(ctx context.Context, projectID
 // ===== bid_gen_doc_content =====
 
 func (s *svcImpl) UpsertDocContent(ctx context.Context, dc *model.BidGenDocContent) error {
-	d := query.Use(s.db).BidGenDocContent
-	existing, err := d.WithContext(ctx).Where(d.ProjectID.Eq(dc.ProjectID)).First()
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
-	if existing != nil {
-		_, err = d.WithContext(ctx).Where(d.ID.Eq(existing.ID)).Updates(map[string]interface{}{
-			"doc_json": dc.DocJSON,
-			"doc_html": dc.DocHTML,
-			"version":  gorm.Expr("version + 1"),
-		})
-		return err
-	}
-	return d.WithContext(ctx).Create(dc)
+	_, err := s.UpsertDocContentCAS(ctx, dc, nil)
+	return err
+}
+
+func (s *svcImpl) UpsertDocContentCAS(ctx context.Context, dc *model.BidGenDocContent, expectedVersion *int32) (int32, error) {
+	var nextVersion int32 = 1
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		d := query.Use(tx).BidGenDocContent
+		existing, err := d.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(d.ProjectID.Eq(dc.ProjectID)).First()
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if existing != nil {
+			if expectedVersion != nil && *expectedVersion > 0 && existing.Version != *expectedVersion {
+				return ErrDocVersionConflict
+			}
+			nextVersion = existing.Version + 1
+			_, err = d.WithContext(ctx).Where(d.ID.Eq(existing.ID)).Updates(map[string]interface{}{
+				"doc_json": dc.DocJSON,
+				"doc_html": dc.DocHTML,
+				"version":  nextVersion,
+			})
+			return err
+		}
+		if dc.Version <= 0 {
+			dc.Version = 1
+		}
+		nextVersion = dc.Version
+		return d.WithContext(ctx).Create(dc)
+	})
+	return nextVersion, err
 }
 
 func (s *svcImpl) GetDocContent(ctx context.Context, projectID int64) (*model.BidGenDocContent, error) {
@@ -706,7 +724,7 @@ func (s *svcImpl) CountOutlineByProjectIDs(ctx context.Context, projectIDs []int
 	}
 	o := query.Use(s.db).BidGenOutline
 	rows, err := o.WithContext(ctx).Where(o.ProjectID.In(projectIDs...)).
-		Select(o.ProjectID, o.ParentID, o.Title, o.GenStatus).Find()
+		Select(o.ProjectID, o.ParentID, o.Title, o.GenStatus, o.Source).Find()
 	if err != nil {
 		return nil, err
 	}

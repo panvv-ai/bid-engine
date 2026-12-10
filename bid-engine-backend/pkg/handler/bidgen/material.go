@@ -45,11 +45,15 @@ type chapterBlock struct {
 	Marker *chapterMarker
 }
 
-// renderChapter 把模型输出的 markdown-lite 正文转换为 ProseMirror 节点，
-// 并把图片/表格占位标记替换为结构化节点。chapterNo 为所属一级章节序号（图表编号前缀）。
-// pendingRefs 为写作规格已选定但正文未放置标记的素材：这些素材的图片会在
-// 章节末尾兜底插入，避免“素材已引用却没有出现在文档里”。
+// renderChapter 把模型输出的 markdown-lite 正文转换为 ProseMirror 节点（默认允许插图）。
 func renderChapter(content string, ev *chapterEvidence, chapterNo int, pendingRefs []string) ([]pmNode, []chapterFigure) {
+	return renderChapterWithOptions(content, ev, chapterNo, pendingRefs, true)
+}
+
+// renderChapterWithOptions 把模型输出的 markdown-lite 正文转换为 ProseMirror 节点，
+// 并把图片/表格占位标记替换为结构化节点。chapterNo 为所属一级章节序号（图表编号前缀）。
+// allowImages=false（如暗标模式）时严禁渲染任何 [[图:Mx]] 或章末兜底图片，防止泄露企业身份。
+func renderChapterWithOptions(content string, ev *chapterEvidence, chapterNo int, pendingRefs []string, allowImages bool) ([]pmNode, []chapterFigure) {
 	var nodes []pmNode
 	var figures []chapterFigure
 	figureNo := 0
@@ -96,6 +100,9 @@ func renderChapter(content string, ev *chapterEvidence, chapterNo int, pendingRe
 
 		switch block.Marker.Kind {
 		case markerFigure:
+			if !allowImages {
+				continue
+			}
 			card, ok := ev.material(block.Marker.Ref)
 			if !ok || len(card.Images) == 0 {
 				continue
@@ -124,19 +131,21 @@ func renderChapter(content string, ev *chapterEvidence, chapterNo int, pendingRe
 	}
 	flushText(strings.Join(buffer, "\n\n"))
 
-	// 兜底：规格选定但正文未放置标记的素材，图片在章末插入
-	for _, ref := range pendingRefs {
-		if placedRefs[ref] {
-			continue
-		}
-		card, ok := ev.material(ref)
-		if !ok || len(card.Images) == 0 {
-			continue
-		}
-		placedRefs[ref] = true
-		appendFigureNodes(card)
-		if figureNo > 0 && figureNo >= 8 {
-			break
+	// 兜底：非暗标模式下，规格选定但正文未放置标记的素材，图片在章末插入
+	if allowImages {
+		for _, ref := range pendingRefs {
+			if placedRefs[ref] {
+				continue
+			}
+			card, ok := ev.material(ref)
+			if !ok || len(card.Images) == 0 {
+				continue
+			}
+			placedRefs[ref] = true
+			appendFigureNodes(card)
+			if figureNo > 0 && figureNo >= 8 {
+				break
+			}
 		}
 	}
 
@@ -220,6 +229,10 @@ func extractImageNodes(contentJSON string) []pmNode {
 	if err := json.Unmarshal([]byte(contentJSON), &nodes); err != nil {
 		return nil
 	}
+	return collectImageAndCaptionNodes(nodes)
+}
+
+func collectImageAndCaptionNodes(nodes []pmNode) []pmNode {
 	result := make([]pmNode, 0, len(nodes))
 	for i := 0; i < len(nodes); i++ {
 		node := nodes[i]
@@ -316,30 +329,36 @@ func buildDownloadURL(objectKey string) string {
 }
 
 // materialRefRecords 生成素材引用记录，保证“哪些素材被用在哪一章、是否插入图片”可追溯。
+// 使用 (material_type, material_id) 复合键区分资质/业绩/模板三张表的自增主键，避免跨表碰撞。
 func materialRefRecords(proj *model.BidGenProject, outlineID int64, cards []materialCard, figures []chapterFigure) []*model.BidGenMaterialRef {
 	if proj == nil {
 		return nil
+	}
+	type materialCompositeKey struct {
+		mType string
+		id    int64
 	}
 	type figureInfo struct {
 		inserted bool
 		imageID  int64
 		object   string
 	}
-	used := make(map[int64]figureInfo, len(figures))
+	used := make(map[materialCompositeKey]figureInfo, len(figures))
 	for _, figure := range figures {
-		info := used[figure.MaterialID]
+		k := materialCompositeKey{mType: figure.MaterialType, id: figure.MaterialID}
+		info := used[k]
 		info.inserted = true
 		if info.object == "" {
 			info.imageID, info.object = figure.ImageID, figure.ObjectKey
 		}
-		used[figure.MaterialID] = info
+		used[k] = info
 	}
 	records := make([]*model.BidGenMaterialRef, 0, len(cards))
 	for _, card := range cards {
 		if card.ID <= 0 {
 			continue
 		}
-		info := used[card.ID]
+		info := used[materialCompositeKey{mType: card.Type, id: card.ID}]
 		records = append(records, &model.BidGenMaterialRef{
 			ProjectID:    proj.ID,
 			OutlineID:    outlineID,

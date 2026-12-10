@@ -20,7 +20,12 @@ from app.graphs.bidgen.chapter import (
 )
 from app.graphs.bidgen.parent import compile_bidgen_graph
 from app.graphs.bidgen.router import _extract_pending_interrupt, _has_resumable_checkpoint
-from app.graphs.bidgen.state import BidGenRuntimeDeps, make_bidgen_thread_id
+from app.graphs.bidgen.state import (
+    MAX_COMMITTED_CLAIMS,
+    BidGenRuntimeDeps,
+    make_bidgen_thread_id,
+    merge_committed_claims,
+)
 
 
 def _dummy_llm_cfg(model: str = "test-model") -> LLMConfig:
@@ -251,7 +256,7 @@ async def test_bidgen_parent_subgraph_revision_and_claims_propagation():
         "tender_project_id": 55,
         "project_name": "智慧政务平台建设",
         "global_context": "【项目名称】智慧政务平台建设",
-        "length_tier": "concise",
+        "length_tier": "standard",
         "gen_mode": "write",
         "instruction": "",
         "is_anonymous": True,
@@ -408,3 +413,165 @@ async def test_bidgen_spec_gate_hitl_interrupt_and_resume():
         snap_done = await graph.aget_state(config, subgraphs=True)
         assert _extract_pending_interrupt(snap_done) is None
         assert snap_done.values["completed_outline_ids"] == [21]
+
+
+def test_merge_committed_claims_bounded_and_overwrites():
+    initial = [
+        {"outline_id": 1, "chapter_title": "第一章", "category": "schedule", "statement": "工期 90 天"},
+        {"outline_id": 2, "chapter_title": "第二章", "category": "team", "statement": "团队 10 人"},
+    ]
+    updated = merge_committed_claims(
+        initial,
+        [{"outline_id": 1, "chapter_title": "第一章", "category": "schedule", "statement": "工期 60 天"}],
+    )
+    assert len(updated) == 2
+    assert all(c["statement"] != "工期 90 天" for c in updated)
+    assert any(c["statement"] == "工期 60 天" for c in updated)
+
+    many = [
+        {"outline_id": i, "chapter_title": f"第{i}章", "category": "other", "statement": f"承诺 {i}"}
+        for i in range(1, MAX_COMMITTED_CLAIMS + 25)
+    ]
+    bounded = merge_committed_claims([], many)
+    assert len(bounded) == MAX_COMMITTED_CLAIMS
+
+
+@pytest.mark.asyncio
+async def test_bidgen_concise_fast_path_reduces_llm_calls():
+    checkpointer = MemorySaver()
+    store = InMemoryStore()
+    graph = compile_bidgen_graph(checkpointer=checkpointer)
+    writer_calls: list[int] = []
+    invoke_calls: list[str] = []
+
+    class _CountingLLM(_FakeChatModel):
+        async def ainvoke(self, messages: list[Any], **kwargs: Any) -> AIMessage:
+            invoke_calls.append(str(messages[0].content)[:20])
+            return await super().ainvoke(messages, **kwargs)
+
+        async def astream(self, messages: list[Any], **kwargs: Any):
+            self._writer_calls.append(len(self._writer_calls))
+            yield AIMessageChunk(content="投标人严格响应招标文件技术规范与工期要求，确保项目高质量交付。" * 12)
+
+    fake_llm = _CountingLLM(writer_calls=writer_calls, fail_first_writer_anonymous=False)
+    deps = BidGenRuntimeDeps(
+        pool=None,  # type: ignore[arg-type]
+        writer_llm_config=_dummy_llm_cfg(),
+        planner_critic_llm_config=_dummy_llm_cfg(),
+        embedding_config=None,
+        store=store,
+    )
+    config = {"configurable": {"thread_id": make_bidgen_thread_id(201, 401), "deps": deps}, "recursion_limit": 120}
+    graph_input = {
+        "project_id": 201,
+        "task_id": 401,
+        "company_id": 1,
+        "user_id": 7,
+        "tender_project_id": 55,
+        "project_name": "精简快车道测试",
+        "global_context": "",
+        "length_tier": "concise",
+        "gen_mode": "write",
+        "instruction": "",
+        "is_anonymous": False,
+        "company_forbidden_terms": [],
+        "global_facts": [],
+        "all_scoring_rows": [],
+        "target_outlines": [
+            {"id": 31, "parent_id": 0, "level": 1, "title": "总体方案", "target_words": 350, "children": []},
+        ],
+        "all_titles": ["一级 总体方案"],
+        "enable_spec_hitl": False,
+        "reuse_claims_from_project": False,
+        "is_single_chapter_task": True,
+        "initialized": False,
+        "current_index": 0,
+        "committed_claims": [],
+        "completed_outline_ids": [],
+        "failed_outline_ids": [],
+    }
+    with (
+        patch("app.graphs.bidgen.chapter.build_chat_model", return_value=fake_llm),
+        patch("app.graphs.bidgen.chapter.run_search_materials", new=AsyncMock(return_value=[])),
+        patch("app.graphs.bidgen.chapter.run_search_tender_clauses", new=AsyncMock(return_value=[])),
+    ):
+        async for _ in graph.astream(graph_input, config=config, stream_mode="custom", subgraphs=True):
+            pass
+
+    # 精简快车道：跳过 spec_planner / hunter 二次追查 / critic 语义评审 / extract_claims，仅保留 writer 流式调用
+    assert invoke_calls == []
+    assert len(writer_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_bidgen_single_chapter_failure_isolated():
+    checkpointer = MemorySaver()
+    store = InMemoryStore()
+    graph = compile_bidgen_graph(checkpointer=checkpointer)
+
+    class _FlakyFirstChapterLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def astream(self, messages: list[Any], **kwargs: Any):
+            self.calls += 1
+            prompt_text = str(messages[1].content)
+            if "故障章节" in prompt_text:
+                raise RuntimeError("Error code: 503 - upstream temporary error")
+            yield AIMessageChunk(content="这是正常章节的完整标书正文内容，满足字数与质量规范。" * 20)
+
+    flaky_llm = _FlakyFirstChapterLLM()
+    deps = BidGenRuntimeDeps(
+        pool=None,  # type: ignore[arg-type]
+        writer_llm_config=_dummy_llm_cfg(),
+        planner_critic_llm_config=_dummy_llm_cfg(),
+        embedding_config=None,
+        store=store,
+    )
+    config = {"configurable": {"thread_id": make_bidgen_thread_id(202, 402), "deps": deps}, "recursion_limit": 120}
+    graph_input = {
+        "project_id": 202,
+        "task_id": 402,
+        "company_id": 1,
+        "user_id": 7,
+        "tender_project_id": 0,
+        "project_name": "故障隔离测试",
+        "global_context": "",
+        "length_tier": "concise",
+        "gen_mode": "write",
+        "instruction": "",
+        "is_anonymous": False,
+        "company_forbidden_terms": [],
+        "global_facts": [],
+        "all_scoring_rows": [],
+        "target_outlines": [
+            {"id": 41, "parent_id": 0, "level": 1, "title": "故障章节", "target_words": 350, "children": []},
+            {"id": 42, "parent_id": 0, "level": 1, "title": "正常章节", "target_words": 350, "children": []},
+        ],
+        "all_titles": ["一级 故障章节", "一级 正常章节"],
+        "enable_spec_hitl": False,
+        "reuse_claims_from_project": False,
+        "is_single_chapter_task": False,
+        "initialized": False,
+        "current_index": 0,
+        "committed_claims": [],
+        "completed_outline_ids": [],
+        "failed_outline_ids": [],
+    }
+    events: list[str] = []
+    with (
+        patch("app.graphs.bidgen.chapter.build_chat_model", return_value=flaky_llm),
+        patch("app.core.llm_factory.asyncio.sleep", new=AsyncMock()),
+        patch("app.graphs.bidgen.chapter.run_search_materials", new=AsyncMock(return_value=[])),
+        patch("app.graphs.bidgen.chapter.run_search_tender_clauses", new=AsyncMock(return_value=[])),
+    ):
+        async for raw_item in graph.astream(graph_input, config=config, stream_mode="custom", subgraphs=True):
+            chunk = raw_item[1] if isinstance(raw_item, tuple) and len(raw_item) == 2 else raw_item
+            if isinstance(chunk, dict) and chunk.get("event"):
+                events.append(chunk["event"])
+
+    assert "chapter_error" in events
+    assert "chapter_final" in events
+    snap = await graph.aget_state(config, subgraphs=True)
+    assert snap.values["failed_outline_ids"] == [41]
+    assert snap.values["completed_outline_ids"] == [42]

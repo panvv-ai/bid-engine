@@ -466,6 +466,8 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
     const outlineBaselineRef = useRef<HeadingSnap[] | null>(null);
     const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const applyingRef = useRef(false);
+    const streamingRef = useRef(Boolean(streaming));
+    streamingRef.current = Boolean(streaming);
 
     const editor = useEditor({
       extensions: [
@@ -547,9 +549,11 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
 
     // 图片宽度对齐 node.attrs.width：撤销/重做只改节点属性，
     // TipTap 内置缩放 NodeView 不会在 update 时回写 style，这里补一次同步。
+    // 流式生成期间跳过全文 descendants 遍历，避免高频 delta 替换阻塞主线程。
     useEffect(() => {
       if (!editor) return;
       const syncImageWidth = () => {
+        if (streamingRef.current) return;
         editor.state.doc.descendants((node: any, pos: number) => {
           if (node.type.name !== "image") return;
           const domNode = editor.view.nodeDOM(pos);
@@ -644,6 +648,7 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
         evaluateChip();
       };
       const onUpdate = () => {
+        if (streamingRef.current) return;
         onDirty?.(true);
         scheduleOutlineSync();
       };

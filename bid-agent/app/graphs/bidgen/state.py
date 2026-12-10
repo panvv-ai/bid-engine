@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import operator
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Optional, TypedDict
 
@@ -11,6 +10,57 @@ from langgraph.graph.message import add_messages
 from psycopg_pool import AsyncConnectionPool
 
 from app.core.models import EmbeddingConfig, LLMConfig
+
+MAX_COMMITTED_CLAIMS = 60
+
+
+def merge_committed_claims(
+    existing: Optional[list["ClaimRecord"]],
+    incoming: Optional[list["ClaimRecord"]],
+) -> list["ClaimRecord"]:
+    """有界去重合并跨章承诺：同 outline_id 的新口径覆盖旧口径，避免 Checkpointer 无限膨胀与新旧冲突。"""
+    left = list(existing or [])
+    right = list(incoming or [])
+    if not right:
+        return left[-MAX_COMMITTED_CLAIMS:]
+
+    replaced_outlines = {
+        int(c.get("outline_id") or 0)
+        for c in right
+        if int(c.get("outline_id") or 0) > 0
+    }
+    kept = [c for c in left if int(c.get("outline_id") or 0) not in replaced_outlines]
+    combined = kept + right
+
+    seen: set[tuple[int, str, str]] = set()
+    deduped: list[ClaimRecord] = []
+    for c in combined:
+        stmt = str(c.get("statement") or "").strip()
+        if not stmt:
+            continue
+        oid = int(c.get("outline_id") or 0)
+        cat = str(c.get("category") or "other")
+        key = (oid, cat, stmt)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(c)
+    return deduped[-MAX_COMMITTED_CLAIMS:]
+
+
+def merge_unique_ints(
+    existing: Optional[list[int]],
+    incoming: Optional[list[int]],
+) -> list[int]:
+    """保序去重合并章节 ID 列表，防止断点续跑重复记录。"""
+    seen: set[int] = set()
+    out: list[int] = []
+    for item in list(existing or []) + list(incoming or []):
+        val = int(item or 0)
+        if val > 0 and val not in seen:
+            seen.add(val)
+            out.append(val)
+    return out
 
 
 class ClaimRecord(TypedDict):
@@ -71,9 +121,9 @@ class BidDocState(TypedDict, total=False):
     # 父图运行时演进状态（持久化于 AsyncPostgresSaver，支持整篇断点续写）
     initialized: bool
     current_index: int
-    committed_claims: Annotated[list[ClaimRecord], operator.add]
-    completed_outline_ids: Annotated[list[int], operator.add]
-    failed_outline_ids: Annotated[list[int], operator.add]
+    committed_claims: Annotated[list[ClaimRecord], merge_committed_claims]
+    completed_outline_ids: Annotated[list[int], merge_unique_ints]
+    failed_outline_ids: Annotated[list[int], merge_unique_ints]
 
 
 class ChapterState(TypedDict, total=False):
