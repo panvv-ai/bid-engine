@@ -335,7 +335,7 @@ CREATE TABLE `bid_analysis_v3_field_category` (`id` BIGINT NOT NULL AUTO_INCREME
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0) Comment "更新时间",
 UNIQUE INDEX `uk_v3_category_key`(`category_key` ASC) USING BTREE,
 UNIQUE INDEX `uk_v3_category_order`(`sort_order` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 37 ROW_FORMAT = Dynamic COMMENT = "招标解析V3字段分类";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 29 ROW_FORMAT = Dynamic COMMENT = "招标解析V3字段分类";
 -- bid_analysis_v3_field_value DDL
 CREATE TABLE `bid_analysis_v3_field_value` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主键",
 `project_id` BIGINT NOT NULL Comment "招标解析项目ID",
@@ -382,8 +382,8 @@ PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_09
 CREATE TABLE `bid_analysis_v3_follow` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主键",
 `project_id` BIGINT NOT NULL Comment "招标解析项目ID",
 `user_id` BIGINT NOT NULL Comment "用户ID",
-`target_type` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL Comment "关注对象类型: field/clause",
-`target_id` BIGINT NOT NULL Comment "关注对象ID（字段或条款ID）",
+`target_type` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL Comment "关注对象类型: field/clause/custom",
+`target_id` BIGINT NOT NULL Comment "关注对象ID（字段/条款ID；custom为唯一时间戳标识）",
 `title` VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL Comment "关注项标题快照",
 `content` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL Comment "关注项内容/取值快照",
 `remark` VARCHAR(1000) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT '' Comment "用户备注",
@@ -530,7 +530,7 @@ CREATE TABLE `bid_analysis_v3_source_table` (`id` BIGINT NOT NULL AUTO_INCREMENT
 `row_count` INT NOT NULL DEFAULT 0 Comment "表格行数",
 `column_count` INT NOT NULL DEFAULT 0 Comment "表格列数",
 `data_json` JSON NOT NULL Comment "结构化数据JSON",
-`regions_json` JSON NOT NULL DEFAULT (json_array()) Comment "整表在规范化PDF中的全部页级区域",
+`regions_json` JSON NOT NULL DEFAULT 'json_array()' Comment "整表在规范化PDF中的全部页级区域",
 `bbox_left` DECIMAL(12,8) NOT NULL DEFAULT 0.00000000 Comment "归一化左侧坐标",
 `bbox_top` DECIMAL(12,8) NOT NULL DEFAULT 0.00000000 Comment "归一化顶部坐标",
 `bbox_width` DECIMAL(12,8) NOT NULL DEFAULT 0.00000000 Comment "归一化区域宽度",
@@ -628,6 +628,37 @@ INDEX `fk_v3_warning_project`(`project_id` ASC) USING BTREE,
 INDEX `idx_v3_warning_run`(`run_id` ASC,`stage` ASC,`resolved` ASC) USING BTREE,
 UNIQUE INDEX `uk_v3_warning_run_group`(`run_id` ASC,`group_key` ASC) USING BTREE,
 PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 487 ROW_FORMAT = Dynamic COMMENT = "招标解析V3告警";
+-- bid_ask_session DDL
+CREATE TABLE `bid_ask_session` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主键",
+`session_id` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL Comment "会话唯一标识",
+`user_id` BIGINT NOT NULL DEFAULT 0 Comment "用户ID",
+`company_id` BIGINT NOT NULL DEFAULT 0 Comment "企业ID（个人售前为0）",
+`scope_type` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'global' Comment "会话作用域: intel/analysis/global",
+`scope_id` BIGINT NOT NULL DEFAULT 0 Comment "关联业务ID（公告ID或解析项目ID，global为0）",
+`title` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT '' Comment "会话标题",
+`create_time` BIGINT NOT NULL DEFAULT 0 Comment "创建时间戳（秒）",
+`update_time` BIGINT NOT NULL DEFAULT 0 Comment "更新时间戳（秒）",
+INDEX `idx_bid_ask_user_scope_updated`(`user_id` ASC,`scope_type` ASC,`scope_id` ASC,`update_time` ASC) USING BTREE,
+UNIQUE INDEX `uk_bid_ask_session_id`(`session_id` ASC) USING BTREE,
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 6 ROW_FORMAT = Dynamic COMMENT = "评标/问标多轮会话目录表";
+-- bid_gen_agent_trace DDL
+CREATE TABLE `bid_gen_agent_trace` (`id` BIGINT NOT NULL AUTO_INCREMENT,
+`project_id` BIGINT NOT NULL Comment "æ‰€å±žæ ‡ä¹¦ç”Ÿæˆé¡¹ç›®ID",
+`task_id` BIGINT NOT NULL Comment "æ‰€å±žç”Ÿæˆä»»åŠ¡ID",
+`outline_id` BIGINT NOT NULL DEFAULT 0 Comment "å¯¹åº”å¤§çº²èŠ‚ç‚¹ID",
+`chapter_title` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' Comment "ç« èŠ‚æ ‡é¢˜",
+`step_key` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' Comment "æ­¥éª¤å”¯ä¸€é”®ï¼ˆç”¨äºŽåŒä»»åŠ¡å†… running->done åŽŸåœ°æ›´æ–°ï¼‰",
+`node` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' Comment "LangGraph èŠ‚ç‚¹å",
+`tool_name` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' Comment "å·¥å…·å",
+`title` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' Comment "æ­¥éª¤æ ‡é¢˜",
+`status` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'running' Comment "çŠ¶æ€ï¼šrunning / done / warning / error",
+`detail_json` LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL Comment "ç»“æž„åŒ–æŽ¨ç†/å·¥å…·å‚æ•°/å‘½ä¸­ç´ æ/è´¨æ£€æ˜Žç»†JSON",
+`created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+`updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0),
+INDEX `idx_bgat_project_outline`(`project_id` ASC,`outline_id` ASC,`id` ASC) USING BTREE,
+INDEX `idx_bgat_task_id`(`task_id` ASC,`id` ASC) USING BTREE,
+UNIQUE INDEX `uk_bgat_task_step`(`task_id` ASC,`step_key` ASC) USING BTREE,
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci AUTO_INCREMENT = 168 ROW_FORMAT = Dynamic COMMENT = "æ ‡ä¹¦ç”Ÿæˆ Agent æŽ¨ç†ä¸Žå·¥å…·è°ƒç”¨è½¨è¿¹";
 -- bid_gen_chapter_content DDL
 CREATE TABLE `bid_gen_chapter_content` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL Comment "所属项目ID（bid_gen_project.id）",
@@ -933,7 +964,7 @@ CREATE TABLE `bid_review_v2_analysis_snapshot` (`id` BIGINT NOT NULL AUTO_INCREM
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0),
 UNIQUE INDEX `uniq_project`(`project_id` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 3 ROW_FORMAT = Dynamic COMMENT = "标书审核V2招标解析快照";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 2 ROW_FORMAT = Dynamic COMMENT = "标书审核V2招标解析快照";
 -- bid_review_v2_checklist_item DDL
 CREATE TABLE `bid_review_v2_checklist_item` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -959,11 +990,11 @@ CREATE TABLE `bid_review_v2_checklist_item` (`id` BIGINT NOT NULL AUTO_INCREMENT
 `is_user_edited` TINYINT(1) NOT NULL DEFAULT 0,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0),
+INDEX `idx_br_item_project_hitl`(`project_id` ASC,`hitl_status` ASC) USING BTREE,
 INDEX `idx_project_dim`(`project_id` ASC,`dimension` ASC) USING BTREE,
 INDEX `idx_project_sev`(`project_id` ASC,`severity` ASC) USING BTREE,
-INDEX `idx_br_item_project_hitl`(`project_id` ASC,`hitl_status` ASC) USING BTREE,
 UNIQUE INDEX `uniq_project_key`(`project_id` ASC,`item_key` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 279 ROW_FORMAT = Dynamic COMMENT = "标书审核V2清单项";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 278 ROW_FORMAT = Dynamic COMMENT = "标书审核V2清单项";
 -- bid_review_v2_document_block DDL
 CREATE TABLE `bid_review_v2_document_block` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -979,7 +1010,7 @@ CREATE TABLE `bid_review_v2_document_block` (`id` BIGINT NOT NULL AUTO_INCREMENT
 `sort_order` INT NOT NULL DEFAULT 0,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 INDEX `idx_file_page`(`file_id` ASC,`page_no` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 720 ROW_FORMAT = Dynamic COMMENT = "标书审核V2页块";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 719 ROW_FORMAT = Dynamic COMMENT = "标书审核V2页块";
 -- bid_review_v2_document_chunk DDL
 CREATE TABLE `bid_review_v2_document_chunk` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -992,7 +1023,7 @@ CREATE TABLE `bid_review_v2_document_chunk` (`id` BIGINT NOT NULL AUTO_INCREMENT
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 INDEX `idx_file`(`file_id` ASC) USING BTREE,
 INDEX `idx_project_chunk`(`project_id` ASC,`chunk_no` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 13 ROW_FORMAT = Dynamic COMMENT = "标书审核V2文档分块";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 12 ROW_FORMAT = Dynamic COMMENT = "标书审核V2文档分块";
 -- bid_review_v2_document_page DDL
 CREATE TABLE `bid_review_v2_document_page` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -1005,7 +1036,7 @@ CREATE TABLE `bid_review_v2_document_page` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 INDEX `idx_project_page`(`project_id` ASC,`page_no` ASC) USING BTREE,
 UNIQUE INDEX `uniq_file_page`(`file_id` ASC,`page_no` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 136 ROW_FORMAT = Dynamic COMMENT = "标书审核V2逐页文本";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 135 ROW_FORMAT = Dynamic COMMENT = "标书审核V2逐页文本";
 -- bid_review_v2_evidence DDL
 CREATE TABLE `bid_review_v2_evidence` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -1025,7 +1056,7 @@ CREATE TABLE `bid_review_v2_evidence` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 INDEX `idx_finding`(`finding_id` ASC) USING BTREE,
 INDEX `idx_item_side`(`checklist_item_id` ASC,`side` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 244 ROW_FORMAT = Dynamic COMMENT = "标书审核V2证据";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 243 ROW_FORMAT = Dynamic COMMENT = "标书审核V2证据";
 -- bid_review_v2_export_record DDL
 CREATE TABLE `bid_review_v2_export_record` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -1058,7 +1089,7 @@ CREATE TABLE `bid_review_v2_file` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0),
 INDEX `idx_project_type`(`project_id` ASC,`file_type` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 7 ROW_FORMAT = Dynamic COMMENT = "标书审核V2文件";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 6 ROW_FORMAT = Dynamic COMMENT = "标书审核V2文件";
 -- bid_review_v2_finding DDL
 CREATE TABLE `bid_review_v2_finding` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -1075,7 +1106,7 @@ CREATE TABLE `bid_review_v2_finding` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 INDEX `idx_item_latest`(`checklist_item_id` ASC,`is_latest` ASC) USING BTREE,
 INDEX `idx_project_latest`(`project_id` ASC,`is_latest` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 268 ROW_FORMAT = Dynamic COMMENT = "标书审核V2判定结论";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 267 ROW_FORMAT = Dynamic COMMENT = "标书审核V2判定结论";
 -- bid_review_v2_op_log DDL
 CREATE TABLE `bid_review_v2_op_log` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -1085,7 +1116,7 @@ CREATE TABLE `bid_review_v2_op_log` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `detail` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 INDEX `idx_project_created`(`project_id` ASC,`created_at` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 22 ROW_FORMAT = Dynamic COMMENT = "标书审核V2操作日志";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 21 ROW_FORMAT = Dynamic COMMENT = "标书审核V2操作日志";
 -- bid_review_v2_project DDL
 CREATE TABLE `bid_review_v2_project` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `name` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL Comment "审核项目名称",
@@ -1119,7 +1150,7 @@ CREATE TABLE `bid_review_v2_project` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0),
 INDEX `idx_status`(`status` ASC) USING BTREE,
 INDEX `idx_user_created`(`user_id` ASC,`created_at` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 4 ROW_FORMAT = Dynamic COMMENT = "标书审核V2项目";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 3 ROW_FORMAT = Dynamic COMMENT = "标书审核V2项目";
 -- bid_review_v2_remediation DDL
 CREATE TABLE `bid_review_v2_remediation` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -1137,7 +1168,7 @@ CREATE TABLE `bid_review_v2_remediation` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0),
 INDEX `idx_project_status`(`project_id` ASC,`status` ASC) USING BTREE,
 UNIQUE INDEX `uniq_item`(`checklist_item_id` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 238 ROW_FORMAT = Dynamic COMMENT = "标书审核V2整改项";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 237 ROW_FORMAT = Dynamic COMMENT = "标书审核V2整改项";
 -- bid_review_v2_rule DDL
 CREATE TABLE `bid_review_v2_rule` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `user_id` BIGINT NOT NULL DEFAULT 0,
@@ -1176,7 +1207,7 @@ CREATE TABLE `bid_review_v2_stage_run` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0),
 UNIQUE INDEX `uniq_project_stage`(`project_id` ASC,`stage` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 30 ROW_FORMAT = Dynamic COMMENT = "标书审核V2阶段运行";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 29 ROW_FORMAT = Dynamic COMMENT = "标书审核V2阶段运行";
 -- bid_review_v2_term_index DDL
 CREATE TABLE `bid_review_v2_term_index` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `project_id` BIGINT NOT NULL,
@@ -1188,7 +1219,7 @@ CREATE TABLE `bid_review_v2_term_index` (`id` BIGINT NOT NULL AUTO_INCREMENT,
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 INDEX `idx_chunk`(`chunk_id` ASC) USING BTREE,
 INDEX `idx_project_term`(`project_id` ASC,`term` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 2881 ROW_FORMAT = Dynamic COMMENT = "标书审核V2术语倒排索引";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 2880 ROW_FORMAT = Dynamic COMMENT = "标书审核V2术语倒排索引";
 -- company DDL
 CREATE TABLE `company` (`id` INT NOT NULL AUTO_INCREMENT,
 `name` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL Comment "公司名称",
@@ -1366,7 +1397,7 @@ CREATE TABLE `system_llm_config` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "�
 `base_url` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "OpenAI 兼容 API 地址",
 `api_key` VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "API Key",
 `model` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "模型名称",
-`endpoint_path` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "补全端点路径，默认 /chat/completions 或 /embeddings",
+`endpoint_path` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '' Comment "补全端点路径，默认 /chat/completions",
 `context_window_tokens` INT NOT NULL DEFAULT 0 Comment "上下文窗口 token 预算，0=使用默认值",
 `max_output_tokens` INT NOT NULL DEFAULT 0 Comment "单次输出 token 上限，0=使用默认值",
 `embedding_dim` INT NOT NULL DEFAULT 0 Comment "向量维度（仅 embedding 生效，0=由模型决定）",
@@ -1375,7 +1406,7 @@ CREATE TABLE `system_llm_config` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "�
 `update_time` BIGINT NOT NULL DEFAULT 0 Comment "更新时间（秒级时间戳）",
 INDEX `idx_sort_id`(`sort` ASC,`id` ASC) USING BTREE,
 INDEX `idx_system_llm_config_type_sort`(`model_type` ASC,`sort` ASC,`id` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_bin AUTO_INCREMENT = 2 ROW_FORMAT = Dynamic COMMENT = "全局模型配置表（平台级后台任务与系统向量检索使用）";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_bin AUTO_INCREMENT = 2 ROW_FORMAT = Dynamic COMMENT = "全局模型配置表（平台级后台任务使用）";
 -- task_queue DDL
 CREATE TABLE `task_queue` (`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT Comment "主键ID",
 `task_type` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL Comment "任务类型，例如：tender_parse",
@@ -1474,7 +1505,7 @@ CREATE TABLE `tender_intel_industry` (`id` BIGINT NOT NULL AUTO_INCREMENT Commen
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0) Comment "更新时间",
 INDEX `idx_enabled_sort`(`enabled` ASC,`sort` ASC) USING BTREE,
 UNIQUE INDEX `uk_code`(`code` ASC) USING BTREE,
-PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_bin AUTO_INCREMENT = 99 ROW_FORMAT = Dynamic COMMENT = "招标情报行业枚举表";
+PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_bin AUTO_INCREMENT = 86 ROW_FORMAT = Dynamic COMMENT = "招标情报行业枚举表";
 -- tender_intel_match_task DDL
 CREATE TABLE `tender_intel_match_task` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主键",
 `task_no` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL Comment "任务号，业务唯一标识",
@@ -1734,39 +1765,4 @@ CREATE TABLE `user_llm_config` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主
 `update_time` BIGINT NOT NULL DEFAULT 0 Comment "更新时间",
 UNIQUE INDEX `uk_user_module`(`user_id` ASC,`module` ASC) USING BTREE,
 PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 20 ROW_FORMAT = Dynamic COMMENT = "用户LLM配置表";
--- bid_ask_session DDL
-CREATE TABLE IF NOT EXISTS `bid_ask_session` (
-  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键',
-  `session_id` varchar(64) NOT NULL COMMENT '会话唯一标识',
-  `user_id` bigint NOT NULL DEFAULT '0' COMMENT '用户ID',
-  `company_id` bigint NOT NULL DEFAULT '0' COMMENT '企业ID（个人售前为0）',
-  `scope_type` varchar(32) NOT NULL DEFAULT 'global' COMMENT '会话作用域: intel/analysis/global',
-  `scope_id` bigint NOT NULL DEFAULT '0' COMMENT '关联业务ID（公告ID或解析项目ID，global为0）',
-  `title` varchar(255) NOT NULL DEFAULT '' COMMENT '会话标题',
-  `create_time` bigint NOT NULL DEFAULT '0' COMMENT '创建时间戳（秒）',
-  `update_time` bigint NOT NULL DEFAULT '0' COMMENT '更新时间戳（秒）',
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_bid_ask_session_id` (`session_id`),
-  KEY `idx_bid_ask_user_scope_updated` (`user_id`, `scope_type`, `scope_id`, `update_time`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='评标/问标多轮会话目录表';
--- bid_gen_agent_trace DDL
-CREATE TABLE IF NOT EXISTS `bid_gen_agent_trace` (
-  `id` bigint NOT NULL AUTO_INCREMENT,
-  `project_id` bigint NOT NULL COMMENT '所属标书生成项目ID',
-  `task_id` bigint NOT NULL COMMENT '所属生成任务ID',
-  `outline_id` bigint NOT NULL DEFAULT '0' COMMENT '对应大纲节点ID',
-  `chapter_title` varchar(255) NOT NULL DEFAULT '' COMMENT '章节标题',
-  `step_key` varchar(128) NOT NULL DEFAULT '' COMMENT '步骤唯一键（用于同任务内 running->done 原地更新）',
-  `node` varchar(64) NOT NULL DEFAULT '' COMMENT 'LangGraph 节点名',
-  `tool_name` varchar(64) NOT NULL DEFAULT '' COMMENT '工具名',
-  `title` varchar(255) NOT NULL DEFAULT '' COMMENT '步骤标题',
-  `status` varchar(32) NOT NULL DEFAULT 'running' COMMENT '状态：running / done / warning / error',
-  `detail_json` longtext COMMENT '结构化推理/工具参数/命中素材/质检明细JSON',
-  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_bgat_task_step` (`task_id`, `step_key`),
-  KEY `idx_bgat_project_outline` (`project_id`, `outline_id`, `id`),
-  KEY `idx_bgat_task_id` (`task_id`, `id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='标书生成 Agent 推理与工具调用轨迹';
 SET FOREIGN_KEY_CHECKS = 1;
