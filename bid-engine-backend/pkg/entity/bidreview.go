@@ -29,11 +29,26 @@ type BidReviewItemUpdateReq struct {
 	Note         string `json:"note"`
 }
 
-// BidReviewItemRecheckReq 复检（单项或按维度整批）
+// BidReviewItemRecheckReq 复检（单项或按维度整批，支持人工补充线索与目标页码）
 type BidReviewItemRecheckReq struct {
-	ProjectID int64  `json:"project_id" binding:"required"`
-	ItemID    int64  `json:"item_id"`
-	Dimension string `json:"dimension"`
+	ProjectID   int64   `json:"project_id" binding:"required"`
+	ItemID      int64   `json:"item_id"`
+	Dimension   string  `json:"dimension"`
+	Hint        string  `json:"hint"`
+	TargetPages []int32 `json:"target_pages"`
+	EnableHITL  bool    `json:"enable_hitl"`
+}
+
+// BidReviewItemResumeReq 恢复挂起中的高危 HITL 检查项
+type BidReviewItemResumeReq struct {
+	ProjectID          int64   `json:"project_id" binding:"required"`
+	ItemID             int64   `json:"item_id" binding:"required"`
+	Action             string  `json:"action" binding:"required"` // confirm / reinvestigate
+	Hint               string  `json:"hint"`
+	TargetPages        []int32 `json:"target_pages"`
+	OverrideStatus     string  `json:"override_status"`
+	OverrideReason     string  `json:"override_reason"`
+	OverrideSuggestion string  `json:"override_suggestion"`
 }
 
 // BidReviewItemDeleteReq 删除清单项（用户自定义项）

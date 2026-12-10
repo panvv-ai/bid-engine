@@ -122,6 +122,11 @@ type Client interface {
 	DeleteMaterial(ctx context.Context, companyID, userID int64, materialType string, materialID int64) error
 	RebuildMaterials(ctx context.Context, companyID, userID int64, embCfg EmbeddingConfig, materialType string, items []MaterialIndexItem) (*RebuildResult, error)
 	SearchMaterials(ctx context.Context, companyID, userID int64, req MaterialSearchRequest) ([]MaterialSearchHit, error)
+	UpsertBidPages(ctx context.Context, companyID, userID, projectID int64, embCfg EmbeddingConfig, pages []BidPageIndexItem) (*BidPagesUpsertResult, error)
+	DeleteBidPages(ctx context.Context, companyID, userID, projectID, fileID int64) error
+	RunReviewStream(ctx context.Context, companyID, userID int64, req ReviewRunRequest, onEvent func(SSEEvent) error) error
+	RecheckReview(ctx context.Context, companyID, userID int64, req ReviewRecheckRequest) ([]ReviewItemEventPayload, error)
+	ResumeReview(ctx context.Context, companyID, userID int64, req ReviewResumeRequest) (*ReviewResumeResponse, error)
 	PostSSE(ctx context.Context, path string, companyID, userID int64, payload any, onEvent func(SSEEvent) error) error
 }
 
@@ -357,6 +362,18 @@ func (c *clientImpl) doJSON(
 	payload any,
 	out any,
 ) error {
+	return c.doJSONWithClient(c.httpClient, ctx, method, path, companyID, userID, payload, out)
+}
+
+func (c *clientImpl) doJSONWithClient(
+	httpCli *http.Client,
+	ctx context.Context,
+	method string,
+	path string,
+	companyID, userID int64,
+	payload any,
+	out any,
+) error {
 	var bodyReader io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -372,7 +389,7 @@ func (c *clientImpl) doJSON(
 	}
 	c.applyHeaders(req, companyID, userID)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := httpCli.Do(req)
 	if err != nil {
 		return err
 	}

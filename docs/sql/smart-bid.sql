@@ -950,6 +950,8 @@ CREATE TABLE `bid_review_v2_checklist_item` (`id` BIGINT NOT NULL AUTO_INCREMENT
 `tender_quote` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL,
 `origin_json` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL Comment "清单项来源元数据JSON（可能为空）",
 `review_status` VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'pending' Comment "pending/confirmed/rejected",
+`hitl_status` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT '' Comment "HITL 挂起状态：空/waiting_input/resumed",
+`hitl_payload` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL Comment "HITL 挂起上下文 JSON（thread_id/reason/checked_pages）",
 `review_note` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL,
 `reviewed_by` BIGINT NOT NULL DEFAULT 0,
 `reviewed_at` DATETIME NULL,
@@ -959,6 +961,7 @@ CREATE TABLE `bid_review_v2_checklist_item` (`id` BIGINT NOT NULL AUTO_INCREMENT
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0),
 INDEX `idx_project_dim`(`project_id` ASC,`dimension` ASC) USING BTREE,
 INDEX `idx_project_sev`(`project_id` ASC,`severity` ASC) USING BTREE,
+INDEX `idx_br_item_project_hitl`(`project_id` ASC,`hitl_status` ASC) USING BTREE,
 UNIQUE INDEX `uniq_project_key`(`project_id` ASC,`item_key` ASC) USING BTREE,
 PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 279 ROW_FORMAT = Dynamic COMMENT = "标书审核V2清单项";
 -- bid_review_v2_document_block DDL

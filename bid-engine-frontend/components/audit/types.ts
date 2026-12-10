@@ -64,7 +64,7 @@ export interface Finding {
 
 export interface Evidence {
   id: number;
-  side: string; // tender / bid
+  side: string; // tender / bid / material
   file_id: number;
   file_name: string;
   page_no: number;
@@ -74,6 +74,30 @@ export interface Evidence {
   bbox_width: number;
   bbox_height: number;
   match_score: number;
+}
+
+export interface HITLInfo {
+  thread_id: string;
+  reason: string;
+  checked_pages: number[];
+  tentative_status: string;
+  interrupted_at: string;
+}
+
+export interface RecheckOptions {
+  hint?: string;
+  targetPages?: number[];
+  enableHitl?: boolean;
+}
+
+export interface ResumeItemPayload {
+  itemId: number;
+  action: "confirm" | "reinvestigate";
+  hint?: string;
+  targetPages?: number[];
+  overrideStatus?: string;
+  overrideReason?: string;
+  overrideSuggestion?: string;
 }
 
 /** 溯源引用（原文预览跳转用；由 Evidence 转换得到） */
@@ -113,6 +137,8 @@ export interface ChecklistItem {
   tender_quote: string;
   full_score: number;
   review_status: string; // pending / confirmed / rejected
+  hitl_status?: string; // "" / waiting_input / resumed
+  hitl?: HITLInfo | null;
   review_note: string;
   reviewed_at: string | null;
   sort_order: number;
@@ -222,8 +248,7 @@ export const STAGE_LABELS: Record<string, string> = {
   tender_parse: "招标文件解析",
   bid_parse: "投标文件解析",
   checklist_build: "清单生成",
-  evidence_match: "证据定位",
-  verdict: "逐条判定",
+  agent_verdict: "智能取证判定",
   format_scan: "暗标版式检查",
   scoring: "评分对标",
   finalize: "汇总完成",
@@ -233,8 +258,7 @@ export const STAGE_ORDER = [
   "tender_parse",
   "bid_parse",
   "checklist_build",
-  "evidence_match",
-  "verdict",
+  "agent_verdict",
   "format_scan",
   "scoring",
   "finalize",

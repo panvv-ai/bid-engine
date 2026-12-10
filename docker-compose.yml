@@ -59,7 +59,7 @@ services:
       MINIO_ROOT_USER: admin
       MINIO_ROOT_PASSWORD: admin123456
     volumes:
-      - /Users/admin/Desktop/smart-bider/data/minio:/data
+      - /Users/admin/Documents/BidEngine/data/minio:/data
     command: server /data --console-address ":9001"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]

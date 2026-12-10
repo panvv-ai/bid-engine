@@ -96,9 +96,11 @@ type checklistItemDTO struct {
 	RuleID           int64         `json:"rule_id"`
 	TenderPage       int32         `json:"tender_page"`
 	TenderQuote      string        `json:"tender_quote"`
-	FullScore        float64       `json:"full_score"`
-	ReviewStatus     string        `json:"review_status"`
-	ReviewNote       string        `json:"review_note"`
+	FullScore        float64               `json:"full_score"`
+	ReviewStatus     string                `json:"review_status"`
+	HITLStatus       string                `json:"hitl_status"`
+	HITL             *hitlInterruptPayload `json:"hitl,omitempty"`
+	ReviewNote       string                `json:"review_note"`
 	ReviewedBy       int64         `json:"reviewed_by"`
 	ReviewedAt       *time.Time    `json:"reviewed_at"`
 	SortOrder        int32         `json:"sort_order"`
@@ -488,9 +490,16 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 			ExpectedEvidence: it.ExpectedEvidence, Severity: it.Severity, Source: it.Source,
 			RuleID: it.RuleID, TenderPage: it.TenderPage, TenderQuote: it.TenderQuote,
 			FullScore:    itemFullScore(it),
-			ReviewStatus: it.ReviewStatus, ReviewNote: it.ReviewNote, ReviewedBy: it.ReviewedBy,
+			ReviewStatus: it.ReviewStatus, HITLStatus: it.HITLStatus,
+			ReviewNote: it.ReviewNote, ReviewedBy: it.ReviewedBy,
 			ReviewedAt: it.ReviewedAt, SortOrder: it.SortOrder, IsUserEdited: it.IsUserEdited,
 			Evidences: evidencesByItem[it.ID],
+		}
+		if strings.TrimSpace(it.HITLPayload) != "" {
+			var hp hitlInterruptPayload
+			if json.Unmarshal([]byte(it.HITLPayload), &hp) == nil {
+				dto.HITL = &hp
+			}
 		}
 		if dto.Evidences == nil {
 			dto.Evidences = []evidenceDTO{}
@@ -535,11 +544,25 @@ func (s *svcImpl) DeleteProject(c *gin.Context) {
 		c.JSON(400, gin.H{"code": 400, "msg": "id 不能为空"})
 		return
 	}
-	if _, err := s.repo.DeleteProjectCascadeForUser(c.Request.Context(), entity.GetUserIDFromCtx(c), projectID); err != nil {
+	userID := entity.GetUserIDFromCtx(c)
+	deletedProj, err := s.repo.DeleteProjectCascadeForUser(c.Request.Context(), userID, projectID)
+	if err != nil {
 		s.logger.Errorw("删除审核项目失败", "project_id", projectID, "err", err)
 		c.JSON(500, gin.H{"code": 500, "msg": "删除失败: " + err.Error()})
 		return
 	}
+	// 异步清理 bid-agent 投标页向量索引，失败仅记录告警日志
+	var companyID int64
+	if deletedProj != nil {
+		companyID = int64(deletedProj.UserCompanyID)
+	}
+	go func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if derr := s.agentClient.DeleteBidPages(cleanCtx, companyID, userID, projectID, 0); derr != nil {
+			s.logger.Warnw("清理已删除项目的投标页向量索引失败", "project_id", projectID, "err", derr)
+		}
+	}()
 	c.JSON(200, gin.H{"code": 200, "msg": "删除成功"})
 }
 

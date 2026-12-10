@@ -12,17 +12,7 @@ import (
 	"bid-engine/pkg/db/model"
 )
 
-// TermHit 术语召回命中的分块
-type TermHit struct {
-	ChunkID   int64
-	FileID    int64
-	PageStart int32
-	PageEnd   int32
-	Content   string
-	Score     float64
-}
-
-// TermSeed 术语索引种子（ChunkNo 用于落库后回填 chunk_id）
+// TermSeed 术语索引种子（保留字段兼容 DocumentPayload 结构，已停用 MySQL 2/3-gram 召回）
 type TermSeed struct {
 	ChunkNo int32
 	Term    string
@@ -55,12 +45,11 @@ type Service interface {
 	GetFileByID(ctx context.Context, id int64) (*model.BidReviewV2File, error)
 	UpdateFile(ctx context.Context, id int64, fields map[string]interface{}) error
 
-	// ===== 文档（页 / 块 / 分块 / 术语索引）=====
+	// ===== 文档（页 / 块 / 分块）=====
 	ReplaceDocumentContent(ctx context.Context, projectID, fileID int64, payload *DocumentPayload) error
 	GetBlocksByFilePage(ctx context.Context, fileID int64, pageNo int32) ([]*model.BidReviewV2DocumentBlock, error)
 	GetBlocksByProjectType(ctx context.Context, projectID int64, blockType string, limit int) ([]*model.BidReviewV2DocumentBlock, error)
 	GetPagesByFileRange(ctx context.Context, fileID int64, startPage, endPage int32) ([]*model.BidReviewV2DocumentPage, error)
-	SearchTermIndex(ctx context.Context, projectID int64, terms []string, limit int) ([]*TermHit, error)
 	DeleteDocumentContentByProject(ctx context.Context, projectID int64) error
 	DeleteDocumentContentByType(ctx context.Context, projectID int64, fileType string) error
 
@@ -74,6 +63,7 @@ type Service interface {
 	GetChecklistItems(ctx context.Context, projectID int64) ([]*model.BidReviewV2ChecklistItem, error)
 	GetChecklistItemByID(ctx context.Context, id int64) (*model.BidReviewV2ChecklistItem, error)
 	UpdateChecklistItem(ctx context.Context, id int64, fields map[string]interface{}) error
+	ResetChecklistHITLByProject(ctx context.Context, projectID int64) error
 	DeleteChecklistItem(ctx context.Context, id int64) error
 	DeleteChecklistItemsBySource(ctx context.Context, projectID int64, sources []string) error
 	CountChecklistItems(ctx context.Context, projectID int64) (total, passed, warning, errCount int64, err error)

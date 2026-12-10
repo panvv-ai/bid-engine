@@ -81,3 +81,83 @@ class MaterialSearchHit(BaseModel):
     score: float
     dense_score: float
     lexical_score: float
+
+
+# ================================================================
+# Stage 1: 投标页向量索引 & 审标（bidreview）契约模型
+# ================================================================
+
+
+class BidPageIndexItem(BaseModel):
+    file_id: int
+    file_name: str = ""
+    page_no: int = Field(ge=1)
+    content: str = ""
+    is_toc: bool = False
+
+
+class BidPagesIndexUpsertRequest(BaseModel):
+    project_id: int = Field(gt=0)
+    embedding_config: EmbeddingConfig
+    pages: list[BidPageIndexItem] = Field(default_factory=list)
+
+
+class BidPageSearchHit(BaseModel):
+    file_id: int
+    file_name: str
+    page_no: int
+    content: str
+    is_toc: bool
+    score: float
+    dense_score: float
+    lexical_score: float
+
+
+class ReviewChecklistItemInput(BaseModel):
+    id: int = Field(gt=0)
+    item_key: str = ""
+    dimension: str = "compliance"
+    category: str = ""
+    title: str
+    requirement: str = ""
+    expected_evidence: str = ""
+    severity: Literal["high", "medium", "low"] = "medium"
+    tender_page: int = 0
+    tender_quote: str = ""
+    is_deep: bool = False
+
+
+class ReviewRunRequest(BaseModel):
+    project_id: int = Field(gt=0)
+    llm_config: LLMConfig
+    embedding_config: EmbeddingConfig
+    items: list[ReviewChecklistItemInput] = Field(default_factory=list)
+    enable_hitl: bool = True
+    max_concurrency: int = Field(default=4, ge=1, le=8)
+
+
+class ReviewRecheckRequest(BaseModel):
+    project_id: int = Field(gt=0)
+    llm_config: LLMConfig
+    embedding_config: EmbeddingConfig
+    items: list[ReviewChecklistItemInput] = Field(default_factory=list)
+    human_hint: Optional[str] = None
+    target_pages: list[int] = Field(default_factory=list)
+    enable_hitl: bool = False
+    max_concurrency: int = Field(default=4, ge=1, le=8)
+
+
+class ReviewResumeRequest(BaseModel):
+    project_id: int = Field(gt=0)
+    item_id: int = Field(gt=0)
+    llm_config: LLMConfig
+    embedding_config: EmbeddingConfig
+    action: Literal["confirm", "reinvestigate"]
+    human_hint: Optional[str] = None
+    target_pages: list[int] = Field(default_factory=list)
+    override_status: Optional[
+        Literal["pass", "warning", "error", "na", "not_found"]
+    ] = None
+    override_reason: Optional[str] = None
+    override_suggestion: Optional[str] = None
+    item: Optional[ReviewChecklistItemInput] = None

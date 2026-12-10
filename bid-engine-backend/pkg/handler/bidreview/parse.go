@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/gin-gonic/gin"
 
@@ -283,6 +282,7 @@ func buildDocumentPayload(projectID, fileID int64, doc *parsedDoc, chunkChars, o
 		units = append(units, pageUnit{pageNo: p.PageNo, content: p.Content})
 	}
 
+	// 仅保留分页分块，不再构建旧 MySQL 2/3-gram 倒排索引（取证召回已统一交由 bid-agent pgvector 混合检索）
 	chunkNo := int32(0)
 	var buf strings.Builder
 	startPage, endPage := 0, 0
@@ -297,11 +297,6 @@ func buildDocumentPayload(projectID, fileID int64, doc *parsedDoc, chunkChars, o
 			PageStart: int32(startPage), PageEnd: int32(endPage),
 			Content: content, CharCount: int32(len([]rune(content))),
 		})
-		for _, term := range extractWeightedTerms(content) {
-			payload.Terms = append(payload.Terms, &bidreviewRepo.TermSeed{
-				ChunkNo: chunkNo, Term: term.text, PageNo: int32(startPage), Weight: term.weight,
-			})
-		}
 		// 保留尾部重叠，避免跨块切断语义
 		tail := tailRunes(content, overlap)
 		buf.Reset()
@@ -340,130 +335,32 @@ func tailRunes(s string, n int) string {
 }
 
 // ================================================================
-// 术语抽取（中文 2/3-gram + 英文数字词，无需外部分词器）
+// 目录页启发式识别（供 bid-agent get_bid_toc 工具快速定位章节）
 // ================================================================
 
-type termWeight struct {
-	text   string
-	weight int32
-}
-
-var reviewStopwords = map[string]struct{}{
-	"我们": {}, "他们": {}, "以及": {}, "并且": {}, "或者": {}, "如果": {}, "因此": {},
-	"进行": {}, "相关": {}, "有关": {}, "上述": {}, "如下": {}, "以下": {}, "根据": {},
-	"可以": {}, "应当": {}, "必须": {}, "需要": {}, "要求": {}, "我方": {}, "贵方": {},
-}
-
-// extractTerms 抽取可索引术语（去重，最多返回 240 个）
-func extractTerms(text string) []string {
-	weighted := extractWeightedTerms(text)
-	out := make([]string, 0, len(weighted))
-	for _, t := range weighted {
-		out = append(out, t.text)
+// isTOCPage 判断投标文件页面是否为目录页：
+// 1. 页码通常位于前 15 页；
+// 2. 包含“目录”标题或连续点线引导符/密集页码行。
+func isTOCPage(pageNo int, content string) bool {
+	if pageNo <= 0 || pageNo > 15 {
+		return false
 	}
-	return out
-}
-
-// extractWeightedTerms 带权重版本（用于写倒排索引）
-func extractWeightedTerms(text string) []termWeight {
-	if strings.TrimSpace(text) == "" {
-		return nil
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return false
 	}
-	seen := make(map[string]int32, 256)
-	var order []string
-	add := func(term string, weight int32) {
-		term = strings.TrimSpace(term)
-		if term == "" {
-			return
-		}
-		if _, stop := reviewStopwords[term]; stop {
-			return
-		}
-		if old, ok := seen[term]; ok {
-			if weight > old {
-				seen[term] = weight
-			}
-			return
-		}
-		seen[term] = weight
-		order = append(order, term)
+	compact := strings.ReplaceAll(strings.ReplaceAll(trimmed, " ", ""), "\u3000", "")
+	if strings.Contains(compact, "目录") || strings.Contains(strings.ToUpper(compact), "CONTENTS") {
+		return true
 	}
-
-	runes := []rune(text)
-	var cjkRun []rune
-	var asciiRun []rune
-	flushCJK := func() {
-		if len(cjkRun) >= 2 {
-			for i := 0; i+2 <= len(cjkRun); i++ {
-				add(string(cjkRun[i:i+2]), 1)
-			}
-			for i := 0; i+3 <= len(cjkRun); i++ {
-				add(string(cjkRun[i:i+3]), 3)
-			}
-			if len(cjkRun) <= 8 {
-				add(string(cjkRun), 4)
-			}
-		}
-		cjkRun = cjkRun[:0]
-	}
-	flushASCII := func() {
-		if len(asciiRun) >= 2 {
-			add(strings.ToLower(string(asciiRun)), 3)
-		}
-		asciiRun = asciiRun[:0]
-	}
-
-	for _, r := range runes {
-		switch {
-		case unicode.Is(unicode.Han, r):
-			flushASCII()
-			cjkRun = append(cjkRun, r)
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			flushCJK()
-			asciiRun = append(asciiRun, r)
-		default:
-			flushCJK()
-			flushASCII()
+	dottedLines := 0
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.Contains(line, "....") || strings.Contains(line, "……") {
+			dottedLines++
 		}
 	}
-	flushCJK()
-	flushASCII()
-
-	out := make([]termWeight, 0, len(order))
-	for _, term := range order {
-		out = append(out, termWeight{text: term, weight: seen[term]})
-	}
-	if len(out) > 240 {
-		out = out[:240]
-	}
-	return out
-}
-
-// selectQueryTerms 为清单项挑选召回关键词（优先长词/高权重词）
-func selectQueryTerms(text string, limit int) []string {
-	weighted := extractWeightedTerms(text)
-	if limit <= 0 {
-		limit = 16
-	}
-	// 按权重降序 + 词长降序，取前 limit 个
-	for i := 1; i < len(weighted); i++ {
-		for j := i; j > 0; j-- {
-			a, b := weighted[j-1], weighted[j]
-			if a.weight < b.weight || (a.weight == b.weight && len([]rune(a.text)) < len([]rune(b.text))) {
-				weighted[j-1], weighted[j] = b, a
-				continue
-			}
-			break
-		}
-	}
-	if len(weighted) > limit {
-		weighted = weighted[:limit]
-	}
-	out := make([]string, 0, len(weighted))
-	for _, t := range weighted {
-		out = append(out, t.text)
-	}
-	return out
+	return dottedLines >= 4
 }
 
 // makeGinCtx 创建最小化 gin.Context（供 PDF 转换等内部方法复用）

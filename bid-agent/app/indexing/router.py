@@ -6,11 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.core.auth import TenantContext, require_tenant_context, verify_internal_token
 from app.core.models import (
+    BidPagesIndexUpsertRequest,
     MaterialIndexRebuildRequest,
     MaterialIndexUpsertRequest,
     MaterialSearchHit,
     MaterialSearchRequest,
 )
+from app.indexing.bid_pages import delete_bid_pages, upsert_bid_pages
 from app.indexing.hybrid_search import (
     delete_company_material,
     hybrid_search_materials,
@@ -128,3 +130,44 @@ async def search_materials_endpoint(
             detail=f"search materials index failed: {exc}",
         ) from exc
     return {"ok": True, "hits": [h.model_dump() for h in hits]}
+
+
+@router.post("/bid-pages")
+async def upsert_bid_pages_endpoint(
+    payload: BidPagesIndexUpsertRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict:
+    pool = _get_pool(request)
+    try:
+        result = await upsert_bid_pages(
+            pool,
+            project_id=payload.project_id,
+            user_id=tenant.user_id,
+            company_id=tenant.company_id,
+            pages=payload.pages,
+            embedding_cfg=payload.embedding_config,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"upsert bid pages index failed: {exc}",
+        ) from exc
+    return {"ok": True, **result}
+
+
+@router.delete("/bid-pages/{project_id}")
+async def delete_bid_pages_endpoint(
+    project_id: int,
+    request: Request,
+    file_id: int | None = None,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict:
+    del tenant  # 仅校验租户上下文合法性
+    pool = _get_pool(request)
+    deleted = await delete_bid_pages(
+        pool,
+        project_id=project_id,
+        file_id=file_id,
+    )
+    return {"ok": True, "deleted": deleted}

@@ -373,10 +373,12 @@ function ReviewStatsPills({
 
 export default function ProjectCard({
   project,
+  retrying = false,
   onDelete,
   onRetry,
 }: {
   project: ReviewProject;
+  retrying?: boolean;
   // eslint-disable-next-line no-unused-vars
   onDelete?: (p: ReviewProject) => void;
   // eslint-disable-next-line no-unused-vars
@@ -721,10 +723,15 @@ export default function ProjectCard({
                 variant="outline"
                 colorScheme="error"
                 leftIcon={<FiRefreshCw size={11} />}
+                isLoading={retrying}
+                loadingText="重试中"
+                isDisabled={retrying}
                 onClick={(e) => {
                   e.stopPropagation();
                   onRetry(project);
                 }}
+                _active={{ bg: "error.100", transform: "translateY(1px)" }}
+                _disabled={{ opacity: 0.6, cursor: "not-allowed" }}
                 _focusVisible={{
                   boxShadow: "0 0 0 3px var(--chakra-colors-error-300)",
                 }}

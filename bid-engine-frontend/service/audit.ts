@@ -73,7 +73,7 @@ export const useReviewDelete = () => {
 export const useReviewRetryStage = () => {
   const [{ loading, error }, fetchRetryStage] = useAxios(
     { url: "", method: "POST" },
-    { manual: true },
+    { manual: true, autoCancel: false },
   );
   return { retryError: error, retryLoading: loading, fetchRetryStage };
 };
@@ -110,6 +110,14 @@ export const useReviewItemRecheck = () => {
     { manual: true },
   );
   return { recheckError: error, recheckLoading: loading, fetchRecheck };
+};
+
+export const useReviewItemResume = () => {
+  const [{ loading, error }, fetchResume] = useAxios(
+    { url: "/zb/review/item/resume", method: "POST" },
+    { manual: true },
+  );
+  return { resumeError: error, resumeLoading: loading, fetchResume };
 };
 
 export const useReviewItemDelete = () => {

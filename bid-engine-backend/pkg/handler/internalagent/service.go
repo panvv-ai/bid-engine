@@ -15,6 +15,7 @@ import (
 
 type Service interface {
 	Healthz(c *gin.Context)
+	GetReviewTenderClause(c *gin.Context)
 }
 
 type svcImpl struct{}

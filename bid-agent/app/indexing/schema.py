@@ -52,6 +52,7 @@ DDL_STATEMENTS: tuple[str, ...] = (
         END IF;
     END $$;
     """,
+    "ALTER TABLE idx_company_materials ALTER COLUMN company_id SET DEFAULT 0;",
     "CREATE INDEX IF NOT EXISTS idx_cm_user_type ON idx_company_materials (user_id, material_type);",
     "CREATE INDEX IF NOT EXISTS idx_cm_user_valid_to ON idx_company_materials (user_id, valid_to);",
     "CREATE INDEX IF NOT EXISTS idx_cm_user_amount ON idx_company_materials (user_id, contract_amount);",
@@ -74,7 +75,13 @@ DDL_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (project_id, file_id, page_no)
     );
     """,
+    """
+    ALTER TABLE idx_bid_pages
+        ADD COLUMN IF NOT EXISTS user_id BIGINT NOT NULL DEFAULT 0,
+        ALTER COLUMN company_id SET DEFAULT 0;
+    """,
     "CREATE INDEX IF NOT EXISTS idx_bp_project_toc ON idx_bid_pages (project_id, is_toc);",
+    "CREATE INDEX IF NOT EXISTS idx_bp_user ON idx_bid_pages (user_id, project_id);",
     "CREATE INDEX IF NOT EXISTS idx_bp_company ON idx_bid_pages (company_id, project_id);",
     "CREATE INDEX IF NOT EXISTS idx_bp_content_trgm ON idx_bid_pages USING GIN (content gin_trgm_ops);",
     # 3. 招标书块级向量索引（Stage 2 评标问标 & Stage 3 写标共享）
@@ -96,7 +103,13 @@ DDL_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (project_id, block_id)
     );
     """,
+    """
+    ALTER TABLE idx_tender_blocks
+        ADD COLUMN IF NOT EXISTS user_id BIGINT NOT NULL DEFAULT 0,
+        ALTER COLUMN company_id SET DEFAULT 0;
+    """,
     "CREATE INDEX IF NOT EXISTS idx_tb_project_type ON idx_tender_blocks (project_id, block_type);",
+    "CREATE INDEX IF NOT EXISTS idx_tb_user ON idx_tender_blocks (user_id, project_id);",
     "CREATE INDEX IF NOT EXISTS idx_tb_company ON idx_tender_blocks (company_id, project_id);",
     "CREATE INDEX IF NOT EXISTS idx_tb_content_trgm ON idx_tender_blocks USING GIN (content gin_trgm_ops);",
 )

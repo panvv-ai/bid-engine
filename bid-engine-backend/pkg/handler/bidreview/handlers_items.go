@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
+	"bid-engine/pkg/repo/agentclient"
+	repoLLM "bid-engine/pkg/repo/llm"
 )
 
 var validReviewStatus = map[string]bool{
@@ -119,14 +120,14 @@ func (s *svcImpl) UpdateChecklistItem(c *gin.Context) {
 	c.JSON(200, gin.H{"code": 200, "msg": "更新成功"})
 }
 
-// RecheckChecklistItem 复检（单项或按维度整批）
+// RecheckChecklistItem 复检（单项或按维度整批，支持注入人工线索与目标页码）
 func (s *svcImpl) RecheckChecklistItem(c *gin.Context) {
 	var req entity.BidReviewItemRecheckReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(400, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
 		return
 	}
-	ctx := c.Request.Context()
+	ctx := repoLLM.WithUserID(c.Request.Context(), entity.GetUserIDFromCtx(c))
 	userID := entity.GetUserIDFromCtx(c)
 	if err := s.checkLLM(c, userID); err != nil {
 		return
@@ -155,49 +156,178 @@ func (s *svcImpl) RecheckChecklistItem(c *gin.Context) {
 		c.JSON(404, gin.H{"code": 404, "msg": "未找到需要复检的检查项"})
 		return
 	}
-	files, _ := s.repo.GetFilesByProjectAndType(ctx, req.ProjectID, "bid")
-	fileMap := make(map[int64]*model.BidReviewV2File, len(files))
-	for _, f := range files {
-		fileMap[f.ID] = f
-	}
-	// 整批复检可能是几十项，逐条串行会让请求挂几分钟；
-	// 这里保持与判定阶段一致的有限并发（LLM 并发由模块信号量兜住）。
-	var (
-		wg     sync.WaitGroup
-		mu     sync.Mutex
-		failed int
-	)
+
+	failed := 0
+	formatRan := false
+	agentTargets := make([]*model.BidReviewV2ChecklistItem, 0, len(targets))
+	agentTargetByID := make(map[int64]*model.BidReviewV2ChecklistItem, len(targets))
 	for _, item := range targets {
 		if item.Dimension == DimensionFormat {
-			if _, err := s.runFormatScanStage(ctx, proj); err != nil {
-				mu.Lock()
-				failed++
-				mu.Unlock()
+			if !formatRan {
+				formatRan = true
+				if _, fErr := s.runFormatScanStage(ctx, proj); fErr != nil {
+					s.logger.Warnw("暗标版式复检失败", "project_id", proj.ID, "err", fErr)
+					failed++
+				}
 			}
 			continue
 		}
-		wg.Add(1)
-		go func(it *model.BidReviewV2ChecklistItem) {
-			defer wg.Done()
-			if err := s.verdictOneItem(ctx, proj, it, fileMap); err != nil {
-				s.logger.Warnw("复检失败", "item_id", it.ID, "err", err)
-				mu.Lock()
-				failed++
-				mu.Unlock()
-			}
-		}(item)
+		agentTargets = append(agentTargets, item)
+		agentTargetByID[item.ID] = item
 	}
-	wg.Wait()
+
+	if len(agentTargets) > 0 {
+		llmCfg, embCfg, cfgErr := s.resolveAgentConfigs(ctx)
+		if cfgErr != nil {
+			c.JSON(400, gin.H{"code": 400, "msg": cfgErr.Error()})
+			return
+		}
+		agentItems := make([]agentclient.ReviewChecklistItemInput, 0, len(agentTargets))
+		for _, it := range agentTargets {
+			agentItems = append(agentItems, buildReviewItemInput(it))
+		}
+		recheckReq := agentclient.ReviewRecheckRequest{
+			ProjectID:       proj.ID,
+			LLMConfig:       llmCfg,
+			EmbeddingConfig: embCfg,
+			Items:           agentItems,
+			HumanHint:       strings.TrimSpace(req.Hint),
+			TargetPages:     req.TargetPages,
+			EnableHITL:      req.EnableHITL,
+			MaxConcurrency:  s.llmConcurrency,
+		}
+		recheckCtx, cancelRecheck := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancelRecheck()
+		results, rErr := s.agentClient.RecheckReview(recheckCtx, int64(proj.UserCompanyID), proj.UserID, recheckReq)
+		if rErr != nil {
+			s.logger.Warnw("调用 bid-agent 复检失败", "project_id", proj.ID, "err", rErr)
+			c.JSON(500, gin.H{"code": 500, "msg": "复检失败: " + rErr.Error()})
+			return
+		}
+		for i := range results {
+			res := &results[i]
+			item := agentTargetByID[res.ItemID]
+			if item == nil {
+				continue
+			}
+			switch res.Event {
+			case "item_interrupted":
+				if pErr := s.persistAgentInterrupted(ctx, proj, item, res); pErr != nil {
+					s.logger.Warnw("落库复检挂起状态失败", "item_id", item.ID, "err", pErr)
+					failed++
+				}
+			case "item_verdict":
+				if res.Verdict == nil {
+					failed++
+					continue
+				}
+				if pErr := s.persistAgentVerdict(ctx, proj, item, res.Verdict, res.Model, res.LatencyMS, HITLStatusNone); pErr != nil {
+					s.logger.Warnw("落库复检结果失败", "item_id", item.ID, "err", pErr)
+					failed++
+				}
+			default:
+				s.logger.Warnw("单条复检失败", "item_id", item.ID, "err", res.Error)
+				failed++
+			}
+		}
+	}
+
 	_ = s.refreshProjectStats(ctx, req.ProjectID)
+	detail := fmt.Sprintf("复检 %d 个检查项，失败 %d 个", len(targets), failed)
+	if strings.TrimSpace(req.Hint) != "" || len(req.TargetPages) > 0 {
+		detail += fmt.Sprintf("（人工线索：%s，页码：%v）", truncateRunes(strings.TrimSpace(req.Hint), 60), req.TargetPages)
+	}
 	_ = s.repo.AddOpLog(ctx, &model.BidReviewV2OpLog{
 		ProjectID: req.ProjectID, ChecklistItemID: req.ItemID, Action: "recheck", OperatorID: userID,
-		Detail: fmt.Sprintf("复检 %d 个检查项，失败 %d 个", len(targets), failed),
+		Detail: detail,
 	})
 	if failed > 0 && failed == len(targets) {
 		c.JSON(500, gin.H{"code": 500, "msg": "复检失败，请稍后重试"})
 		return
 	}
 	c.JSON(200, gin.H{"code": 200, "data": gin.H{"checked": len(targets), "failed": failed}})
+}
+
+// ResumeChecklistItem 恢复挂起中的高危 HITL 检查项（从 AsyncPostgresSaver 断点续跑）。
+//
+// 路由：POST /zb/review/item/resume
+func (s *svcImpl) ResumeChecklistItem(c *gin.Context) {
+	var req entity.BidReviewItemResumeReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(400, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action != "confirm" && action != "reinvestigate" {
+		c.JSON(400, gin.H{"code": 400, "msg": "action 仅支持 confirm 或 reinvestigate"})
+		return
+	}
+	userID := entity.GetUserIDFromCtx(c)
+	ctx := repoLLM.WithUserID(c.Request.Context(), userID)
+	if err := s.checkLLM(c, userID); err != nil {
+		return
+	}
+
+	proj, err := s.repo.GetProjectForUser(ctx, userID, req.ProjectID)
+	if err != nil || proj == nil {
+		c.JSON(404, gin.H{"code": 404, "msg": "项目不存在"})
+		return
+	}
+	item, err := s.repo.GetChecklistItemByID(ctx, req.ItemID)
+	if err != nil || item == nil || item.ProjectID != req.ProjectID {
+		c.JSON(404, gin.H{"code": 404, "msg": "检查项不存在"})
+		return
+	}
+
+	llmCfg, embCfg, cfgErr := s.resolveAgentConfigs(ctx)
+	if cfgErr != nil {
+		c.JSON(400, gin.H{"code": 400, "msg": cfgErr.Error()})
+		return
+	}
+
+	resumeReq := agentclient.ReviewResumeRequest{
+		ProjectID:          proj.ID,
+		ItemID:             item.ID,
+		LLMConfig:          llmCfg,
+		EmbeddingConfig:    embCfg,
+		Action:             action,
+		HumanHint:          strings.TrimSpace(req.Hint),
+		TargetPages:        req.TargetPages,
+		OverrideStatus:     strings.TrimSpace(req.OverrideStatus),
+		OverrideReason:     strings.TrimSpace(req.OverrideReason),
+		OverrideSuggestion: strings.TrimSpace(req.OverrideSuggestion),
+	}
+	resp, rErr := s.agentClient.ResumeReview(ctx, int64(proj.UserCompanyID), proj.UserID, resumeReq)
+	if rErr != nil {
+		s.logger.Warnw("恢复 HITL 挂起项失败", "project_id", proj.ID, "item_id", item.ID, "err", rErr)
+		c.JSON(500, gin.H{"code": 500, "msg": "恢复挂起项失败: " + rErr.Error()})
+		return
+	}
+	if resp == nil || resp.Verdict == nil {
+		c.JSON(500, gin.H{"code": 500, "msg": "恢复挂起项未返回有效结论"})
+		return
+	}
+
+	if err := s.persistAgentVerdict(ctx, proj, item, resp.Verdict, resp.Model, resp.LatencyMS, HITLStatusResumed); err != nil {
+		s.logger.Errorw("落库 HITL 恢复结论失败", "project_id", proj.ID, "item_id", item.ID, "err", err)
+		c.JSON(500, gin.H{"code": 500, "msg": "保存结论失败: " + err.Error()})
+		return
+	}
+	if action == "confirm" && strings.TrimSpace(req.Hint) != "" {
+		_ = s.repo.UpdateChecklistItem(ctx, item.ID, map[string]interface{}{
+			"review_note": strings.TrimSpace(req.Hint),
+		})
+	}
+	_ = s.refreshProjectStats(ctx, proj.ID)
+	actionLabel := "补充线索重审"
+	if action == "confirm" {
+		actionLabel = "确认结论"
+	}
+	_ = s.repo.AddOpLog(ctx, &model.BidReviewV2OpLog{
+		ProjectID: proj.ID, ChecklistItemID: item.ID, Action: "hitl_resume", OperatorID: userID,
+		Detail: fmt.Sprintf("检查项“%s”已通过人工协同（%s）恢复，结论：%s", item.Title, actionLabel, resp.Verdict.Status),
+	})
+	c.JSON(200, gin.H{"code": 200, "msg": "已恢复并更新结论", "data": resp})
 }
 
 // DeleteChecklistItem 删除清单项（仅人工/用户自定义项）

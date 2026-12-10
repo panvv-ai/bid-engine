@@ -90,6 +90,7 @@ func registerInternalAgent(e *gin.Engine) {
 	h := internalAgentHandler.GetInstance()
 	g := e.Group("/internal/agent", middleware.InternalAgentAuth())
 	g.GET("/healthz", h.Healthz)
+	g.GET("/review/tender-clause", h.GetReviewTenderClause)
 }
 
 func registerFeishu(e gin.IRouter) {
@@ -400,6 +401,7 @@ func registerBidReview(e gin.IRouter) {
 	e.POST("/zb/review/item/add", auth, r.AddChecklistItem)         // 用户自定义检查项
 	e.POST("/zb/review/item/update", auth, r.UpdateChecklistItem)   // 人工确认/驳回 + 备注
 	e.POST("/zb/review/item/recheck", auth, r.RecheckChecklistItem) // 单项/整批复检
+	e.POST("/zb/review/item/resume", auth, r.ResumeChecklistItem)   // 恢复高危 HITL 挂起项
 	e.DELETE("/zb/review/item/delete", auth, r.DeleteChecklistItem) // 删除自定义检查项
 
 	// ===== 整改闭环 =====

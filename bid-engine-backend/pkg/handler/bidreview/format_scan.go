@@ -75,7 +75,7 @@ func (s *svcImpl) runFormatScanStage(ctx context.Context, proj *model.BidReviewV
 		}
 		result.Engine = "rule"
 		result.Severity = firstNonEmpty(result.Severity, item.Severity)
-		if err := s.persistVerdict(ctx, proj, item, result, nil, fileMap, evidences...); err != nil {
+		if err := s.persistVerdict(ctx, proj, item, result, evidences...); err != nil {
 			return done, err
 		}
 		done++

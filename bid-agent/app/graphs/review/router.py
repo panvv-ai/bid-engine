@@ -1,0 +1,301 @@
+"""审标 LangGraph 对外接口路由（/v1/review/*）。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, AsyncIterator
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
+from langgraph.types import Command
+
+from app.core.auth import TenantContext, require_tenant_context, verify_internal_token
+from app.core.models import (
+    ReviewRecheckRequest,
+    ReviewResumeRequest,
+    ReviewRunRequest,
+)
+from app.core.observability import get_langfuse_callbacks
+from app.core.sse import format_sse, heartbeat_sse
+from app.graphs.review.batch import compile_review_graphs, make_item_thread_id
+from app.graphs.review.tools import ReviewRuntimeDeps
+from app.tools.go_client import GoInternalClient
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(
+    prefix="/v1/review",
+    tags=["review"],
+    dependencies=[Depends(verify_internal_token)],
+)
+
+
+def _get_persistence(request: Request):
+    persistence = getattr(request.app.state, "persistence", None)
+    if persistence is None or persistence.pool is None or persistence.checkpointer is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="agent-postgres persistence or checkpointer is not ready",
+        )
+    return persistence
+
+
+def _build_deps(persistence: Any, llm_config: Any, embedding_config: Any) -> ReviewRuntimeDeps:
+    return ReviewRuntimeDeps(
+        pool=persistence.pool,
+        llm_config=llm_config,
+        embedding_config=embedding_config,
+        go_client=GoInternalClient(),
+    )
+
+
+@router.post("/run")
+async def run_review_stream(
+    payload: ReviewRunRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> StreamingResponse:
+    """整项目审标执行（SSE 流式推送 item_verdict / item_interrupted / progress / done）。"""
+    persistence = _get_persistence(request)
+    deps = _build_deps(persistence, payload.llm_config, payload.embedding_config)
+    batch_graph, item_subgraph = compile_review_graphs(checkpointer=persistence.checkpointer)
+
+    items_dicts = [it.model_dump() for it in payload.items]
+    total = len(items_dicts)
+    semaphore = asyncio.Semaphore(payload.max_concurrency)
+
+    async def event_stream() -> AsyncIterator[str]:
+        if total == 0:
+            yield format_sse(
+                "done",
+                {"total": 0, "completed": 0, "interrupted": 0, "failed": 0},
+            )
+            return
+
+        queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+        async def producer() -> None:
+            completed = 0
+            interrupted = 0
+            failed = 0
+            try:
+                batch_input = {
+                    "project_id": payload.project_id,
+                    "company_id": tenant.company_id,
+                    "user_id": tenant.user_id,
+                    "items": items_dicts,
+                    "enable_hitl": payload.enable_hitl,
+                    "human_hint": None,
+                    "target_pages": [],
+                    "results": [],
+                }
+                batch_config = {
+                    "configurable": {
+                        "deps": deps,
+                        "semaphore": semaphore,
+                        "subgraph": item_subgraph,
+                    }
+                }
+                async for chunk in batch_graph.astream(
+                    batch_input,
+                    config=batch_config,
+                    stream_mode="custom",
+                ):
+                    if not isinstance(chunk, dict):
+                        continue
+                    evt_name = str(chunk.get("event") or "item_verdict")
+                    if evt_name == "item_interrupted":
+                        interrupted += 1
+                        completed += 1
+                    elif evt_name == "item_error":
+                        failed += 1
+                        completed += 1
+                    else:
+                        completed += 1
+                    await queue.put((evt_name, chunk))
+                    await queue.put(
+                        (
+                            "progress",
+                            {
+                                "total": total,
+                                "completed": completed,
+                                "interrupted": interrupted,
+                                "failed": failed,
+                                "percent": int(completed * 100 / total) if total > 0 else 100,
+                            },
+                        )
+                    )
+                await queue.put(
+                    (
+                        "done",
+                        {
+                            "total": total,
+                            "completed": completed,
+                            "interrupted": interrupted,
+                            "failed": failed,
+                        },
+                    )
+                )
+            except asyncio.CancelledError:
+                logger.info(
+                    "review run stream cancelled by client project=%s",
+                    payload.project_id,
+                )
+                raise
+            except Exception as exc:
+                logger.exception("review run failed project=%s", payload.project_id)
+                await queue.put(("error", {"message": str(exc)}))
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(producer())
+        try:
+            while True:
+                if await request.is_disconnected():
+                    task.cancel()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield heartbeat_sse()
+                    continue
+                if item is None:
+                    break
+                evt_name, data = item
+                yield format_sse(evt_name, data)
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/recheck")
+async def recheck_review_items(
+    payload: ReviewRecheckRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict[str, Any]:
+    """单项或按维度整批复检（支持注入人工线索与目标页码，复用原 thread_id）。"""
+    persistence = _get_persistence(request)
+    deps = _build_deps(persistence, payload.llm_config, payload.embedding_config)
+    batch_graph, item_subgraph = compile_review_graphs(checkpointer=persistence.checkpointer)
+
+    items_dicts = [it.model_dump() for it in payload.items]
+    if not items_dicts:
+        return {"ok": True, "results": []}
+
+    semaphore = asyncio.Semaphore(payload.max_concurrency)
+    batch_input = {
+        "project_id": payload.project_id,
+        "company_id": tenant.company_id,
+        "user_id": tenant.user_id,
+        "items": items_dicts,
+        "enable_hitl": payload.enable_hitl,
+        "human_hint": payload.human_hint,
+        "target_pages": list(payload.target_pages or []),
+        "results": [],
+    }
+    batch_config = {
+        "configurable": {
+            "deps": deps,
+            "semaphore": semaphore,
+            "subgraph": item_subgraph,
+        }
+    }
+
+    try:
+        out = await batch_graph.ainvoke(batch_input, config=batch_config)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"review recheck failed: {exc}",
+        ) from exc
+
+    return {"ok": True, "results": list((out or {}).get("results") or [])}
+
+
+@router.post("/resume")
+async def resume_review_item(
+    payload: ReviewResumeRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict[str, Any]:
+    """从 AsyncPostgresSaver 恢复挂起中的高危 HITL 检查项（支持 confirm / reinvestigate）。"""
+    persistence = _get_persistence(request)
+    deps = _build_deps(persistence, payload.llm_config, payload.embedding_config)
+    _, item_subgraph = compile_review_graphs(checkpointer=persistence.checkpointer)
+
+    thread_id = make_item_thread_id(payload.project_id, payload.item_id)
+    callbacks = get_langfuse_callbacks(
+        trace_name="bid_review_item_resume",
+        user_id=str(tenant.user_id),
+        session_id=f"review:{payload.project_id}",
+        tags=[f"project:{payload.project_id}", f"item:{payload.item_id}", f"action:{payload.action}"],
+        metadata={"project_id": payload.project_id, "item_id": payload.item_id, "action": payload.action},
+    )
+    child_config: dict[str, Any] = {
+        "configurable": {
+            "thread_id": thread_id,
+            "deps": deps,
+        }
+    }
+    if callbacks:
+        child_config["callbacks"] = callbacks
+
+    snapshot = await item_subgraph.aget_state(child_config)
+    interrupts = getattr(snapshot, "interrupts", None) or ()
+    if not interrupts and getattr(snapshot, "tasks", None):
+        for task in snapshot.tasks:
+            task_interrupts = getattr(task, "interrupts", None) or ()
+            if task_interrupts:
+                interrupts = task_interrupts
+                break
+
+    if not interrupts:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="该检查项当前没有挂起中的断点，请改用线索复检功能重新审核",
+        )
+
+    resume_value = {
+        "action": payload.action,
+        "human_hint": payload.human_hint,
+        "target_pages": list(payload.target_pages or []),
+        "override_status": payload.override_status,
+        "override_reason": payload.override_reason,
+        "override_suggestion": payload.override_suggestion,
+    }
+    try:
+        final_state = await item_subgraph.ainvoke(
+            Command(resume=resume_value),
+            config=child_config,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"review resume failed: {exc}",
+        ) from exc
+
+    return {
+        "ok": True,
+        "item_id": payload.item_id,
+        "thread_id": thread_id,
+        "action": payload.action,
+        "verdict": (final_state or {}).get("verdict") or {},
+        "model": str((final_state or {}).get("model_name") or payload.llm_config.model),
+        "latency_ms": int((final_state or {}).get("latency_ms") or 0),
+    }

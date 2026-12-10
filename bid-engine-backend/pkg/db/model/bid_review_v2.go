@@ -160,6 +160,8 @@ type BidReviewV2ChecklistItem struct {
 	TenderQuote      string     `gorm:"column:tender_quote" json:"tender_quote"`
 	OriginJSON       string     `gorm:"column:origin_json" json:"origin_json"`
 	ReviewStatus     string     `gorm:"column:review_status;not null;default:pending" json:"review_status"`
+	HITLStatus       string     `gorm:"column:hitl_status;not null;default:''" json:"hitl_status"`
+	HITLPayload      string     `gorm:"column:hitl_payload" json:"hitl_payload"`
 	ReviewNote       string     `gorm:"column:review_note" json:"review_note"`
 	ReviewedBy       int64      `gorm:"column:reviewed_by;not null" json:"reviewed_by"`
 	ReviewedAt       *time.Time `gorm:"column:reviewed_at" json:"reviewed_at"`

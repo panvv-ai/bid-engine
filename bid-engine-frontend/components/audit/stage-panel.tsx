@@ -18,6 +18,7 @@ import {
   IconButton,
   Text,
   Tooltip,
+  keyframes,
 } from "@chakra-ui/react";
 import { useReducedMotion } from "framer-motion";
 import {
@@ -37,6 +38,7 @@ import { StageInfo } from "./types";
 interface Props {
   stages: StageInfo[];
   projectStatus: string;
+  activeStage?: string;
   runCount: number;
   startedAt?: string | null;
   finishedAt?: string | null;
@@ -44,6 +46,16 @@ interface Props {
   onRetryStage: (stage: string) => void;
   onCancel: () => void;
 }
+
+const spin = keyframes`
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+`;
+
+const shimmer = keyframes`
+  0% { transform: translateX(-150%); }
+  100% { transform: translateX(450%); }
+`;
 
 type Level = "collapsed" | "partial" | "all";
 
@@ -59,8 +71,7 @@ const STAGE_UNIT: Record<string, string> = {
   tender_parse: "份招标文件",
   bid_parse: "份投标文件",
   checklist_build: "条审核清单",
-  evidence_match: "个检查项（证据检索范围）",
-  verdict: "个检查项（判定范围）",
+  agent_verdict: "个检查项（智能取证与判定）",
   format_scan: "项版式检查",
   scoring: "个评分项（对标范围）",
 };
@@ -122,24 +133,42 @@ function formatDuration(startedAt?: string | null, finishedAt?: string | null): 
 /** 阶段小卡片：结论 + 工作量描述 + 底边进度条 */
 function StageCard({
   stage,
+  queued,
   busy,
+  anyBusy,
   onRetry,
 }: {
   stage: StageInfo;
+  queued: boolean;
   busy: boolean;
+  anyBusy: boolean;
   onRetry: (stage: string) => void;
 }) {
-  const meta = stageIcon(stage.status);
-  const colors = statusColors(stage.status);
+  const reduceMotion = useReducedMotion();
+  const displayStatus = queued ? "running" : stage.status;
+  const meta = stageIcon(displayStatus);
+  const colors = statusColors(displayStatus);
   const unit = STAGE_UNIT[stage.stage] || "项";
   const workload = stage.total > 0 ? `${stage.total} ${unit}` : "";
-  const duration = formatDuration(stage.started_at, stage.finished_at);
-  const statusText = `${statusLabel(stage.status)}${
-    stage.status === "running" && stage.progress > 0 ? ` ${stage.progress}%` : ""
+  const duration =
+    displayStatus === "pending" || queued
+      ? ""
+      : formatDuration(stage.started_at, stage.finished_at);
+  const badgeText = queued ? "排队中" : statusLabel(displayStatus);
+  const statusText = `${badgeText}${
+    displayStatus === "running" && !queued && stage.progress > 0
+      ? ` ${stage.progress}%`
+      : ""
   }`;
+  let stageHint = "";
+  if (queued) {
+    stageHint = "等待执行";
+  } else if (displayStatus === "running" && stage.hint !== "执行中") {
+    stageHint = stage.hint;
+  }
   const metaLine = [
     statusText,
-    stage.status === "running" && stage.hint !== "执行中" ? stage.hint : "",
+    stageHint,
     workload,
     stage.attempts > 1 ? `第 ${stage.attempts} 次` : "",
     duration,
@@ -149,9 +178,25 @@ function StageCard({
 
   // 底边进度条：已完成=满格、执行中=实际进度、失败=停在断点（至少留一小段表示中断）
   let fillPercent = 0;
-  if (stage.status === "succeeded" || stage.status === "skipped") fillPercent = 100;
-  else if (stage.status === "running") fillPercent = Math.max(stage.progress, 4);
-  else if (stage.status === "failed") fillPercent = Math.max(stage.progress, 6);
+  if (displayStatus === "succeeded" || displayStatus === "skipped") {
+    fillPercent = 100;
+  } else if (displayStatus === "running") {
+    fillPercent = queued ? 0 : Math.max(stage.progress, 4);
+  } else if (displayStatus === "failed") {
+    fillPercent = Math.max(stage.progress, 6);
+  }
+  const showQueuedShimmer =
+    displayStatus === "running" && (queued || stage.progress === 0);
+
+  let cardBorderColor = "neutral.200";
+  let cardHoverBorderColor = "gold.300";
+  if (displayStatus === "failed") {
+    cardBorderColor = "error.200";
+    cardHoverBorderColor = "error.300";
+  } else if (displayStatus === "running") {
+    cardBorderColor = "primary.200";
+    cardHoverBorderColor = "primary.300";
+  }
 
   return (
     <Box
@@ -162,14 +207,27 @@ function StageCard({
       pt={2.5}
       pb={3.5}
       borderRadius="12px"
-      bg={stage.status === "pending" ? "neutral.50" : "white"}
+      bg={displayStatus === "pending" ? "neutral.50" : "white"}
       border="1px solid"
-      borderColor={stage.status === "failed" ? "error.200" : "neutral.200"}
+      borderColor={cardBorderColor}
       transition="border-color 0.18s ease, box-shadow 0.18s ease"
-      _hover={{ borderColor: stage.status === "failed" ? "error.300" : "gold.300", boxShadow: "sm" }}
+      _hover={{
+        borderColor: cardHoverBorderColor,
+        boxShadow: "sm",
+      }}
     >
       <Flex align="center" gap={2} minW={0}>
-        <Icon as={meta.icon} color={meta.color} boxSize={3.5} flexShrink={0} />
+        <Icon
+          as={meta.icon}
+          color={meta.color}
+          boxSize={3.5}
+          flexShrink={0}
+          animation={
+            displayStatus === "running" && !reduceMotion
+              ? `${spin} 1.2s linear infinite`
+              : undefined
+          }
+        />
         <Text
           fontSize="12px"
           fontWeight={700}
@@ -190,14 +248,14 @@ function StageCard({
           px={1.5}
           flexShrink={0}
         >
-          {statusLabel(stage.status)}
+          {badgeText}
         </Badge>
       </Flex>
 
       <Flex mt={1} align="center" gap={1.5} minW={0}>
         <Text
           fontSize="10px"
-          color={stage.status === "failed" ? "error.500" : "neutral.400"}
+          color={displayStatus === "failed" ? "error.500" : "neutral.400"}
           noOfLines={1}
           minW={0}
           flex="1 1 auto"
@@ -218,7 +276,10 @@ function StageCard({
               variant="ghost"
               color="neutral.500"
               _hover={{ color: "primary.600", bg: "primary.50" }}
+              _active={{ bg: "primary.100", transform: "scale(0.94)" }}
+              _disabled={{ opacity: 0.45, cursor: "not-allowed" }}
               isLoading={busy}
+              isDisabled={anyBusy && !busy}
               onClick={() => onRetry(stage.stage)}
               flexShrink={0}
               _focusVisible={{
@@ -231,7 +292,7 @@ function StageCard({
         )}
       </Flex>
 
-      {stage.last_error && (
+      {displayStatus === "failed" && stage.last_error && (
         <Text
           mt={1}
           fontSize="10px"
@@ -251,7 +312,18 @@ function StageCard({
         bottom={0}
         h="3px"
         bg={colors.track}
+        overflow="hidden"
       >
+        {showQueuedShimmer && !reduceMotion && (
+          <Box
+            position="absolute"
+            top={0}
+            bottom={0}
+            w="40%"
+            bgGradient="linear(to-r, transparent, primary.400, transparent)"
+            animation={`${shimmer} 1.6s ease-in-out infinite`}
+          />
+        )}
         <Box
           h="100%"
           w={`${fillPercent}%`}
@@ -336,6 +408,7 @@ function LevelSwitch({
 export default function StagePanel({
   stages,
   projectStatus,
+  activeStage,
   runCount,
   startedAt,
   finishedAt,
@@ -351,12 +424,25 @@ export default function StagePanel({
   const succeededCount = stages.filter((st) => st.status === "succeeded").length;
   const focusStage =
     stages.find((st) => st.status === "running") ||
+    (running && activeStage ? stages.find((st) => st.stage === activeStage) : undefined) ||
     stages.find((st) => st.status === "failed") ||
     stages.find((st) => st.status === "pending");
+  let focusStatusLabel = "";
+  if (focusStage) {
+    if (
+      running &&
+      focusStage.status === "pending" &&
+      focusStage.stage === activeStage
+    ) {
+      focusStatusLabel = "排队中";
+    } else {
+      focusStatusLabel = statusLabel(focusStage.status);
+    }
+  }
   const summary = [
     `第 ${runCount || 1} 次执行`,
     `已完成 ${succeededCount}/${stages.length} 个阶段`,
-    focusStage ? `当前：${focusStage.label}（${statusLabel(focusStage.status)}）` : "",
+    focusStage ? `当前：${focusStage.label}（${focusStatusLabel}）` : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -428,7 +514,9 @@ export default function StagePanel({
             <StageCard
               key={stage.stage}
               stage={stage}
+              queued={running && stage.status === "pending" && stage.stage === activeStage}
               busy={loadingStage === stage.stage}
+              anyBusy={Boolean(loadingStage)}
               onRetry={onRetryStage}
             />
           ))}

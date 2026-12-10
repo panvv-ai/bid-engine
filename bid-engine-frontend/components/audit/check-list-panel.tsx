@@ -27,17 +27,20 @@ import {
   useDisclosure,
   useToast,
 } from "@chakra-ui/react";
-import { FiFilter, FiPlus } from "react-icons/fi";
+import { FiAlertCircle, FiFilter, FiPlus } from "react-icons/fi";
 import DeleteConfirmModal from "@/components/common/delete-confirm-modal";
 import {
   ChecklistItem,
   DIMENSION_META,
   DIMENSION_ORDER,
+  RecheckOptions,
+  ResumeItemPayload,
   SEVERITY_META,
   TraceRef,
   isAlertFinding,
 } from "./types";
 import CheckItemCard from "./check-item-card";
+import ClueModal, { ClueModalMode } from "./clue-modal";
 
 interface Props {
   items: ChecklistItem[];
@@ -51,7 +54,8 @@ interface Props {
     reviewStatus: string,
     note: string,
   ) => Promise<void>;
-  onRecheck: (itemId: number) => Promise<void>;
+  onRecheck: (itemId: number, opts?: RecheckOptions) => Promise<void>;
+  onResume: (payload: ResumeItemPayload) => Promise<void>;
   onDelete: (itemId: number) => Promise<void>;
   onSaveRule: (itemId: number) => Promise<void>;
   onAddItem: (data: {
@@ -74,14 +78,25 @@ export default function CheckListPanel({
   onTrace,
   onUpdate,
   onRecheck,
+  onResume,
   onDelete,
   onSaveRule,
   onAddItem,
 }: Props) {
   const [tab, setTab] = useState<string>(TAB_ALL);
   const [onlyAlert, setOnlyAlert] = useState(false);
+  const [onlyHITL, setOnlyHITL] = useState(false);
   const { isOpen, onOpen, onClose } = useDisclosure();
   const toast = useToast();
+
+  // 线索复检 / 高危 HITL 恢复轻量弹窗
+  const [clueItem, setClueItem] = useState<ChecklistItem | null>(null);
+  const [clueMode, setClueMode] = useState<ClueModalMode>("recheck");
+  const {
+    isOpen: clueIsOpen,
+    onOpen: clueOnOpen,
+    onClose: clueOnClose,
+  } = useDisclosure();
 
   const [addDimension, setAddDimension] = useState("compliance");
   const [addTitle, setAddTitle] = useState("");
@@ -111,13 +126,38 @@ export default function CheckListPanel({
     [items],
   );
 
+  const hitlCount = useMemo(
+    () => items.filter((it) => it.hitl_status === "waiting_input").length,
+    [items],
+  );
+
   const filtered = useMemo(() => {
     let list = items;
     if (tab !== TAB_ALL) list = list.filter((it) => it.dimension === tab);
     if (onlyAlert)
       list = list.filter((it) => isAlertFinding(it.finding?.status));
+    if (onlyHITL)
+      list = list.filter((it) => it.hitl_status === "waiting_input");
     return list;
-  }, [items, tab, onlyAlert]);
+  }, [items, tab, onlyAlert, onlyHITL]);
+
+  const openRecheckModal = useCallback(
+    (it: ChecklistItem) => {
+      setClueItem(it);
+      setClueMode("recheck");
+      clueOnOpen();
+    },
+    [clueOnOpen],
+  );
+
+  const openResumeModal = useCallback(
+    (it: ChecklistItem) => {
+      setClueItem(it);
+      setClueMode("resume");
+      clueOnOpen();
+    },
+    [clueOnOpen],
+  );
 
   const submitAdd = async () => {
     if (!addTitle.trim()) {
@@ -195,21 +235,41 @@ export default function CheckListPanel({
               color={DIMENSION_META[dim].color}
             />
           ))}
-          <Button
-            size="xs"
-            variant={onlyAlert ? "solid" : "outline"}
-            colorScheme="error"
-            leftIcon={<FiFilter size={11} />}
-            ml="auto"
-            onClick={() => setOnlyAlert((v) => !v)}
-            _focusVisible={{
-              outline: "2px solid",
-              outlineColor: "gold.400",
-              outlineOffset: "2px",
-            }}
-          >
-            仅看告警 {alertCount}
-          </Button>
+          <Flex gap={1.5} ml="auto" align="center" flexWrap="wrap">
+            {hitlCount > 0 && (
+              <Button
+                size="xs"
+                variant={onlyHITL ? "solid" : "outline"}
+                bg={onlyHITL ? "gold.500" : "gold.50"}
+                color="workbench.control"
+                borderColor="gold.400"
+                leftIcon={<FiAlertCircle size={11} />}
+                onClick={() => setOnlyHITL((v) => !v)}
+                _hover={{ bg: onlyHITL ? "gold.600" : "gold.100" }}
+                _focusVisible={{
+                  outline: "2px solid",
+                  outlineColor: "gold.400",
+                  outlineOffset: "2px",
+                }}
+              >
+                待补充线索 {hitlCount}
+              </Button>
+            )}
+            <Button
+              size="xs"
+              variant={onlyAlert ? "solid" : "outline"}
+              colorScheme="error"
+              leftIcon={<FiFilter size={11} />}
+              onClick={() => setOnlyAlert((v) => !v)}
+              _focusVisible={{
+                outline: "2px solid",
+                outlineColor: "gold.400",
+                outlineOffset: "2px",
+              }}
+            >
+              仅看告警 {alertCount}
+            </Button>
+          </Flex>
         </Flex>
       </Box>
 
@@ -254,7 +314,8 @@ export default function CheckListPanel({
                 highlighted={highlightItemId === it.id}
                 onTrace={onTrace}
                 onUpdate={onUpdate}
-                onRecheck={onRecheck}
+                onOpenRecheck={openRecheckModal}
+                onOpenResume={openResumeModal}
                 onDelete={requestDelete}
                 onSaveRule={onSaveRule}
               />
@@ -388,6 +449,18 @@ export default function CheckListPanel({
           </ModalFooter>
         </ModalContent>
       </Modal>
+
+      <ClueModal
+        isOpen={clueIsOpen}
+        mode={clueMode}
+        item={clueItem}
+        onClose={() => {
+          clueOnClose();
+          setClueItem(null);
+        }}
+        onSubmitRecheck={onRecheck}
+        onSubmitResume={onResume}
+      />
 
       <DeleteConfirmModal
         isOpen={deleteIsOpen}

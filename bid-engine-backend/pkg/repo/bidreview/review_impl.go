@@ -314,52 +314,6 @@ func (s *svcImpl) GetBlocksByProjectType(ctx context.Context, projectID int64, b
 	return rows, nil
 }
 
-// SearchTermIndex 术语倒排召回：按命中权重聚合到分块，返回 Top-N 分块
-func (s *svcImpl) SearchTermIndex(ctx context.Context, projectID int64, terms []string, limit int) ([]*TermHit, error) {
-	if len(terms) == 0 {
-		return nil, nil
-	}
-	if limit <= 0 {
-		limit = 12
-	}
-	type aggRow struct {
-		ChunkID int64
-		Score   float64
-	}
-	agg := make([]aggRow, 0, limit)
-	if err := s.db.WithContext(ctx).
-		Table("bid_review_v2_term_index").
-		Select("chunk_id, SUM(weight) AS score").
-		Where("project_id = ? AND term IN ?", projectID, terms).
-		Group("chunk_id").
-		Order("score DESC").
-		Limit(limit).
-		Scan(&agg).Error; err != nil {
-		return nil, err
-	}
-	if len(agg) == 0 {
-		return nil, nil
-	}
-	ids := make([]int64, 0, len(agg))
-	scoreByID := make(map[int64]float64, len(agg))
-	for _, r := range agg {
-		ids = append(ids, r.ChunkID)
-		scoreByID[r.ChunkID] = r.Score
-	}
-	chunks := make([]*model.BidReviewV2DocumentChunk, 0, len(ids))
-	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Find(&chunks).Error; err != nil {
-		return nil, err
-	}
-	hits := make([]*TermHit, 0, len(chunks))
-	for _, c := range chunks {
-		hits = append(hits, &TermHit{
-			ChunkID: c.ID, FileID: c.FileID, PageStart: c.PageStart, PageEnd: c.PageEnd,
-			Content: c.Content, Score: scoreByID[c.ID],
-		})
-	}
-	return hits, nil
-}
-
 // DeleteDocumentContentByProject 清空项目的解析产物（阶段重跑幂等）
 func (s *svcImpl) DeleteDocumentContentByProject(ctx context.Context, projectID int64) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -469,6 +423,15 @@ func (s *svcImpl) UpdateChecklistItem(ctx context.Context, id int64, fields map[
 		return nil
 	}
 	return s.db.WithContext(ctx).Model(&model.BidReviewV2ChecklistItem{}).Where("id = ?", id).Updates(fields).Error
+}
+
+func (s *svcImpl) ResetChecklistHITLByProject(ctx context.Context, projectID int64) error {
+	return s.db.WithContext(ctx).Model(&model.BidReviewV2ChecklistItem{}).
+		Where("project_id = ?", projectID).
+		Updates(map[string]interface{}{
+			"hitl_status":  HITLStatusNone,
+			"hitl_payload": "",
+		}).Error
 }
 
 func (s *svcImpl) DeleteChecklistItem(ctx context.Context, id int64) error {

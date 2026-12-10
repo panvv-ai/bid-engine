@@ -168,8 +168,11 @@ func (s *svcImpl) ExportReport(c *gin.Context) {
 	}
 	for i, e := range evidences {
 		side := "投标文件"
-		if e.Side == "tender" {
+		switch e.Side {
+		case "tender":
 			side = "招标文件"
+		case "material":
+			side = "素材库核验"
 		}
 		evidenceRows = append(evidenceRows, []interface{}{
 			i + 1, itemTitle[e.ChecklistItemID], side, e.FileName, e.PageNo, e.Quote,

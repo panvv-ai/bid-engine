@@ -41,6 +41,7 @@ import {
   useReviewDetail,
   useReviewItemUpdate,
   useReviewItemRecheck,
+  useReviewItemResume,
   useReviewItemAdd,
   useReviewItemDelete,
   useReviewExportReport,
@@ -60,7 +61,9 @@ import {
   DimensionStat,
   DIMENSION_META,
   DIMENSION_ORDER,
+  RecheckOptions,
   Remediation,
+  ResumeItemPayload,
   ReviewFile,
   ReviewProject,
   STAGE_LABELS,
@@ -150,6 +153,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     useReviewDetail(projectId);
   const { fetchUpdate } = useReviewItemUpdate();
   const { fetchRecheck } = useReviewItemRecheck();
+  const { fetchResume } = useReviewItemResume();
   const { fetchAdd } = useReviewItemAdd();
   const { fetchDelete: fetchDeleteItem } = useReviewItemDelete();
   const { exportLoading, fetchExport } = useReviewExportReport();
@@ -185,8 +189,45 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     : `width ${foldDur} ${foldEase}, background 0.2s`;
 
   const sourceRef = useRef<SourcePdfHandle>(null);
+  const quickRefreshTimerRef = useRef<number | null>(null);
+  const [optimisticDetail, setOptimisticDetail] = useState<{
+    project: ReviewProject;
+    stages: StageInfo[];
+  } | null>(null);
 
-  const project: ReviewProject | null = detailData?.project || null;
+  useEffect(() => {
+    setOptimisticDetail(null);
+  }, [detailData]);
+
+  useEffect(
+    () => () => {
+      if (quickRefreshTimerRef.current) {
+        window.clearTimeout(quickRefreshTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const safeFetchDetail = useCallback(async () => {
+    try {
+      await fetchDetail();
+    } catch {
+      // 忽略并发轮询触发的请求取消或瞬时抖动，保留当前视图
+    }
+  }, [fetchDetail]);
+
+  const scheduleQuickRefresh = useCallback(() => {
+    if (quickRefreshTimerRef.current) {
+      window.clearTimeout(quickRefreshTimerRef.current);
+    }
+    quickRefreshTimerRef.current = window.setTimeout(() => {
+      safeFetchDetail();
+    }, 2000);
+  }, [safeFetchDetail]);
+
+  const serverProject: ReviewProject | null = detailData?.project || null;
+  const project: ReviewProject | null =
+    optimisticDetail?.project || serverProject;
   const files: ReviewFile[] = useMemo(
     () => detailData?.files || [],
     [detailData?.files],
@@ -203,10 +244,11 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     () => detailData?.remediations || [],
     [detailData?.remediations],
   );
-  const stages: StageInfo[] = useMemo(
+  const serverStages: StageInfo[] = useMemo(
     () => detailData?.stages || [],
     [detailData?.stages],
   );
+  const stages: StageInfo[] = optimisticDetail?.stages || serverStages;
   const [loadingStage, setLoadingStage] = useState<string | null>(null);
   const [recheckingDim, setRecheckingDim] = useState<string | null>(null);
 
@@ -230,9 +272,24 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
   const running = project?.status === "running";
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => fetchDetail(), 5000);
+    const timer = window.setInterval(() => {
+      safeFetchDetail();
+    }, 5000);
     return () => window.clearInterval(timer);
-  }, [running, fetchDetail]);
+  }, [running, safeFetchDetail]);
+
+  // 切回页面时同步一次状态（兜底后台队列自动重试或他处操作导致的状态变更）
+  const projectStatus = project?.status;
+  useEffect(() => {
+    if (projectStatus !== "running" && projectStatus !== "failed") return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        safeFetchDetail();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [projectStatus, safeFetchDetail]);
 
   // 统计：以后端维度汇总为准（判定结论统一在服务端聚合）
   const stats = useMemo(() => {
@@ -270,10 +327,16 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
   );
 
   const handleRecheckItem = useCallback(
-    async (itemId: number) => {
+    async (itemId: number, opts?: RecheckOptions) => {
       const res = await fetchRecheck({
         // projectId 来自路由参数是字符串，接口按 int64 解析，必须显式转数字
-        data: { project_id: Number(projectId), item_id: itemId },
+        data: {
+          project_id: Number(projectId),
+          item_id: itemId,
+          hint: opts?.hint || "",
+          target_pages: opts?.targetPages || [],
+          enable_hitl: Boolean(opts?.enableHitl),
+        },
       });
       if (res?.data?.code !== 200) {
         throw new Error(res?.data?.msg || "复检失败");
@@ -281,6 +344,28 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
       fetchDetail();
     },
     [fetchRecheck, projectId, fetchDetail],
+  );
+
+  const handleResumeItem = useCallback(
+    async (payload: ResumeItemPayload) => {
+      const res = await fetchResume({
+        data: {
+          project_id: Number(projectId),
+          item_id: payload.itemId,
+          action: payload.action,
+          hint: payload.hint || "",
+          target_pages: payload.targetPages || [],
+          override_status: payload.overrideStatus || "",
+          override_reason: payload.overrideReason || "",
+          override_suggestion: payload.overrideSuggestion || "",
+        },
+      });
+      if (res?.data?.code !== 200) {
+        throw new Error(res?.data?.msg || "恢复挂起项失败");
+      }
+      fetchDetail();
+    },
+    [fetchResume, projectId, fetchDetail],
   );
 
   const handleAddItem = useCallback(
@@ -403,27 +488,57 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     window.setTimeout(() => setHighlightItemId(null), 2600);
   }, [remediationOnClose]);
 
-  const handleRetryStage = useCallback(async () => {
-    if (!failedStage) return;
-    try {
-      const res = await fetchRetryStage({
-        url: `/zb/review/project/retry-stage/${projectId}`,
-        data: { stage: failedStage },
+  const applyOptimisticRetry = useCallback(
+    (
+      stage: string,
+      payload?: {
+        stage?: string;
+        progress?: number;
+        stage_status?: Record<string, string>;
+      },
+    ) => {
+      if (!serverProject) return;
+      const targetStage = payload?.stage || stage;
+      const targetIdx = serverStages.findIndex((st) => st.stage === targetStage);
+      const nextProject: ReviewProject = {
+        ...serverProject,
+        status: "running",
+        stage: targetStage,
+        progress: payload?.progress ?? serverProject.progress,
+        stage_status: payload?.stage_status || serverProject.stage_status,
+        retryable_stage: "",
+        last_error: "",
+        finished_at: null,
+        run_count: (serverProject.run_count || 0) + 1,
+      };
+      const nextStages: StageInfo[] = serverStages.map((st, idx) => {
+        const shouldReset = targetIdx >= 0 ? idx >= targetIdx : st.stage === targetStage;
+        if (!shouldReset) {
+          return { ...st, retryable: false };
+        }
+        const isTarget = st.stage === targetStage;
+        return {
+          ...st,
+          status: isTarget ? "running" : "pending",
+          progress: 0,
+          completed: 0,
+          failed: 0,
+          last_error: "",
+          hint: isTarget ? "已提交重跑，等待执行" : "",
+          started_at: null,
+          finished_at: null,
+          retryable: false,
+        };
       });
-      if (res?.data?.code === 200) {
-        toast({ title: "已从该阶段重跑", status: "success" });
-        fetchDetail();
-      } else {
-        toast({ title: res?.data?.msg || "重试失败", status: "error" });
-      }
-    } catch (e: any) {
-      toast({ title: e?.response?.data?.msg || "重试失败", status: "error" });
-    }
-  }, [failedStage, fetchRetryStage, projectId, toast, fetchDetail]);
+      setOptimisticDetail({ project: nextProject, stages: nextStages });
+    },
+    [serverProject, serverStages],
+  );
 
   // 分阶段重跑：从指定阶段起重置并重新执行（该阶段及后续阶段）
   const handleRetryStageAt = useCallback(
     async (stage: string) => {
+      if (!stage) return;
       setLoadingStage(stage);
       try {
         const res = await fetchRetryStage({
@@ -431,22 +546,53 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
           data: { stage },
         });
         if (res?.data?.code === 200) {
+          const payload = res?.data?.data || {};
+          applyOptimisticRetry(stage, payload);
           toast({
-            title: `已从${STAGE_LABELS[stage] || stage}重跑`,
+            title: `已从${STAGE_LABELS[payload.stage || stage] || stage}重跑`,
             status: "success",
           });
-          fetchDetail();
+          await safeFetchDetail();
+          scheduleQuickRefresh();
+        } else if (res?.data?.code === 409) {
+          toast({
+            title: "任务已在后台执行中，已同步最新进度",
+            status: "info",
+          });
+          await safeFetchDetail();
+          scheduleQuickRefresh();
         } else {
           toast({ title: res?.data?.msg || "重跑失败", status: "error" });
         }
       } catch (e: any) {
-        toast({ title: e?.response?.data?.msg || "重跑失败", status: "error" });
+        if (e?.response?.status === 409 || e?.response?.data?.code === 409) {
+          toast({
+            title: "任务已在后台执行中，已同步最新进度",
+            status: "info",
+          });
+          await safeFetchDetail();
+          scheduleQuickRefresh();
+        } else {
+          toast({ title: e?.response?.data?.msg || "重跑失败", status: "error" });
+        }
       } finally {
         setLoadingStage(null);
       }
     },
-    [fetchRetryStage, projectId, toast, fetchDetail],
+    [
+      fetchRetryStage,
+      projectId,
+      applyOptimisticRetry,
+      toast,
+      safeFetchDetail,
+      scheduleQuickRefresh,
+    ],
   );
+
+  const handleRetryStage = useCallback(async () => {
+    if (!failedStage) return;
+    await handleRetryStageAt(failedStage);
+  }, [failedStage, handleRetryStageAt]);
 
   const handleCancelTask = useCallback(async () => {
     try {
@@ -456,14 +602,14 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
       });
       if (res?.data?.code === 200) {
         toast({ title: "已请求取消，将在当前阶段结束后停止", status: "success" });
-        fetchDetail();
+        await safeFetchDetail();
       } else {
         toast({ title: res?.data?.msg || "取消失败", status: "error" });
       }
     } catch (e: any) {
       toast({ title: e?.response?.data?.msg || "取消失败", status: "error" });
     }
-  }, [fetchRetryStage, projectId, toast, fetchDetail]);
+  }, [fetchRetryStage, projectId, toast, safeFetchDetail]);
 
   // 拖拽调宽
   const handleMouseDown = useCallback(
@@ -705,7 +851,8 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
               colorScheme="error"
               leftIcon={<FiRefreshCw />}
               onClick={handleRetryStage}
-              isLoading={retryLoading}
+              isLoading={retryLoading || loadingStage === failedStage}
+              loadingText="重试中"
             >
               重试
             </Button>
@@ -719,6 +866,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
           <StagePanel
             stages={stages}
             projectStatus={project.status}
+            activeStage={project.stage}
             runCount={project.run_count}
             startedAt={project.started_at}
             finishedAt={project.finished_at}
@@ -808,6 +956,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
             onTrace={handleTrace}
             onUpdate={handleUpdateItem}
             onRecheck={handleRecheckItem}
+            onResume={handleResumeItem}
             onDelete={handleDeleteItem}
             onSaveRule={handleSaveRule}
             onAddItem={handleAddItem}

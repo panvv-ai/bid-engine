@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"bid-engine/lib/common/logtool"
+	"bid-engine/pkg/repo/agentclient"
 	bidanalysisRepo "bid-engine/pkg/repo/bidanalysisv3"
 	bidgenRepo "bid-engine/pkg/repo/bidgen"
 	bidreviewRepo "bid-engine/pkg/repo/bidreview"
@@ -17,6 +18,7 @@ import (
 	"bid-engine/pkg/repo/oss"
 	"bid-engine/pkg/repo/pdf"
 	"bid-engine/pkg/repo/redis"
+	repoSysLLM "bid-engine/pkg/repo/sysllm"
 	"bid-engine/pkg/repo/taskqueue"
 
 	skbcfg "bid-engine/pkg/config"
@@ -38,7 +40,8 @@ type Service interface {
 	// ===== 清单项 =====
 	AddChecklistItem(c *gin.Context)     // 自定义检查项
 	UpdateChecklistItem(c *gin.Context)  // 人工确认/驳回 + 备注
-	RecheckChecklistItem(c *gin.Context) // 单项/整批复检
+	RecheckChecklistItem(c *gin.Context) // 单项/整批复检（支持线索与目标页码）
+	ResumeChecklistItem(c *gin.Context)  // 恢复挂起中的高危 HITL 项
 	DeleteChecklistItem(c *gin.Context)  // 删除检查项（用户自定义/手工新增）
 
 	// ===== 整改闭环 =====
@@ -74,10 +77,11 @@ func GetInstance() Service {
 			pdf:              pdf.GetInstance(),
 			redisSvc:         redis.GetInstance(),
 			taskqueueRepo:    taskqueue.NewRepo(redis.GetInstance()),
+			agentClient:      agentclient.GetInstance(),
+			sysllm:           repoSysLLM.GetInstance(),
 			llmConcurrency:   llmConcurrency,
 			llmSem:           make(chan struct{}, llmConcurrency),
 			maxOutputCeiling: configInt("bid_review.max_output_ceiling", 16384, 512, 65536),
-			retrievalTopK:    configInt("bid_review.retrieval_top_k", 8, 1, 40),
 			chunkSize:        configInt("bid_review.chunk_chars", 1800, 400, 6000),
 			chunkOverlap:     configInt("bid_review.chunk_overlap_chars", 200, 0, 1000),
 		}
@@ -96,12 +100,13 @@ type svcImpl struct {
 	pdf           pdf.Service
 	redisSvc      redis.Service
 	taskqueueRepo *taskqueue.Repo
+	agentClient   agentclient.Client
+	sysllm        repoSysLLM.Service
 
 	// 审核链路调优参数（配置项见 conf-local.yml / conf-container.yml）
 	llmConcurrency   int
 	llmSem           chan struct{}
 	maxOutputCeiling int
-	retrievalTopK    int
 	chunkSize        int
 	chunkOverlap     int
 }

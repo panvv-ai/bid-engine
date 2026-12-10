@@ -23,6 +23,7 @@ import {
 } from "@chakra-ui/react";
 import { useReducedMotion } from "framer-motion";
 import {
+  FiAlertCircle,
   FiCheck,
   FiChevronDown,
   FiChevronUp,
@@ -53,7 +54,8 @@ interface Props {
     reviewStatus: string,
     note: string,
   ) => Promise<void>;
-  onRecheck: (itemId: number) => Promise<void>;
+  onOpenRecheck: (item: ChecklistItem) => void;
+  onOpenResume: (item: ChecklistItem) => void;
   onDelete: (itemId: number) => void;
   onSaveRule: (itemId: number) => Promise<void>;
 }
@@ -187,14 +189,14 @@ export default function CheckItemCard({
   highlighted,
   onTrace,
   onUpdate,
-  onRecheck,
+  onOpenRecheck,
+  onOpenResume,
   onDelete,
   onSaveRule,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [note, setNote] = useState(item.review_note || "");
   const [updating, setUpdating] = useState(false);
-  const [rechecking, setRechecking] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
   const toast = useToast();
 
@@ -239,17 +241,7 @@ export default function CheckItemCard({
     [item.id, note, onUpdate, toast],
   );
 
-  const doRecheck = useCallback(async () => {
-    setRechecking(true);
-    try {
-      await onRecheck(item.id);
-      toast({ title: "复检完成", status: "success", duration: 1500 });
-    } catch (e: any) {
-      toast({ title: e?.message || "复检失败", status: "error" });
-    } finally {
-      setRechecking(false);
-    }
-  }, [item.id, onRecheck, toast]);
+  const isWaitingHITL = item.hitl_status === "waiting_input";
 
   const doSaveRule = useCallback(async () => {
     setSavingRule(true);
@@ -336,6 +328,19 @@ export default function CheckItemCard({
                 {sev.label}
               </Text>
             )}
+            {isWaitingHITL && (
+              <Badge
+                variant="solid"
+                bg="gold.500"
+                color="workbench.control"
+                fontSize="9px"
+                fontWeight="700"
+                borderRadius="full"
+                px={2}
+              >
+                待补充线索
+              </Badge>
+            )}
           </Flex>
           <Text
             fontSize="13px"
@@ -395,6 +400,61 @@ export default function CheckItemCard({
 
       <Collapse in={expanded} animateOpacity>
         <Box px={3} pb={3}>
+          {/* 高危 HITL 挂起提示条：用户可随时补充页码/线索恢复重审，或直接确认结论 */}
+          {isWaitingHITL && (
+            <Flex
+              mb={2.5}
+              p={2.5}
+              borderRadius="md"
+              bg="gold.50"
+              border="1px solid"
+              borderColor="gold.300"
+              align={{ base: "flex-start", sm: "center" }}
+              direction={{ base: "column", sm: "row" }}
+              justify="space-between"
+              gap={2}
+            >
+              <Flex align="flex-start" gap={2} minW={0} flex={1}>
+                <Box color="gold.700" mt="2px" flexShrink={0}>
+                  <FiAlertCircle size={14} />
+                </Box>
+                <Box minW={0}>
+                  <Text fontSize="11px" fontWeight="700" color="workbench.text">
+                    高风险项待人工协同（HITL 断点已持久化）
+                  </Text>
+                  <Text fontSize="11px" color="neutral.700" mt={0.5}>
+                    {item.hitl?.reason ||
+                      "AI 对该高风险项存疑，请补充投标页码或线索恢复重审，或直接确认结论。"}
+                  </Text>
+                  {item.hitl?.checked_pages && item.hitl.checked_pages.length > 0 && (
+                    <Text fontSize="10px" color="neutral.500" mt={0.5}>
+                      已核查页码：
+                      {item.hitl.checked_pages.map((p) => `P${p}`).join("、")}
+                    </Text>
+                  )}
+                </Box>
+              </Flex>
+              <Button
+                size="xs"
+                bg="workbench.control"
+                color="workbench.paper"
+                borderRadius="8px"
+                px={3}
+                minH="28px"
+                flexShrink={0}
+                _hover={{ opacity: 0.92 }}
+                _focusVisible={{
+                  outline: "2px solid",
+                  outlineColor: "gold.400",
+                  outlineOffset: "2px",
+                }}
+                onClick={() => onOpenResume(item)}
+              >
+                补充线索 / 确认
+              </Button>
+            </Flex>
+          )}
+
           {/* 判定口径 */}
           <Flex gap={3} direction={{ base: "column", md: "row" }}>
             <Box flex={1} bg="neutral.50" borderRadius="md" p={2.5}>
@@ -474,7 +534,11 @@ export default function CheckItemCard({
                   {finding.label}
                 </Badge>
                 <Text fontSize="10px" color="neutral.400">
-                  {item.finding.engine === "rule" ? "规则引擎" : "AI 判定"}
+                  {item.finding.engine === "rule"
+                    ? "规则引擎"
+                    : item.finding.engine === "langgraph"
+                      ? "AI 智能体"
+                      : "AI 判定"}
                   {item.finding.model ? ` · ${item.finding.model}` : ""}
                   {item.finding.confidence
                     ? ` · 置信度 ${item.finding.confidence}`
@@ -541,46 +605,119 @@ export default function CheckItemCard({
               </Text>
             ) : (
               <Flex direction="column" gap={1.5}>
-                {item.evidences.map((e) => (
-                  <Flex
-                    key={e.id}
-                    gap={2}
-                    align="flex-start"
-                    p={2}
-                    borderRadius="md"
-                    bg={e.side === "bid" ? "info.50" : "primary.50"}
-                  >
-                    <Badge
-                      variant="subtle"
-                      bg={e.side === "bid" ? "info.100" : "primary.100"}
-                      color={e.side === "bid" ? "info.700" : "primary.700"}
-                      fontSize="9px"
-                      borderRadius="full"
-                      px={1.5}
-                      flexShrink={0}
+                {item.evidences.map((e) => {
+                  const isMaterial = e.side === "material";
+                  const isBid = e.side === "bid";
+                  const canJump = !isMaterial && e.file_id > 0 && e.page_no > 0;
+                  const sideLabel = isMaterial
+                    ? "素材库核验"
+                    : isBid
+                      ? "投标"
+                      : "招标";
+                  const rowBg = isMaterial
+                    ? "gold.50"
+                    : isBid
+                      ? "info.50"
+                      : "primary.50";
+                  const badgeBg = isMaterial
+                    ? "gold.200"
+                    : isBid
+                      ? "info.100"
+                      : "primary.100";
+                  const badgeColor = isMaterial
+                    ? "workbench.control"
+                    : isBid
+                      ? "info.700"
+                      : "primary.700";
+
+                  const handleJump = () => {
+                    if (!canJump) return;
+                    onTrace(
+                      [
+                        {
+                          fileId: e.file_id,
+                          fileName: e.file_name || "",
+                          page: e.page_no || 1,
+                          quote: e.quote || "",
+                        },
+                      ],
+                      isBid ? "bid" : "tender",
+                    );
+                  };
+
+                  return (
+                    <Flex
+                      key={e.id}
+                      gap={2}
+                      align="flex-start"
+                      p={2}
+                      borderRadius="md"
+                      bg={rowBg}
+                      border="1px solid"
+                      borderColor={isMaterial ? "gold.200" : "transparent"}
+                      cursor={canJump ? "pointer" : "default"}
+                      transition="border-color 0.15s ease, box-shadow 0.15s ease"
+                      _hover={
+                        canJump
+                          ? {
+                              borderColor: isBid ? "info.300" : "primary.300",
+                              boxShadow: "xs",
+                            }
+                          : undefined
+                      }
+                      onClick={canJump ? handleJump : undefined}
+                      title={
+                        canJump
+                          ? `点击跳转至${isBid ? "投标" : "招标"}原文 P${e.page_no}`
+                          : undefined
+                      }
                     >
-                      {e.side === "bid" ? "投标" : "招标"}
-                    </Badge>
-                    <Text
-                      flex={1}
-                      minW={0}
-                      fontSize="11px"
-                      color="neutral.700"
-                      whiteSpace="pre-wrap"
-                    >
-                      {e.quote || "（该位置无文本引用）"}
-                      <Text
-                        as="span"
-                        fontSize="10px"
-                        color="neutral.400"
-                        ml={1}
+                      <Badge
+                        variant="subtle"
+                        bg={badgeBg}
+                        color={badgeColor}
+                        fontSize="9px"
+                        fontWeight={isMaterial ? 700 : 600}
+                        borderRadius="full"
+                        px={1.5}
+                        flexShrink={0}
                       >
-                        {e.file_name ? `${e.file_name} ` : ""}
-                        {e.page_no > 0 ? `P${e.page_no}` : ""}
+                        {sideLabel}
+                      </Badge>
+                      <Text
+                        flex={1}
+                        minW={0}
+                        fontSize="11px"
+                        color="neutral.700"
+                        whiteSpace="pre-wrap"
+                      >
+                        {isMaterial && e.file_name ? (
+                          <Text
+                            as="span"
+                            fontWeight={600}
+                            color="workbench.text"
+                            mr={1.5}
+                          >
+                            {e.file_name}：
+                          </Text>
+                        ) : null}
+                        {e.quote || "（该位置无文本引用）"}
+                        {!isMaterial && (
+                          <Text
+                            as="span"
+                            fontSize="10px"
+                            color={canJump ? "primary.600" : "neutral.400"}
+                            fontWeight={canJump ? 600 : 400}
+                            ml={1.5}
+                          >
+                            {e.file_name ? `${e.file_name} ` : ""}
+                            {e.page_no > 0 ? `P${e.page_no}` : ""}
+                          </Text>
+                        )}
                       </Text>
-                    </Text>
-                  </Flex>
-                ))}
+                    </Flex>
+                  );
+                })}
               </Flex>
             )}
           </Box>
@@ -638,15 +775,14 @@ export default function CheckItemCard({
               />
             </Flex>
             <Flex gap={1.5} flexShrink={0}>
-              <Tooltip label="复检该项（重新召回证据并判定）">
+              <Tooltip label="带线索复检（可指定页码或线索说明后重审）">
                 <IconButton
-                  aria-label="复检"
+                  aria-label="带线索复检"
                   icon={<FiRefreshCw />}
                   size="xs"
                   variant="ghost"
                   color="primary.500"
-                  isLoading={rechecking}
-                  onClick={doRecheck}
+                  onClick={() => onOpenRecheck(item)}
                 />
               </Tooltip>
               <Tooltip label="沉淀为企业审核规则">

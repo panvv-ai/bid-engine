@@ -2,7 +2,7 @@
 
 /* eslint-disable no-nested-ternary */
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Box,
@@ -32,7 +32,11 @@ import {
   useReviewDelete,
   useReviewRetryStage,
 } from "@/service/audit";
-import { ReviewProject, STAGE_LABELS } from "@/components/audit/types";
+import {
+  ReviewProject,
+  STAGE_LABELS,
+  getRetryableStage,
+} from "@/components/audit/types";
 import { PageViewport } from "@/components/layout/responsive-page";
 import {
   ModuleWorkbenchDeck,
@@ -79,6 +83,17 @@ export default function BidAuditListPage() {
     onClose: deleteOnClose,
   } = useDisclosure();
   const [statsRefreshKey, setStatsRefreshKey] = useState(0);
+  const [retryingIds, setRetryingIds] = useState<Set<number>>(() => new Set());
+  const quickRefreshTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (quickRefreshTimerRef.current) {
+        window.clearTimeout(quickRefreshTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const { fetchList } = useReviewList({});
   const { deleteLoading, fetchDelete } = useReviewDelete();
@@ -133,6 +148,10 @@ export default function BidAuditListPage() {
     () => items.some((i) => i.status === "running"),
     [items],
   );
+  const hasActiveOrFailed = useMemo(
+    () => items.some((i) => i.status === "running" || i.status === "failed"),
+    [items],
+  );
   useEffect(() => {
     if (!hasRunning) return;
     const timer = window.setInterval(() => {
@@ -141,6 +160,29 @@ export default function BidAuditListPage() {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [hasRunning, mergeRefresh, refreshTotals]);
+
+  // 切回列表标签页时同步一次状态（兜底后台自动重试或详情页操作引起的状态变更）
+  useEffect(() => {
+    if (!hasActiveOrFailed) return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        mergeRefresh();
+        refreshTotals();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [hasActiveOrFailed, mergeRefresh, refreshTotals]);
+
+  const scheduleQuickRefresh = useCallback(() => {
+    if (quickRefreshTimerRef.current) {
+      window.clearTimeout(quickRefreshTimerRef.current);
+    }
+    quickRefreshTimerRef.current = window.setTimeout(() => {
+      mergeRefresh();
+      refreshTotals();
+    }, 2000);
+  }, [mergeRefresh, refreshTotals]);
 
   const refreshAfterMutation = useCallback(() => {
     setStatsRefreshKey((k) => k + 1);
@@ -172,50 +214,112 @@ export default function BidAuditListPage() {
     refreshAfterMutation,
   ]);
 
-  // 卡片内重试：后端已把 failed + 残留 running 统一收敛为 retryable_stage
+  // 卡片内重试：统一用 getRetryableStage 识别断点，并在 200 / 409 场景下都保证局部刷新
   const handleRetry = useCallback(
     async (project: ReviewProject) => {
-      if (!project?.retryable_stage) return;
+      const retryStage = getRetryableStage(project);
+      if (!retryStage || retryingIds.has(project.id)) return;
+
+      const excludesRunning =
+        statusFilter === "failed" || statusFilter === "cancelled";
+
+      const syncOnConflict = async () => {
+        toast({
+          title: "该项目已在后台执行中，已同步最新状态",
+          status: "info",
+        });
+        refreshTotals();
+        if (excludesRunning) {
+          await loadFirstPage();
+        } else {
+          await mergeRefresh();
+          scheduleQuickRefresh();
+        }
+      };
+
+      setRetryingIds((prev) => {
+        const next = new Set(prev);
+        next.add(project.id);
+        return next;
+      });
       try {
         const res = await fetchRetryStage({
           url: `/zb/review/project/retry-stage/${project.id}`,
-          data: { stage: project.retryable_stage },
+          data: { stage: retryStage },
         });
         if (res?.data?.code === 200) {
           const payload = res?.data?.data || {};
-          // 立即把卡片切回 running 并按基线进度重绘（进度条"重新来"），随后由轮询续上
-          setItems((prev) =>
-            prev.map((p) =>
-              p.id === project.id
-                ? {
-                    ...p,
-                    status: "running",
-                    stage: payload.stage || project.retryable_stage,
-                    progress: payload.progress ?? 0,
-                    stage_status: payload.stage_status || p.stage_status,
-                    retryable_stage: "",
-                    last_error: "",
-                  }
-                : p,
-            ),
-          );
-          toast({
-            title: `已从${STAGE_LABELS[payload.stage] || payload.stage || "失败阶段"}重跑`,
-            status: "success",
-          });
-          refreshTotals();
-          mergeRefresh();
+          const targetStage = payload.stage || retryStage;
+          const stageLabel =
+            STAGE_LABELS[targetStage] || targetStage || "失败阶段";
+          if (excludesRunning) {
+            // 处于“失败/已取消”筛选页签时，重跑后项目已转入“审核中”，避免卡片滞留且进度冻结
+            setItems((prev) => prev.filter((p) => p.id !== project.id));
+            toast({
+              title: `已从${stageLabel}重跑，项目已移至审核中`,
+              status: "success",
+            });
+            refreshTotals();
+          } else {
+            // 立即把卡片切回 running 并按基线进度重绘（进度条重新推进），随后由轮询续上
+            setItems((prev) =>
+              prev.map((p) =>
+                p.id === project.id
+                  ? {
+                      ...p,
+                      status: "running",
+                      stage: targetStage,
+                      progress: payload.progress ?? 0,
+                      stage_status: payload.stage_status || p.stage_status,
+                      run_count: (p.run_count || 0) + 1,
+                      retryable_stage: "",
+                      last_error: "",
+                      finished_at: null,
+                    }
+                  : p,
+              ),
+            );
+            toast({
+              title: `已从${stageLabel}重跑`,
+              status: "success",
+            });
+            refreshTotals();
+            await mergeRefresh();
+            scheduleQuickRefresh();
+          }
+        } else if (res?.data?.code === 409) {
+          await syncOnConflict();
         } else {
           toast({ title: res?.data?.msg || "重试失败", status: "error" });
         }
       } catch (e: any) {
-        toast({
-          title: e?.response?.data?.msg || "重试失败",
-          status: "error",
+        if (e?.response?.status === 409 || e?.response?.data?.code === 409) {
+          await syncOnConflict();
+        } else {
+          toast({
+            title: e?.response?.data?.msg || "重试失败",
+            status: "error",
+          });
+        }
+      } finally {
+        setRetryingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(project.id);
+          return next;
         });
       }
     },
-    [fetchRetryStage, toast, refreshTotals, mergeRefresh, setItems],
+    [
+      retryingIds,
+      statusFilter,
+      fetchRetryStage,
+      toast,
+      refreshTotals,
+      loadFirstPage,
+      mergeRefresh,
+      scheduleQuickRefresh,
+      setItems,
+    ],
   );
 
   return (
@@ -380,6 +484,7 @@ export default function BidAuditListPage() {
                 <ProjectCard
                   key={p.id}
                   project={p}
+                  retrying={retryingIds.has(p.id)}
                   onRetry={handleRetry}
                   onDelete={(proj) => {
                     setDeleteTarget(proj);

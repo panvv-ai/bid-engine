@@ -1,0 +1,196 @@
+package agentclient
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+)
+
+// ================================================================
+// Stage 1: 投标页向量索引 & 审标 LangGraph 调用契约
+// ================================================================
+
+// BidPageIndexItem 推送至 idx_bid_pages 的单页记录。
+type BidPageIndexItem struct {
+	FileID   int64  `json:"file_id"`
+	FileName string `json:"file_name"`
+	PageNo   int32  `json:"page_no"`
+	Content  string `json:"content"`
+	IsTOC    bool   `json:"is_toc"`
+}
+
+// BidPagesUpsertResult 投标页索引写入结果。
+type BidPagesUpsertResult struct {
+	Upserted     int `json:"upserted"`
+	Embedded     int `json:"embedded"`
+	EmbeddingDim int `json:"embedding_dim"`
+}
+
+// ReviewChecklistItemInput 传入 bid-agent 的单条审核清单项。
+type ReviewChecklistItemInput struct {
+	ID               int64  `json:"id"`
+	ItemKey          string `json:"item_key"`
+	Dimension        string `json:"dimension"`
+	Category         string `json:"category"`
+	Title            string `json:"title"`
+	Requirement      string `json:"requirement"`
+	ExpectedEvidence string `json:"expected_evidence"`
+	Severity         string `json:"severity"`
+	TenderPage       int32  `json:"tender_page"`
+	TenderQuote      string `json:"tender_quote"`
+	IsDeep           bool   `json:"is_deep"`
+}
+
+// ReviewEvidenceDTO bid-agent 返回的单条多源证据（tender / bid / material）。
+type ReviewEvidenceDTO struct {
+	Side     string `json:"side"`
+	FileID   int64  `json:"file_id"`
+	FileName string `json:"file_name"`
+	PageNo   int32  `json:"page_no"`
+	Quote    string `json:"quote"`
+}
+
+// ReviewVerdictDTO bid-agent 返回的结构化判定结论。
+type ReviewVerdictDTO struct {
+	Status     string              `json:"status"`
+	Severity   string              `json:"severity"`
+	Reason     string              `json:"reason"`
+	Suggestion string              `json:"suggestion"`
+	Confidence string              `json:"confidence"`
+	Evidences  []ReviewEvidenceDTO `json:"evidences"`
+}
+
+// ReviewItemEventPayload SSE 或复检返回的单条审核结果载荷。
+type ReviewItemEventPayload struct {
+	Event        string            `json:"event"`
+	ItemID       int64             `json:"item_id"`
+	ThreadID     string            `json:"thread_id"`
+	Reason       string            `json:"reason,omitempty"`
+	CheckedPages []int32           `json:"checked_pages,omitempty"`
+	Verdict      *ReviewVerdictDTO `json:"verdict,omitempty"`
+	Model        string            `json:"model,omitempty"`
+	LatencyMS    int64             `json:"latency_ms,omitempty"`
+	Error        string            `json:"error,omitempty"`
+}
+
+// ReviewRunRequest 整项目审标 SSE 请求。
+type ReviewRunRequest struct {
+	ProjectID       int64                      `json:"project_id"`
+	LLMConfig       LLMConfig                  `json:"llm_config"`
+	EmbeddingConfig EmbeddingConfig            `json:"embedding_config"`
+	Items           []ReviewChecklistItemInput `json:"items"`
+	EnableHITL      bool                       `json:"enable_hitl"`
+	MaxConcurrency  int                        `json:"max_concurrency"`
+}
+
+// ReviewRecheckRequest 单项/按维度复检请求。
+type ReviewRecheckRequest struct {
+	ProjectID       int64                      `json:"project_id"`
+	LLMConfig       LLMConfig                  `json:"llm_config"`
+	EmbeddingConfig EmbeddingConfig            `json:"embedding_config"`
+	Items           []ReviewChecklistItemInput `json:"items"`
+	HumanHint       string                     `json:"human_hint,omitempty"`
+	TargetPages     []int32                    `json:"target_pages,omitempty"`
+	EnableHITL      bool                       `json:"enable_hitl"`
+	MaxConcurrency  int                        `json:"max_concurrency"`
+}
+
+// ReviewResumeRequest 恢复挂起中的高危 HITL 项请求。
+type ReviewResumeRequest struct {
+	ProjectID          int64           `json:"project_id"`
+	ItemID             int64           `json:"item_id"`
+	LLMConfig          LLMConfig       `json:"llm_config"`
+	EmbeddingConfig    EmbeddingConfig `json:"embedding_config"`
+	Action             string          `json:"action"` // confirm / reinvestigate
+	HumanHint          string          `json:"human_hint,omitempty"`
+	TargetPages        []int32         `json:"target_pages,omitempty"`
+	OverrideStatus     string          `json:"override_status,omitempty"`
+	OverrideReason     string          `json:"override_reason,omitempty"`
+	OverrideSuggestion string          `json:"override_suggestion,omitempty"`
+}
+
+// ReviewResumeResponse 恢复挂起项响应。
+type ReviewResumeResponse struct {
+	OK        bool              `json:"ok"`
+	ItemID    int64             `json:"item_id"`
+	ThreadID  string            `json:"thread_id"`
+	Action    string            `json:"action"`
+	Verdict   *ReviewVerdictDTO `json:"verdict"`
+	Model     string            `json:"model"`
+	LatencyMS int64             `json:"latency_ms"`
+}
+
+func (c *clientImpl) UpsertBidPages(
+	ctx context.Context,
+	companyID, userID, projectID int64,
+	embCfg EmbeddingConfig,
+	pages []BidPageIndexItem,
+) (*BidPagesUpsertResult, error) {
+	if len(pages) == 0 {
+		return &BidPagesUpsertResult{}, nil
+	}
+	body := map[string]any{
+		"project_id":       projectID,
+		"embedding_config": embCfg,
+		"pages":            pages,
+	}
+	var out BidPagesUpsertResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/index/bid-pages", companyID, userID, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *clientImpl) DeleteBidPages(
+	ctx context.Context,
+	companyID, userID, projectID, fileID int64,
+) error {
+	path := fmt.Sprintf("/v1/index/bid-pages/%d", projectID)
+	if fileID > 0 {
+		path = fmt.Sprintf("%s?file_id=%d", path, fileID)
+	}
+	return c.doJSON(ctx, http.MethodDelete, path, companyID, userID, nil, nil)
+}
+
+func (c *clientImpl) RunReviewStream(
+	ctx context.Context,
+	companyID, userID int64,
+	req ReviewRunRequest,
+	onEvent func(SSEEvent) error,
+) error {
+	if req.MaxConcurrency <= 0 {
+		req.MaxConcurrency = 4
+	}
+	return c.PostSSE(ctx, "/v1/review/run", companyID, userID, req, onEvent)
+}
+
+func (c *clientImpl) RecheckReview(
+	ctx context.Context,
+	companyID, userID int64,
+	req ReviewRecheckRequest,
+) ([]ReviewItemEventPayload, error) {
+	if req.MaxConcurrency <= 0 {
+		req.MaxConcurrency = 4
+	}
+	var resp struct {
+		OK      bool                     `json:"ok"`
+		Results []ReviewItemEventPayload `json:"results"`
+	}
+	// 按维度整批复检可能包含几十条检查项，复用无硬超时的长连接 client，由调用方 ctx 精确控制超时
+	if err := c.doJSONWithClient(c.sseClient, ctx, http.MethodPost, "/v1/review/recheck", companyID, userID, req, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Results, nil
+}
+
+func (c *clientImpl) ResumeReview(
+	ctx context.Context,
+	companyID, userID int64,
+	req ReviewResumeRequest,
+) (*ReviewResumeResponse, error) {
+	var resp ReviewResumeResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/review/resume", companyID, userID, req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}

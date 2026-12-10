@@ -23,18 +23,17 @@ const (
 	StageStatusSkipped   = "skipped"
 )
 
-// 审核流水线阶段（8 阶段 + 终态 completed）
+// 审核流水线阶段（7 阶段 + 终态 completed）
 //
-// 阶段顺序与业务语义对齐：先分别解析招标文件与投标文件，再执行审核内部环节。
+// 阶段顺序与业务语义对齐：先分别解析招标文件与投标文件（并同步投标页向量索引），再由 LangGraph Agent 完成取证与判定。
 const (
 	StageTenderParse    = "tender_parse"    // 1 招标文件解析（绑定/触发解析 + 冻结审核依据）
-	StageBidParse       = "bid_parse"       // 2 投标文件解析（页码/页块/分块/术语索引）
+	StageBidParse       = "bid_parse"       // 2 投标文件解析（逐页入库 + 同步 pgvector 向量索引）
 	StageChecklistBuild = "checklist_build" // 3 审核清单生成（解析依据 + 规则库）
-	StageEvidenceMatch  = "evidence_match"  // 4 逐条证据召回
-	StageVerdict        = "verdict"         // 5 分层判定（高危逐条 + 低危批量）
-	StageFormatScan     = "format_scan"     // 6 暗标/版式确定性扫描
-	StageScoring        = "scoring"         // 7 竞争力评分对标
-	StageFinalize       = "finalize"        // 8 汇总与整改清单
+	StageAgentVerdict   = "agent_verdict"   // 4 AI 智能取证与判定（LangGraph 多跳取证 + 引文防幻觉 + 高危 HITL）
+	StageFormatScan     = "format_scan"     // 5 暗标/版式确定性扫描
+	StageScoring        = "scoring"         // 6 竞争力评分对标
+	StageFinalize       = "finalize"        // 7 汇总与整改清单
 	StageCompleted      = "completed"       // 终态
 )
 
@@ -43,8 +42,7 @@ var StageOrder = []string{
 	StageTenderParse,
 	StageBidParse,
 	StageChecklistBuild,
-	StageEvidenceMatch,
-	StageVerdict,
+	StageAgentVerdict,
 	StageFormatScan,
 	StageScoring,
 	StageFinalize,
@@ -59,16 +57,15 @@ type StageDefinition struct {
 	Order  int32  `json:"order"`
 }
 
-// StageDefinitions 阶段目录（顺序 + 权重 + 中文名）
+// StageDefinitions 阶段目录（顺序 + 权重 + 中文名，总权重 = 100）
 var StageDefinitions = []StageDefinition{
-	{Name: StageTenderParse, Label: "招标文件解析", Weight: 40, Order: 1},
+	{Name: StageTenderParse, Label: "招标文件解析", Weight: 35, Order: 1},
 	{Name: StageBidParse, Label: "投标文件解析", Weight: 25, Order: 2},
 	{Name: StageChecklistBuild, Label: "审核清单生成", Weight: 5, Order: 3},
-	{Name: StageEvidenceMatch, Label: "证据定位", Weight: 4, Order: 4},
-	{Name: StageVerdict, Label: "逐条判定", Weight: 20, Order: 5},
-	{Name: StageFormatScan, Label: "暗标版式检查", Weight: 2, Order: 6},
-	{Name: StageScoring, Label: "评分对标", Weight: 2, Order: 7},
-	{Name: StageFinalize, Label: "汇总完成", Weight: 2, Order: 8},
+	{Name: StageAgentVerdict, Label: "智能取证判定", Weight: 29, Order: 4},
+	{Name: StageFormatScan, Label: "暗标版式检查", Weight: 2, Order: 5},
+	{Name: StageScoring, Label: "评分对标", Weight: 2, Order: 6},
+	{Name: StageFinalize, Label: "汇总完成", Weight: 2, Order: 7},
 }
 
 // StageProgressWeights 各阶段进度权重（总和 = 100）
@@ -225,6 +222,13 @@ const (
 	CheckPending   = "pending"
 	CheckConfirmed = "confirmed"
 	CheckRejected  = "rejected"
+)
+
+// HITL 挂起状态
+const (
+	HITLStatusNone         = ""
+	HITLStatusWaitingInput = "waiting_input"
+	HITLStatusResumed      = "resumed"
 )
 
 // 整改状态

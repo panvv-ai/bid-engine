@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"bid-engine/pkg/db/model"
+	"bid-engine/pkg/repo/agentclient"
 	bidreviewRepo "bid-engine/pkg/repo/bidreview"
 	repoLLM "bid-engine/pkg/repo/llm"
 	"bid-engine/pkg/repo/taskqueue"
@@ -110,6 +111,21 @@ func (s *svcImpl) startAsyncPipeline(ctx context.Context, projID, userID int64, 
 		startedAt := time.Now()
 		stageErr := s.executeStage(flowCtx, proj, stage)
 		if stageErr != nil {
+			if s.isCancelled(flowCtx, projID) {
+				cancelAt := time.Now()
+				stageStatus[stage] = bidreviewRepo.StageStatusPending
+				cancelledJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
+				_ = s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
+					"status":       bidreviewRepo.ProjectStatusCancelled,
+					"stage_status": cancelledJSON,
+					"finished_at":  cancelAt,
+					"cancelled_at": cancelAt,
+					"last_error":   "",
+				})
+				s.finishStageRun(flowCtx, projID, stage, bidreviewRepo.StageStatusPending, nil)
+				s.logger.Infow("审核任务在阶段执行中被取消", "project_id", projID, "stage", stage)
+				return taskqueue.Cancelled("用户取消审核任务")
+			}
 			s.logger.Infow("阶段执行失败", "project_id", projID, "stage", stage, "err", stageErr, "cost_ms", time.Since(startedAt).Milliseconds())
 			stageStatus[stage] = bidreviewRepo.StageStatusFailed
 			failedJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
@@ -183,10 +199,8 @@ func (s *svcImpl) executeStage(ctx context.Context, proj *model.BidReviewV2Proje
 		return s.stageBidParse(ctx, proj)
 	case bidreviewRepo.StageChecklistBuild:
 		return s.stageChecklistBuild(ctx, proj)
-	case bidreviewRepo.StageEvidenceMatch:
-		return s.stageEvidenceMatch(ctx, proj)
-	case bidreviewRepo.StageVerdict:
-		return s.stageVerdict(ctx, proj)
+	case bidreviewRepo.StageAgentVerdict:
+		return s.stageAgentVerdict(ctx, proj)
 	case bidreviewRepo.StageFormatScan:
 		return s.stageFormatScan(ctx, proj)
 	case bidreviewRepo.StageScoring:
@@ -264,6 +278,10 @@ func (s *svcImpl) stageBidParse(ctx context.Context, proj *model.BidReviewV2Proj
 	if len(files) == 0 {
 		return asNonRetryable(fmt.Errorf("审核项目缺少投标文件"))
 	}
+	embCfg, err := s.resolveEmbeddingConfig(ctx)
+	if err != nil {
+		return err
+	}
 	total := int32(len(files))
 	done := int32(0)
 	_ = s.repo.UpdateStageRun(ctx, proj.ID, bidreviewRepo.StageBidParse, map[string]interface{}{
@@ -302,6 +320,28 @@ func (s *svcImpl) stageBidParse(ctx context.Context, proj *model.BidReviewV2Proj
 			_ = s.repo.UpdateFile(ctx, f.ID, map[string]interface{}{"parse_status": "failed", "parse_error": err.Error()})
 			return fmt.Errorf("投标文件入库失败(%s): %w", f.FileName, err)
 		}
+		// 同步推送投标页文本至 bid-agent pgvector 索引（idx_bid_pages）
+		if err := s.setParsingProgress(ctx, proj.ID, bidreviewRepo.StageBidParse, int32((fileIndex*100+92)/len(files)), "构建投标向量索引"); err != nil {
+			return err
+		}
+		indexPages := make([]agentclient.BidPageIndexItem, 0, len(doc.Pages))
+		for _, p := range doc.Pages {
+			indexPages = append(indexPages, agentclient.BidPageIndexItem{
+				FileID:   f.ID,
+				FileName: f.FileName,
+				PageNo:   int32(p.PageNo),
+				Content:  p.Content,
+				IsTOC:    isTOCPage(p.PageNo, p.Content),
+			})
+		}
+		if idxRes, idxErr := s.agentClient.UpsertBidPages(ctx, int64(proj.UserCompanyID), proj.UserID, proj.ID, embCfg, indexPages); idxErr != nil {
+			_ = s.repo.UpdateFile(ctx, f.ID, map[string]interface{}{"parse_status": "failed", "parse_error": idxErr.Error()})
+			return fmt.Errorf("构建投标文件向量索引失败(%s): %w", f.FileName, idxErr)
+		} else {
+			s.logger.Infow("投标页向量索引构建完成",
+				"project_id", proj.ID, "file_id", f.ID,
+				"upserted", idxRes.Upserted, "embedded", idxRes.Embedded, "dim", idxRes.EmbeddingDim)
+		}
 		if err := s.repo.UpdateFile(ctx, f.ID, map[string]interface{}{
 			"parse_status": "parsed",
 			"page_count":   len(doc.Pages),
@@ -311,7 +351,7 @@ func (s *svcImpl) stageBidParse(ctx context.Context, proj *model.BidReviewV2Proj
 			return fmt.Errorf("更新投标文件解析状态失败: %w", err)
 		}
 		s.logger.Infow("投标文件解析完成", "project_id", proj.ID, "file_id", f.ID, "pages", len(doc.Pages),
-			"chunks", len(payload.Chunks), "terms", len(payload.Terms))
+			"chunks", len(payload.Chunks))
 		done++
 		percent := int32(0)
 		if total > 0 {
@@ -347,61 +387,15 @@ func (s *svcImpl) stageChecklistBuild(ctx context.Context, proj *model.BidReview
 	return nil
 }
 
-// stageEvidenceMatch 证据召回覆盖度评估（判定阶段按同一召回策略取候选页）
-func (s *svcImpl) stageEvidenceMatch(ctx context.Context, proj *model.BidReviewV2Project) error {
-	items, err := s.repo.GetChecklistItems(ctx, proj.ID)
+// stageAgentVerdict AI 智能取证与判定（由 bid-agent LangGraph 驱动，边消费 SSE 边落库）
+func (s *svcImpl) stageAgentVerdict(ctx context.Context, proj *model.BidReviewV2Project) error {
+	done, err := s.runAgentVerdictStage(ctx, proj)
 	if err != nil {
-		return err
-	}
-	files, err := s.repo.GetFilesByProjectAndType(ctx, proj.ID, "bid")
-	if err != nil {
-		return err
-	}
-	fileMap := make(map[int64]*model.BidReviewV2File, len(files))
-	for _, f := range files {
-		fileMap[f.ID] = f
-	}
-
-	matched, missed := int32(0), int32(0)
-	for _, item := range items {
-		hits, rErr := s.recallForItem(ctx, proj.ID, item, fileMap)
-		if rErr != nil {
-			return rErr
-		}
-		if len(hits) > 0 {
-			matched++
-		} else {
-			missed++
-		}
-	}
-	detail := fmt.Sprintf(`{"matched":%d,"missed":%d,"total":%d}`, matched, missed, matched+missed)
-	// 语义说明：本阶段"是否跑完"与"召回命中率"是两件事。
-	// 命中率（matched/missed）记入 detail_json；阶段本身跑完即 completed == total，
-	// 避免出现"已完成却显示 37/43"这类自相矛盾的进度读数。
-	if err := s.repo.UpdateStageRun(ctx, proj.ID, bidreviewRepo.StageEvidenceMatch, map[string]interface{}{
-		"total": matched + missed, "completed": matched + missed, "failed": 0, "detail_json": detail,
-	}); err != nil {
-		s.logger.Warnw("更新证据召回统计失败", "project_id", proj.ID, "err", err)
-	}
-	s.logger.Infow("证据召回完成", "project_id", proj.ID, "matched", matched, "missed", missed)
-	if matched == 0 {
-		return fmt.Errorf("投标文件中未召回任何候选证据，请确认投标文件内容与解析结果")
-	}
-	return nil
-}
-
-// stageVerdict 分层判定
-func (s *svcImpl) stageVerdict(ctx context.Context, proj *model.BidReviewV2Project) error {
-	done, err := s.runVerdictStage(ctx, proj)
-	if err != nil {
-		_ = s.repo.UpdateStageRun(ctx, proj.ID, bidreviewRepo.StageVerdict, map[string]interface{}{
+		_ = s.repo.UpdateStageRun(ctx, proj.ID, bidreviewRepo.StageAgentVerdict, map[string]interface{}{
 			"completed": done,
 		})
 		return err
 	}
-	_ = s.repo.UpdateStageRun(ctx, proj.ID, bidreviewRepo.StageVerdict, map[string]interface{}{
-		"total": done, "completed": done,
-	})
 	return nil
 }
 
@@ -487,6 +481,9 @@ func (s *svcImpl) clearStageData(ctx context.Context, proj *model.BidReviewV2Pro
 		if err := s.repo.DeleteDocumentContentByType(ctx, proj.ID, "bid"); err != nil {
 			return err
 		}
+		if err := s.agentClient.DeleteBidPages(ctx, int64(proj.UserCompanyID), proj.UserID, proj.ID, 0); err != nil {
+			s.logger.Warnw("清理 bid-agent 投标页索引失败（继续）", "project_id", proj.ID, "err", err)
+		}
 		files, err := s.repo.GetFilesByProjectAndType(ctx, proj.ID, "bid")
 		if err != nil {
 			return err
@@ -501,7 +498,10 @@ func (s *svcImpl) clearStageData(ctx context.Context, proj *model.BidReviewV2Pro
 	case bidreviewRepo.StageChecklistBuild:
 		return s.repo.DeleteChecklistItemsBySource(ctx, proj.ID,
 			[]string{SourcePreset, SourceAnalysis, SourceRule, SourceFormat})
-	case bidreviewRepo.StageVerdict:
+	case bidreviewRepo.StageAgentVerdict:
+		if err := s.repo.ResetChecklistHITLByProject(ctx, proj.ID); err != nil {
+			s.logger.Warnw("重置 HITL 挂起状态失败（继续）", "project_id", proj.ID, "err", err)
+		}
 		return s.repo.DeleteFindingsByProject(ctx, proj.ID)
 	case bidreviewRepo.StageFormatScan:
 		return s.repo.DeleteFindingsByDimension(ctx, proj.ID, bidreviewRepo.DimensionFormat)

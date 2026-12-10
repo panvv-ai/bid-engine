@@ -22,6 +22,10 @@ const (
 	CheckConfirmed = bidreviewRepo.CheckConfirmed
 	CheckRejected  = bidreviewRepo.CheckRejected
 
+	HITLStatusNone         = bidreviewRepo.HITLStatusNone
+	HITLStatusWaitingInput = bidreviewRepo.HITLStatusWaitingInput
+	HITLStatusResumed      = bidreviewRepo.HITLStatusResumed
+
 	RemediationTodo    = bidreviewRepo.RemediationTodo
 	RemediationDoing   = bidreviewRepo.RemediationDoing
 	RemediationDone    = bidreviewRepo.RemediationDone
