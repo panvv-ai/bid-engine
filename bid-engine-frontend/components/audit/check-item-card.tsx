@@ -172,8 +172,11 @@ function ReviewStatusButtons({
               type="button"
               role="radio"
               aria-checked={isActive}
-              disabled={disabled}
-              onClick={() => onChange(option.key)}
+              aria-disabled={disabled}
+              onClick={() => {
+                if (disabled) return;
+                onChange(option.key);
+              }}
               align="center"
               gap={1}
               px={2.5}
@@ -208,7 +211,7 @@ function ReviewStatusButtons({
   );
 }
 
-export default function CheckItemCard({
+const CheckItemCard = React.memo(function CheckItemCard({
   item,
   highlighted,
   onTrace,
@@ -1195,4 +1198,6 @@ export default function CheckItemCard({
       </Collapse>
     </Box>
   );
-}
+});
+
+export default CheckItemCard;

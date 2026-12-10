@@ -5,7 +5,7 @@
  * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4
  */
 
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Badge,
   Box,
@@ -186,12 +186,15 @@ export default function CheckListPanel({
     }
   };
 
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
   const requestDelete = useCallback(
     (itemId: number) => {
-      setDeleteTarget(items.find((it) => it.id === itemId) || null);
+      setDeleteTarget(itemsRef.current.find((it) => it.id === itemId) || null);
       deleteOnOpen();
     },
-    [items, deleteOnOpen],
+    [deleteOnOpen],
   );
 
   const confirmDelete = useCallback(async () => {
@@ -291,7 +294,7 @@ export default function CheckListPanel({
               审核完成后会按合规性/完整性/竞争力逐条给出结论与证据
             </Text>
           </Flex>
-        ) : loading ? (
+        ) : loading && items.length === 0 ? (
           <Text fontSize="sm" color="neutral.400" textAlign="center" py={10}>
             加载中…
           </Text>

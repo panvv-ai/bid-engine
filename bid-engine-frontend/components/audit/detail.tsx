@@ -12,7 +12,6 @@ import React, {
 import {
   Box,
   Flex,
-  Icon,
   Text,
   Badge,
   Button,
@@ -22,14 +21,12 @@ import {
   Alert,
   AlertIcon,
   Switch,
-  Tooltip,
   useDisclosure,
 } from "@chakra-ui/react";
 import {
   FiChevronDown,
   FiChevronUp,
   FiDownload,
-  FiList,
   FiRefreshCw,
   FiTool,
 } from "react-icons/fi";
@@ -59,11 +56,10 @@ import StagePanel from "./stage-panel";
 import {
   ChecklistItem,
   DimensionStat,
-  DIMENSION_META,
-  DIMENSION_ORDER,
   RecheckOptions,
   Remediation,
   ResumeItemPayload,
+  ReviewDetail,
   ReviewFile,
   ReviewProject,
   STAGE_LABELS,
@@ -198,12 +194,20 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
 
   const sourceRef = useRef<SourcePdfHandle>(null);
   const quickRefreshTimerRef = useRef<number | null>(null);
+  const [localDetail, setLocalDetail] = useState<ReviewDetail | null>(null);
   const [optimisticDetail, setOptimisticDetail] = useState<{
     project: ReviewProject;
     stages: StageInfo[];
   } | null>(null);
 
   useEffect(() => {
+    setLocalDetail(null);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (detailData) {
+      setLocalDetail(detailData);
+    }
     setOptimisticDetail(null);
   }, [detailData]);
 
@@ -233,32 +237,32 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     }, 2000);
   }, [safeFetchDetail]);
 
-  const serverProject: ReviewProject | null = detailData?.project || null;
+  const activeDetail: ReviewDetail | null = localDetail || detailData;
+  const serverProject: ReviewProject | null = activeDetail?.project || null;
   const project: ReviewProject | null =
     optimisticDetail?.project || serverProject;
   const files: ReviewFile[] = useMemo(
-    () => detailData?.files || [],
-    [detailData?.files],
+    () => activeDetail?.files || [],
+    [activeDetail?.files],
   );
   const items: ChecklistItem[] = useMemo(
-    () => detailData?.items || [],
-    [detailData?.items],
+    () => activeDetail?.items || [],
+    [activeDetail?.items],
   );
   const dimensions: DimensionStat[] = useMemo(
-    () => detailData?.dimensions || [],
-    [detailData?.dimensions],
+    () => activeDetail?.dimensions || [],
+    [activeDetail?.dimensions],
   );
   const remediations: Remediation[] = useMemo(
-    () => detailData?.remediations || [],
-    [detailData?.remediations],
+    () => activeDetail?.remediations || [],
+    [activeDetail?.remediations],
   );
   const serverStages: StageInfo[] = useMemo(
-    () => detailData?.stages || [],
-    [detailData?.stages],
+    () => activeDetail?.stages || [],
+    [activeDetail?.stages],
   );
   const stages: StageInfo[] = optimisticDetail?.stages || serverStages;
   const [loadingStage, setLoadingStage] = useState<string | null>(null);
-  const [recheckingDim, setRecheckingDim] = useState<string | null>(null);
 
   // 审核进度成功完成后才展示检查项；running/failed 时左栏置空（仅提示）
   const reviewCompleted = project?.status === "succeed";
@@ -329,9 +333,50 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
       if (res?.data?.code !== 200) {
         throw new Error(res?.data?.msg || "更新失败");
       }
-      fetchDetail();
+      // 局部更新当前检查项（以及“已通过”同步关闭的对应整改项），不触发全页重刷与焦点丢失
+      const nowIso = new Date().toISOString();
+      setLocalDetail((prev) => {
+        if (!prev) return prev;
+        const nextItems = (prev.items || []).map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                review_status: reviewStatus,
+                review_note: note,
+                reviewed_at: nowIso,
+              }
+            : it,
+        );
+        let nextRemediations = prev.remediations || [];
+        let nextProject = prev.project;
+        if (reviewStatus === "confirmed") {
+          let remediationChanged = false;
+          nextRemediations = nextRemediations.map((r) => {
+            if (r.checklist_item_id !== itemId) return r;
+            remediationChanged = true;
+            return {
+              ...r,
+              status: "done",
+              resolved_at: nowIso,
+              note: note || r.note,
+            };
+          });
+          if (remediationChanged && nextProject) {
+            const todoCount = nextRemediations.filter(
+              (r) => r.status === "todo" || r.status === "doing",
+            ).length;
+            nextProject = { ...nextProject, todo_items: todoCount };
+          }
+        }
+        return {
+          ...prev,
+          project: nextProject,
+          items: nextItems,
+          remediations: nextRemediations,
+        };
+      });
     },
-    [fetchUpdate, fetchDetail],
+    [fetchUpdate],
   );
 
   const handleRecheckItem = useCallback(
@@ -349,9 +394,9 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
       if (res?.data?.code !== 200) {
         throw new Error(res?.data?.msg || "复检失败");
       }
-      fetchDetail();
+      await safeFetchDetail();
     },
-    [fetchRecheck, projectId, fetchDetail],
+    [fetchRecheck, projectId, safeFetchDetail],
   );
 
   const handleResumeItem = useCallback(
@@ -371,9 +416,9 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
       if (res?.data?.code !== 200) {
         throw new Error(res?.data?.msg || "恢复挂起项失败");
       }
-      fetchDetail();
+      await safeFetchDetail();
     },
-    [fetchResume, projectId, fetchDetail],
+    [fetchResume, projectId, safeFetchDetail],
   );
 
   const handleAddItem = useCallback(
@@ -391,9 +436,9 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
       if (res?.data?.code !== 200) {
         throw new Error(res?.data?.msg || "添加失败");
       }
-      fetchDetail();
+      await safeFetchDetail();
     },
-    [fetchAdd, projectId, fetchDetail],
+    [fetchAdd, projectId, safeFetchDetail],
   );
 
   const handleDeleteItem = useCallback(
@@ -402,9 +447,40 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
       if (res?.data?.code !== 200) {
         throw new Error(res?.data?.msg || "删除失败");
       }
-      fetchDetail();
+      // 局部移除已删除项并同步统计计数，保留当前滚动位置与其他卡片展开状态
+      setLocalDetail((prev) => {
+        if (!prev) return prev;
+        const target = (prev.items || []).find((it) => it.id === itemId);
+        const nextItems = (prev.items || []).filter((it) => it.id !== itemId);
+        const nextRemediations = (prev.remediations || []).filter(
+          (r) => r.checklist_item_id !== itemId,
+        );
+        const nextDimensions = target
+          ? (prev.dimensions || []).map((d) =>
+              d.dimension === target.dimension
+                ? { ...d, total: Math.max(0, d.total - 1) }
+                : d,
+            )
+          : prev.dimensions;
+        const nextProject = prev.project
+          ? {
+              ...prev.project,
+              total_items: Math.max(0, nextItems.length),
+              todo_items: nextRemediations.filter(
+                (r) => r.status === "todo" || r.status === "doing",
+              ).length,
+            }
+          : prev.project;
+        return {
+          ...prev,
+          project: nextProject,
+          items: nextItems,
+          dimensions: nextDimensions,
+          remediations: nextRemediations,
+        };
+      });
     },
-    [fetchDeleteItem, fetchDetail],
+    [fetchDeleteItem],
   );
 
   const handleExport = useCallback(async () => {
@@ -423,32 +499,6 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     }
   }, [fetchExport, projectId, toast]);
 
-  // 整批复检：某个维度全部重新判定（投标文件更新后使用）
-  const handleRecheckDimension = useCallback(
-    async (dimension: string) => {
-      setRecheckingDim(dimension);
-      try {
-        const res = await fetchRecheck({
-          data: { project_id: Number(projectId), dimension },
-        });
-        if (res?.data?.code === 200) {
-          toast({
-            title: `已重新判定${DIMENSION_META[dimension]?.label || dimension}`,
-            status: "success",
-          });
-          fetchDetail();
-        } else {
-          toast({ title: res?.data?.msg || "整批复检失败", status: "error" });
-        }
-      } catch (e: any) {
-        toast({ title: e?.response?.data?.msg || "整批复检失败", status: "error" });
-      } finally {
-        setRecheckingDim(null);
-      }
-    },
-    [fetchRecheck, projectId, toast, fetchDetail],
-  );
-
   const handleSaveRule = useCallback(
     async (itemId: number) => {
       const res = await fetchRuleFromItem({ data: { item_id: itemId } });
@@ -465,9 +515,41 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
       if (res?.data?.code !== 200) {
         throw new Error(res?.data?.msg || "更新失败");
       }
-      fetchDetail();
+      // 局部更新对应整改项及顶部待整改计数，不影响左侧检查项列表状态
+      const nowIso = new Date().toISOString();
+      setLocalDetail((prev) => {
+        if (!prev) return prev;
+        const nextRemediations = (prev.remediations || []).map((r) => {
+          if (r.id !== id) return r;
+          const nextStatus = payload.status || r.status;
+          return {
+            ...r,
+            status: nextStatus,
+            note: payload.note !== undefined ? payload.note : r.note,
+            resolved_at:
+              payload.status === "done"
+                ? nowIso
+                : payload.status
+                  ? null
+                  : r.resolved_at,
+          };
+        });
+        const nextProject = prev.project
+          ? {
+              ...prev.project,
+              todo_items: nextRemediations.filter(
+                (r) => r.status === "todo" || r.status === "doing",
+              ).length,
+            }
+          : prev.project;
+        return {
+          ...prev,
+          project: nextProject,
+          remediations: nextRemediations,
+        };
+      });
     },
-    [fetchRemediationUpdate, fetchDetail],
+    [fetchRemediationUpdate],
   );
 
   const handleAnonymousToggle = useCallback(
@@ -659,7 +741,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     [leftPercent],
   );
 
-  if (detailLoading && !detailData) {
+  if (detailLoading && !activeDetail) {
     return (
       <Flex h="full" align="center" justify="center">
         <Spinner size="lg" color="primary.500" />
@@ -902,56 +984,6 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
         </Box>
       )}
 
-      {/* 整批复检：投标文件更新后只重跑某个维度的判定（清单筛选在上方清单的维度标签里，这里不是筛选） */}
-      {reviewCompleted && (
-        <Flex
-          gap={2}
-          flexWrap="wrap"
-          align="center"
-          justify="space-between"
-          rowGap={2}
-          flexShrink={0}
-          px={3}
-          py={2}
-          borderRadius="10px"
-          bg="neutral.50"
-          border="1px solid"
-          borderColor="neutral.100"
-        >
-          <Flex align="center" gap={2} minW={0} flex="1 1 20rem">
-            <Icon as={FiRefreshCw} color="workbench.muted" boxSize={3.5} flexShrink={0} />
-            <Text fontSize="11px" color="neutral.600">
-              投标文件更新后，可对某个维度整批重新判定；筛选清单请用上方清单里的维度标签
-            </Text>
-          </Flex>
-          <Flex align="center" gap={2} flexWrap="wrap" flexShrink={0}>
-            {DIMENSION_ORDER.map((dim) => (
-              <Tooltip
-                key={dim}
-                label={`重新判定${DIMENSION_META[dim].label}下的全部检查项`}
-                hasArrow
-                openDelay={200}
-              >
-                <Button
-                  size="xs"
-                  variant="outline"
-                  leftIcon={<FiList size={11} />}
-                  isLoading={recheckingDim === dim}
-                  onClick={() => handleRecheckDimension(dim)}
-                  _focusVisible={{
-                    outline: "2px solid",
-                    outlineColor: "gold.400",
-                    outlineOffset: "2px",
-                  }}
-                >
-                  {DIMENSION_META[dim].label}
-                </Button>
-              </Tooltip>
-            ))}
-          </Flex>
-        </Flex>
-      )}
-
       {/* 主体：左检查清单 + 右双栏原文；两侧都折叠时预览区整体渐收、左栏平滑占满 */}
       <Flex
         ref={workspaceRef}
@@ -982,7 +1014,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
         >
           <CheckListPanel
             items={visibleItems}
-            loading={detailLoading}
+            loading={detailLoading && !activeDetail}
             notCompleted={!reviewCompleted}
             highlightItemId={highlightItemId}
             onTrace={handleTrace}
