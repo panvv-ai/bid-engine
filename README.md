@@ -6,7 +6,7 @@
 
 <p align="center">面向招投标全流程的 AI 工作台</p>
 
-<p align="center"><strong>找标 · 读标 · 写标 · 审标 · 沉淀</strong></p>
+<p align="center"><strong>找标 · 评标 · 读标 · 写标 · 审标 · 沉淀</strong></p>
 
 <p align="center">
   <a href="./README.md"><strong>简体中文</strong></a> ·
@@ -25,12 +25,13 @@
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-%E2%89%A51.23-blue?logo=go" alt="Go 1.23+"></a>
   <a href="https://nextjs.org/"><img src="https://img.shields.io/badge/Next.js-14.2-black?logo=next.js" alt="Next.js 14.2"></a>
   <a href="https://chakra-ui.com/"><img src="https://img.shields.io/badge/Chakra%20UI-v2.8-teal?logo=chakraui" alt="Chakra UI v2.8"></a>
+  <a href="https://langchain-ai.github.io/langgraph/"><img src="https://img.shields.io/badge/LangGraph-AI%20Agent-1C3C3C?logo=langchain" alt="LangGraph"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="PolyForm Noncommercial 1.0.0"></a>
 </p>
 
 ![标擎个人工作台](./images/readme/hero-workbench.png)
 
-标擎把分散在多个工具中的招投标工作组织成一条可追溯、可协作的链路：先持续发现值得跟进的项目，再把招标文件拆成可核验的字段、条款和风险，随后完成标书大纲、正文生成与逐项审核，并将企业素材和审核规则沉淀下来。
+标擎把分散在多个工具中的招投标工作组织成一条可追溯、可协作的链路：先持续发现值得跟进的项目，再在标前结合企业资质业绩与长期投标红线完成 Go/No-Go 评标和文档溯源问答，随后把招标文件拆成可核验的字段、条款和风险，完成标书大纲、正文生成与逐项审核，并将企业素材和审核规则沉淀下来。
 
 这是一个可本地私有部署、模型可自行配置的专业工作台，而不是只负责生成一段文本的聊天工具。
 
@@ -40,7 +41,7 @@
 
 ## 为什么是标擎
 
-- **全链路衔接**：情报、解析、生成、审核和素材之间的数据可以连续流转，避免反复上传、复制和手工整理。
+- **全链路衔接**：情报、评标、解析、生成、审核和素材之间的数据可以连续流转，避免反复上传、复制和手工整理。
 - **结论可核验**：字段、条款、风险与审核问题都保留原文证据，可定位到 PDF 页码和区域。
 - **经验可复用**：企业资质、业绩、模板、图片、素材标签和审核规则沉淀为团队资产。
 - **部署与模型可控**：数据服务本地部署，LLM 支持 OpenAI 兼容接口，可按业务模块分别配置模型。
@@ -52,6 +53,7 @@
 | 模块 | 解决的问题 | 主要结果 |
 |---|---|---|
 | 招标情报站 | 公告分散，人工筛选成本高 | 多源采集、规则筛选、订阅提醒 |
+| 评标 / 问标 | 标前是否值得投标难判断，长文档问答缺依据 | Go/No-Go 评估、资质业绩核验、红线记忆与溯源问答 |
 | 招标解析 | 长文档难读，关键要求容易遗漏 | 字段、条款、风险、评分与大纲 |
 | 投标文件生成 | 从零写标书耗时，素材难复用 | 大纲评审、流式写作、在线编辑与导出 |
 | 投标文件审核 | 人工逐条比对容易漏项 | 清单审核、原文定位、整改闭环 |
@@ -70,6 +72,18 @@
 - 管理员可维护采集源、查看批次结果、重试失败任务并手工触发采集。
 
 ![招标情报站：公告筛选与订阅提醒](./images/readme/feature-intel.png)
+
+### 评标 / 问标
+
+在正式投入写标前，基于 LangGraph 编排与混合检索完成标前 Go/No-Go 评估、企业素材盘点与文档溯源问答。
+
+- 支持全局工作台、招标情报公告内嵌和招标解析抽屉三类作用域，集中管理多轮评标会话。
+- 标前 Go/No-Go 可行性评估：逐项核对资格条件、业绩合同额、预算与风险，自动检索企业素材库排查资质过期与业绩缺口，输出结构化对照表与可投性建议。
+- 文档溯源问答：结合 `pgvector` 向量与关键词混合检索回答付款节点、评分标准和废标条款等问题，答案附带原文页码，解析页内支持点击页码直跳 PDF 原文。
+- 跨项目长期投标红线记忆：基于 LangGraph Store 持久化保存用户的拒投红线与评审偏好，评标时自动预警。
+- 人工确认联动：涉及加入“我的关注”、转入招标解析或按蓝图创建标书项目等写操作时，先暂停等待人工确认再执行。
+
+![评标 / 问标：标前可行性评估与企业素材盘点](./images/readme/feature-bid-ask.png)
 
 ### 招标解析
 
@@ -148,9 +162,9 @@
 | Node.js | 推荐 `>= 22`，同时安装 npm | 本地运行前端 |
 | MySQL | `8.0+` | 业务数据库 |
 | `mysql` 客户端 | 必须存在于 `PATH` | 导入表结构，并被 `start.sh` 用于环境预检 |
-| Docker Desktop | 支持 `docker compose` | Redis、MinIO、Docling、转换与采集服务 |
+| Docker Desktop | 支持 `docker compose` | Redis、MinIO、Docling、转换、采集、Agent 编排（LangGraph）与可选可观测服务 |
 
-建议至少预留 8 GB 内存和 10 GB 磁盘空间。首次构建 `tender-intel-collector` 与 `doc-converter` 镜像时需要下载依赖并等待较长时间。
+建议至少预留 8 GB 内存（启用 Langfuse 可观测时建议 12 GB 以上）和 12 GB 磁盘空间。首次构建 `tender-intel-collector`、`doc-converter` 与 `bid-agent` 镜像时需要下载依赖并等待较长时间。
 
 验证命令：
 
@@ -219,7 +233,7 @@ mysql -h 127.0.0.1 -P 3306 -u root -proot \
   -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='smart-bid';"
 ```
 
-当前完整表结构应导入 102 张表。若使用其他 MySQL 地址、账号或密码，请创建
+当前完整表结构应导入 104 张表。`bid-agent` 使用独立的 `agent-postgres`（PostgreSQL 16 + `pgvector`）承载 LangGraph Checkpointer、长期记忆 Store 与向量派生索引，与业务库 MySQL 完全解耦，启动基础服务时会自动初始化，无需手工建表。若使用其他 MySQL 地址、账号或密码，请创建
 `bid-engine-backend/conf/conf-local.override.yml` 覆盖 DSN：
 
 ```yaml
@@ -247,8 +261,25 @@ docker compose ps
 | Docling | 5002 | PDF、DOC、DOCX 结构化解析 |
 | Doc-Converter | 5010 | 老旧 DOC/DOCX 转 PDF |
 | Tender Collector | 5011 | 招标公告采集 |
+| Agent Postgres | 5432 | PostgreSQL 16 + `pgvector`，承载 LangGraph Checkpointer/Store 与混合检索向量索引 |
+| Bid Agent | 5012 | LangGraph AI 编排与混合检索服务（评标/问标、标书生成、标书审核） |
 
-MySQL 由部署方独立管理，不包含在 `docker-compose.yml` 中。当前 compose 文件中的 Redis 与 MinIO 数据目录是维护者本机路径；迁移到其他机器时，请先把 `volumes` 改为本机可写目录。
+MySQL 由部署方独立管理，不包含在 `docker-compose.yml` 中。当前 compose 文件中的 Redis、MinIO 与 Agent Postgres 数据目录是维护者本机路径；迁移到其他机器时，请先把 `volumes` 改为本机可写目录。
+
+#### 可选：启用 Langfuse 全链路可观测
+
+`langfuse` 通过 Docker Compose `observability` profile 隔离，默认不随 `docker compose up -d` 启动。需要追踪 LangGraph 节点执行、Prompt 与耗时监控时，可按需启动：
+
+```bash
+docker compose --profile observability up -d langfuse
+```
+
+启动后访问 `http://localhost:3001` 创建项目并获取密钥，随后配置以下环境变量并重启 `bid-agent`：
+
+- `LANGFUSE_ENABLED=true`
+- `LANGFUSE_PUBLIC_KEY=<your-public-key>`
+- `LANGFUSE_SECRET_KEY=<your-secret-key>`
+- `LANGFUSE_HOST=http://langfuse:3000`（容器内默认值）
 
 ### 5. 启动前后端
 
@@ -282,7 +313,7 @@ http://localhost:3000/signin
 | 模型 ID | 例如服务商控制台中的模型标识 |
 | 响应类型 | 通常选择 `Chat Completions` |
 
-点击“测试连接”，确认成功后再保存。招标解析、标书生成、审核和素材 OCR 都依赖模型配置；后台招标情报任务还需要超管在“系统模型配置”中提供可用模型。
+点击“测试连接”，确认成功后再保存。招标解析、评标/问标、标书生成、审核和素材 OCR 都依赖模型配置；后台招标情报任务还需要超管在“系统模型配置”中提供可用模型。
 
 ### 8. 可选集成
 
@@ -310,10 +341,11 @@ cp .env.example .env.local
 | 数据库表不存在或接口 500 | 确认已创建 `smart-bid` 并完整导入 `docs/sql/smart-bid.sql` |
 | 文档解析不可用 | 执行 `docker compose ps`，确认 `docling` 和 `doc-converter` 为 running/healthy |
 | 情报采集不可用 | 确认 `tender-intel-collector` 已启动，并可访问 `http://localhost:5011/healthz` |
+| 评标/问标或 Agent 编排不可用 | 执行 `docker compose ps`，确认 `agent-postgres` 与 `bid-agent` 为 healthy，并可访问 `http://localhost:5012/healthz` |
 | AI 任务持续失败 | 在“模型配置”中测试连通性，检查 Base URL、模型 ID、响应类型和账户额度 |
 | 页面无法调用后端 | 从项目根目录运行 `bash start.sh`，不要绕过项目配置单独启动 Next.js |
 | 端口被占用 | `start.sh` 会终止占用 3000/1022 的进程，请先保存其他项目的工作 |
-| Docker 数据目录报错 | 修改 `docker-compose.yml` 中 Redis、MinIO 的 `volumes` 为本机可写路径 |
+| Docker 数据目录报错 | 修改 `docker-compose.yml` 中 Redis、MinIO、Agent Postgres 的 `volumes` 为本机可写路径 |
 
 ### 可选：容器方式运行前后端
 
@@ -340,7 +372,8 @@ bash docker-start.sh local
 |---|---|
 | 前端 | Next.js 14 App Router、TypeScript、Chakra UI v2.8、TipTap v3 |
 | 后端 | Go 1.23+、Gin v1.9、GORM v1.24、gorm.io/gen |
-| 数据与队列 | MySQL 8.0+、Redis 7、MinIO |
+| 数据与队列 | MySQL 8.0+、PostgreSQL 16 (`pgvector`)、Redis 7、MinIO |
+| AI 编排与检索 | Python 3.11、FastAPI、LangGraph（Checkpointer / Store）、`pgvector` 混合检索、Langfuse（可选） |
 | 文档处理 | Docling、doc-converter |
 | 招标情报采集 | Python、FastAPI、Playwright、trafilatura |
 | 身份与集成 | JWT Cookie、飞书扫码/IAM 回调、OpenAPI Token |
@@ -350,8 +383,9 @@ bash docker-start.sh local
 
 ```text
 招标公告
+  → 评标 / 问标：标前 Go/No-Go 评估、资质业绩混合检索、长期红线记忆、文档溯源问答
   → 招标解析：规范化、章节、字段、条款、风险、蓝图、摘要
-  → 标书生成：大纲确认、素材匹配、流式写作、在线编辑
+  → 标书生成：大纲确认、素材匹配、LangGraph 编排流式写作、在线编辑
   → 标书审核：清单生成、证据定位、人工复核、整改闭环
   → 导出交付与知识沉淀
 ```
@@ -366,11 +400,12 @@ bid-engine/
 ├── README.en.md               # English documentation
 ├── bid-engine-frontend/       # Next.js 前端
 ├── bid-engine-backend/        # Go 后端
+├── bid-agent/                 # LangGraph AI 编排与混合检索服务
 ├── tender-collection/         # 招标公告采集服务
 ├── docs/sql/                  # 数据库表结构与迁移 SQL
 ├── images/                    # README 截图与架构图
 ├── start.sh                   # 本地前后端一键启动
-├── docker-compose.yml         # 基础服务
+├── docker-compose.yml         # 基础服务（含 agent-postgres、bid-agent 与可选 langfuse）
 └── docker-compose-*.yaml      # 前后端容器编排
 ```
 
@@ -387,6 +422,10 @@ go build ./...
 cd ../bid-engine-frontend
 npm install --legacy-peer-deps
 npx tsc --noEmit
+
+# Agent 编排服务（可选，本地需 Python 3.11+）
+cd ../bid-agent
+pytest
 ```
 
 - 分支与提交约定见 [CONTRIBUTING.md](./CONTRIBUTING.md)。

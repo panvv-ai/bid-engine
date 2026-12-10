@@ -6,7 +6,7 @@
 
 <p align="center">An AI workbench for the complete tender and bid lifecycle</p>
 
-<p align="center"><strong>Discover · Understand · Draft · Review · Reuse</strong></p>
+<p align="center"><strong>Discover · Evaluate · Understand · Draft · Review · Reuse</strong></p>
 
 <p align="center">
   <a href="./README.md">简体中文</a> ·
@@ -25,12 +25,13 @@
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-%E2%89%A51.23-blue?logo=go" alt="Go 1.23+"></a>
   <a href="https://nextjs.org/"><img src="https://img.shields.io/badge/Next.js-14.2-black?logo=next.js" alt="Next.js 14.2"></a>
   <a href="https://chakra-ui.com/"><img src="https://img.shields.io/badge/Chakra%20UI-v2.8-teal?logo=chakraui" alt="Chakra UI v2.8"></a>
+  <a href="https://langchain-ai.github.io/langgraph/"><img src="https://img.shields.io/badge/LangGraph-AI%20Agent-1C3C3C?logo=langchain" alt="LangGraph"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="PolyForm Noncommercial 1.0.0"></a>
 </p>
 
 ![BidEngine workspace](./images/readme/hero-workbench.png)
 
-BidEngine connects the fragmented work of tender discovery, document analysis, bid drafting, compliance review, and enterprise knowledge reuse into one traceable workflow.
+BidEngine connects the fragmented work of tender discovery, pre-bid Go/No-Go evaluation and Q&A, document analysis, bid drafting, compliance review, and enterprise knowledge reuse into one traceable workflow.
 
 It is a self-hostable professional workbench with configurable language models, not a chat interface that only produces isolated blocks of text.
 
@@ -42,7 +43,7 @@ The Chinese [README](./README.md) is the canonical version. This English documen
 
 ## Why BidEngine
 
-- **Connected workflow**: Intelligence, analysis, drafting, review, and materials share context instead of requiring repeated uploads and manual copying.
+- **Connected workflow**: Intelligence, evaluation, analysis, drafting, review, and materials share context instead of requiring repeated uploads and manual copying.
 - **Verifiable output**: Fields, clauses, risks, and review findings retain page-level source evidence that can be checked in the original PDF.
 - **Reusable knowledge**: Qualifications, project experience, templates, images, tags, and review rules become persistent team assets.
 - **Deployment and model control**: Infrastructure can run locally, and OpenAI-compatible LLM endpoints can be configured independently for each business module.
@@ -54,6 +55,7 @@ The Chinese [README](./README.md) is the canonical version. This English documen
 | Module | Problem | Outcome |
 |---|---|---|
 | Tender Intelligence | Opportunities are scattered across many sources | Multi-source collection, filtering, and subscriptions |
+| Bid Evaluation & Q&A | Pre-bid feasibility is hard to judge and document Q&A lacks citations | Go/No-Go assessment, qualification/experience checks, redline memory, and cited Q&A |
 | Tender Analysis | Long documents are difficult to inspect consistently | Structured fields, clauses, risks, scoring, and outlines |
 | Bid Generation | Writing from scratch is slow and materials are hard to reuse | Outline review, streaming generation, editing, and export |
 | Bid Review | Manual requirement-by-requirement checks miss issues | Checklist review, source tracing, and remediation |
@@ -72,6 +74,18 @@ Replace manual browsing with continuous opportunity discovery based on your area
 - Let administrators manage sources, inspect collection runs, retry failures, and trigger collection manually.
 
 ![Tender Intelligence: notice filtering and subscriptions](./images/readme/feature-intel.png)
+
+### Bid Evaluation & Q&A
+
+Before investing effort in drafting, run pre-bid Go/No-Go evaluations, audit enterprise readiness, and ask cited questions powered by LangGraph orchestration and hybrid retrieval.
+
+- Works across three scopes—the global evaluation workbench, embedded inside tender notices, and as a side drawer in tender analysis—with unified multi-turn session history.
+- Pre-bid Go/No-Go feasibility evaluation: cross-checks qualification thresholds, contract values, budget, and risks against your material library to flag expired certificates and experience gaps in a structured comparison table.
+- Cited document Q&A: combines `pgvector` semantic and keyword hybrid search to answer questions on payment milestones, scoring criteria, and disqualification clauses, with clickable page citations that jump straight to the PDF source.
+- Cross-project redline memory: persists long-term no-bid redlines and review preferences in LangGraph Store and automatically warns during future evaluations.
+- Human-in-the-loop workspace actions: pauses for explicit user approval before executing write actions such as adding watch items, starting tender analysis, or creating a bid project from an outline.
+
+![Bid Evaluation & Q&A: pre-bid feasibility assessment and material inventory](./images/readme/feature-bid-ask.png)
 
 ### Tender Document Analysis
 
@@ -152,9 +166,9 @@ Default ports:
 | Node.js | `>= 22` recommended, with npm | Run the frontend locally |
 | MySQL | `8.0+` | Application database |
 | `mysql` client | Must be available in `PATH` | Import the schema and satisfy `start.sh` preflight checks |
-| Docker Desktop | With `docker compose` | Redis, MinIO, Docling, conversion, and collection services |
+| Docker Desktop | With `docker compose` | Redis, MinIO, Docling, conversion, collection, LangGraph agent orchestration, and optional observability |
 
-We recommend at least 8 GB of memory and 10 GB of free disk space. The first build of `tender-intel-collector` and `doc-converter` downloads dependencies and can take several minutes.
+We recommend at least 8 GB of memory (12 GB+ if enabling Langfuse observability) and 12 GB of free disk space. The first build of `tender-intel-collector`, `doc-converter`, and `bid-agent` downloads dependencies and can take several minutes.
 
 Verify the tools:
 
@@ -223,7 +237,7 @@ mysql -h 127.0.0.1 -P 3306 -u root -proot \
   -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='smart-bid';"
 ```
 
-The complete schema currently creates 102 tables.
+The complete schema currently creates 104 tables. `bid-agent` uses a dedicated `agent-postgres` instance (PostgreSQL 16 + `pgvector`) for LangGraph Checkpointer state, long-term Store memory, and rebuildable vector indexes, completely decoupled from MySQL and initialized automatically on container startup.
 
 To use a different MySQL endpoint or credentials, create
 `bid-engine-backend/conf/conf-local.override.yml` and override the DSN:
@@ -251,8 +265,25 @@ docker compose ps
 | Docling | 5002 | Structured PDF, DOC, and DOCX parsing |
 | Doc-Converter | 5010 | Legacy DOC/DOCX to PDF conversion |
 | Tender Collector | 5011 | Public tender notice collection |
+| Agent Postgres | 5432 | PostgreSQL 16 + `pgvector` for LangGraph Checkpointer/Store and hybrid vector indexes |
+| Bid Agent | 5012 | LangGraph AI orchestration and hybrid retrieval service (evaluation/Q&A, bid generation, review) |
 
-MySQL is managed separately and is not included in `docker-compose.yml`. The current compose file uses the maintainer's local paths for Redis and MinIO data. When moving to another machine, change those `volumes` to writable local directories first.
+MySQL is managed separately and is not included in `docker-compose.yml`. The current compose file uses the maintainer's local paths for Redis, MinIO, and Agent Postgres data. When moving to another machine, change those `volumes` to writable local directories first.
+
+#### Optional: Enable Langfuse Observability
+
+`langfuse` is isolated under the Docker Compose `observability` profile and is not started by default with `docker compose up -d`. To trace LangGraph node execution, prompts, and latency, start it on demand:
+
+```bash
+docker compose --profile observability up -d langfuse
+```
+
+Open `http://localhost:3001` to create a project and generate keys, then configure these environment variables and restart `bid-agent`:
+
+- `LANGFUSE_ENABLED=true`
+- `LANGFUSE_PUBLIC_KEY=<your-public-key>`
+- `LANGFUSE_SECRET_KEY=<your-secret-key>`
+- `LANGFUSE_HOST=http://langfuse:3000` (default inside Docker network)
 
 ### 5. Start the Frontend and Backend
 
@@ -288,7 +319,7 @@ Sign in and open **System Management > Model Configuration**. Configure at least
 | Model ID | Model identifier from the provider console |
 | Response type | Usually `Chat Completions` |
 
-Use **Test Connection** before saving. Tender analysis, bid generation, review, and material OCR depend on a working model configuration. Background tender-intelligence jobs also require a super administrator to configure an available system model.
+Use **Test Connection** before saving. Tender analysis, bid evaluation & Q&A, bid generation, review, and material OCR depend on a working model configuration. Background tender-intelligence jobs also require a super administrator to configure an available system model.
 
 ### 8. Optional Integrations
 
@@ -318,10 +349,11 @@ Use `bid-engine-backend/conf/conf-local.override.yml` for private PDF services, 
 | Database tables are missing or APIs return 500 | Create `smart-bid` and import all of `docs/sql/smart-bid.sql` |
 | Document parsing is unavailable | Run `docker compose ps` and verify that `docling` and `doc-converter` are running and healthy |
 | Tender collection is unavailable | Verify `tender-intel-collector` and open `http://localhost:5011/healthz` |
+| Bid evaluation/Q&A or agent orchestration is unavailable | Run `docker compose ps` to verify `agent-postgres` and `bid-agent` are healthy, and check `http://localhost:5012/healthz` |
 | AI jobs keep failing | Test the model configuration and verify Base URL, model ID, response type, and account quota |
 | The frontend cannot reach the backend | Start the app from the repository root with `bash start.sh` |
 | A required port is in use | `start.sh` terminates processes on 3000/1022, so save other work before running it |
-| Docker reports a data-directory error | Change the Redis and MinIO `volumes` in `docker-compose.yml` to writable local paths |
+| Docker reports a data-directory error | Change the Redis, MinIO, and Agent Postgres `volumes` in `docker-compose.yml` to writable local paths |
 
 ### Optional: Run the Frontend and Backend in Containers
 
@@ -347,7 +379,8 @@ Open `http://localhost:8080`. In container mode, the frontend uses `8080` and th
 |---|---|
 | Frontend | Next.js 14 App Router, TypeScript, Chakra UI v2.8, TipTap v3 |
 | Backend | Go 1.23+, Gin v1.9, GORM v1.24, gorm.io/gen |
-| Data and queues | MySQL 8.0+, Redis 7, MinIO |
+| Data and queues | MySQL 8.0+, PostgreSQL 16 (`pgvector`), Redis 7, MinIO |
+| AI orchestration and retrieval | Python 3.11, FastAPI, LangGraph (Checkpointer / Store), `pgvector` hybrid search, Langfuse (optional) |
 | Document processing | Docling, doc-converter |
 | Tender collection | Python, FastAPI, Playwright, trafilatura |
 | Identity and integrations | JWT cookie, Feishu QR/IAM callback, OpenAPI token |
@@ -357,8 +390,9 @@ Open `http://localhost:8080`. In container mode, the frontend uses `8080` and th
 
 ```text
 Tender notice
+  → Bid evaluation & Q&A: pre-bid Go/No-Go assessment, hybrid material search, redline memory, cited Q&A
   → Tender analysis: normalization, chapters, fields, clauses, risks, outline, summary
-  → Bid generation: outline review, material matching, streaming drafting, editing
+  → Bid generation: outline review, material matching, LangGraph streaming drafting, editing
   → Bid review: checklist generation, evidence tracing, human review, remediation
   → Export and reusable knowledge
 ```
@@ -373,11 +407,12 @@ bid-engine/
 ├── README.en.md               # English documentation
 ├── bid-engine-frontend/       # Next.js frontend
 ├── bid-engine-backend/        # Go backend
+├── bid-agent/                 # LangGraph AI orchestration and hybrid retrieval service
 ├── tender-collection/         # Tender notice collection service
 ├── docs/sql/                  # Database schema and migrations
 ├── images/                    # README screenshots and architecture diagrams
 ├── start.sh                   # Local full-stack launcher
-├── docker-compose.yml         # Supporting services
+├── docker-compose.yml         # Supporting services (including agent-postgres, bid-agent, and optional langfuse)
 └── docker-compose-*.yaml      # Frontend and backend container manifests
 ```
 
@@ -394,6 +429,10 @@ go build ./...
 cd ../bid-engine-frontend
 npm install --legacy-peer-deps
 npx tsc --noEmit
+
+# Agent orchestration service (optional, requires Python 3.11+ locally)
+cd ../bid-agent
+pytest
 ```
 
 - Contribution and commit conventions: [CONTRIBUTING.md](./CONTRIBUTING.md).
