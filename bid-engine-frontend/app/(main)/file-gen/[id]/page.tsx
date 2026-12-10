@@ -36,6 +36,11 @@ import OutlineNav from "@/components/file-gen/outline-nav";
 import OutlineSidebar from "@/components/file-gen/outline-sidebar";
 import OutlineReviewGate from "@/components/file-gen/outline-review-gate";
 import FloatingPanel from "@/components/file-gen/floating-panel";
+import {
+  readFloatingPanelPreference,
+  writeFloatingPanelPreference,
+  type FloatingPanelMode,
+} from "@/components/file-gen/panel-preference";
 import ChapterAiModal from "@/components/file-gen/chapter-ai-modal";
 import SpecApprovalBar from "@/components/file-gen/spec-approval-bar";
 import AgentTracePanel from "@/components/file-gen/agent-trace-panel";
@@ -142,7 +147,12 @@ export default function FileGenDetailPage() {
   const [traceExpanded, setTraceExpanded] = useState(false);
   const [resumingSpec, setResumingSpec] = useState(false);
   const [resumeSpecError, setResumeSpecError] = useState<string | null>(null);
-  const [progress, setProgress] = useState({ current: 0, total: 0, pct: 0 });
+  // 本轮任务范围内的完成数（仅作辅助展示；项目进度以大纲章节状态为唯一数据源）
+  const [taskProgress, setTaskProgress] = useState({
+    current: 0,
+    total: 0,
+    pct: 0,
+  });
   const [length, setLength] = useState("standard");
   const [enableSpecHitl, setEnableSpecHitl] = useState(false);
   const [isAnonymous, setIsAnonymous] = useState(false);
@@ -160,17 +170,16 @@ export default function FileGenDetailPage() {
   const [unconfirming, setUnconfirming] = useState(false);
   const [materialOpen, setMaterialOpen] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState(false);
-  const [panelMode, setPanelMode] = useState<
-    "pinned" | "floating" | "collapsed"
-  >("pinned");
+  const [panelMode, setPanelMode] = useState<FloatingPanelMode>("pinned");
   const [isHovering, setIsHovering] = useState(false);
   const [activeOutlineId, setActiveOutlineId] = useState<number>(0);
   const [panelCompact, setPanelCompact] = useState(false);
-  // 窄屏（<lg 992px）：大纲自动折叠 + 面板自动缩小；手动调整用 ref 记录，跨回宽屏时尊重用户选择
+  const [panelHydrated, setPanelHydrated] = useState(false);
+  // 窄屏（<lg 992px）：大纲自动折叠；浮动面板仅在用户从未手动设置偏好时跟随视口默认
   const [isBelowLg] = useMediaQuery("(max-width: 61.98em)");
   const wasBelowLgRef = useRef(isBelowLg);
   const manualNavRef = useRef(false);
-  const manualCompactRef = useRef(false);
+  const hasSavedPanelPrefRef = useRef(false);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragControls = useDragControls();
   const editorAreaRef = useRef<HTMLDivElement>(null);
@@ -235,20 +244,46 @@ export default function FileGenDetailPage() {
     return restoreSidebar;
   }, [collapseForDetail, restoreSidebar]);
 
-  // 视口跨过 lg 时：宽→窄 自动折叠大纲并缩小面板；窄→宽 恢复默认（除非窄屏期间手动调整过）
+  // 挂载时从 localStorage 回填浮动功能面板偏好（无记录时保持默认展开且钉住）
+  useEffect(() => {
+    const saved = readFloatingPanelPreference();
+    if (saved) {
+      hasSavedPanelPrefRef.current = true;
+      setPanelMode(saved.mode);
+      setPanelCompact(saved.compact);
+    }
+    setPanelHydrated(true);
+    return () => {
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 用户手动调整面板状态：统一写入状态并持久化到 localStorage，后续页面刷新/生成均严格尊重
+  const applyUserPanelPref = useCallback(
+    (nextMode: FloatingPanelMode, nextCompact: boolean) => {
+      hasSavedPanelPrefRef.current = true;
+      setPanelMode(nextMode);
+      setPanelCompact(nextCompact);
+      writeFloatingPanelPreference({ mode: nextMode, compact: nextCompact });
+    },
+    [],
+  );
+
+  // 视口跨过 lg 时：宽→窄 自动折叠大纲；浮动面板仅在用户从未手动设置偏好时跟随视口缩放
   useEffect(() => {
     const wasBelow = wasBelowLgRef.current;
     if (isBelowLg === wasBelow) return;
     if (isBelowLg) {
       manualNavRef.current = false;
-      manualCompactRef.current = false;
       setNavCollapsed(true);
-      setPanelCompact(true);
+      if (!hasSavedPanelPrefRef.current) setPanelCompact(true);
     } else {
       if (!manualNavRef.current) setNavCollapsed(false);
-      if (!manualCompactRef.current) setPanelCompact(false);
+      if (!hasSavedPanelPrefRef.current) setPanelCompact(false);
       manualNavRef.current = false;
-      manualCompactRef.current = false;
     }
     wasBelowLgRef.current = isBelowLg;
   }, [isBelowLg]);
@@ -270,6 +305,16 @@ export default function FileGenDetailPage() {
     () => localOutline.filter((node) => !isDocumentRootOutline(node)),
     [localOutline],
   );
+  // 项目进度唯一口径（与后端 generationCompletion、列表页卡片一致）：
+  // 排除目录根节点后已完成章节数 / 章节总数，向下取整，全部完成才为 100%
+  const overallProgress = useMemo(() => {
+    const total = contentOutline.length;
+    const current = contentOutline.filter(
+      (node) => node.genStatus === "succeeded",
+    ).length;
+    const pct = total > 0 ? Math.min(100, Math.floor((current * 100) / total)) : 0;
+    return { current, total, pct };
+  }, [contentOutline]);
 
   // 章节级 AI 弹层目标（重写/扩写/缩写；生成本章/重新生成直接触发不进弹层）
   const [chapterAiTarget, setChapterAiTarget] = useState<{
@@ -288,12 +333,6 @@ export default function FileGenDetailPage() {
     () => localOutline.some((n) => n.parentId === activeOutlineId),
     [activeOutlineId, localOutline],
   );
-
-  // 章节级生成开始前确保面板可见（毛玻璃遮罩 + 停止生成依赖展开面板）
-  const ensurePanelVisible = useCallback(() => {
-    setPanelCompact(false);
-    setPanelMode((m) => (m === "collapsed" ? "floating" : m));
-  }, []);
 
   const markOutlineStatus = useCallback((outlineId: number, status: string) => {
     setLocalOutline((prev) =>
@@ -452,14 +491,11 @@ export default function FileGenDetailPage() {
               ? "stopping"
               : "running",
       );
-      setProgress({
+      setTaskProgress({
         current: Number(task.completedCount || 0),
         total: Number(task.totalCount || 0),
         pct: Number(task.progress || 0),
       });
-      ensurePanelVisible();
-      setPanelMode("pinned");
-      setPanelCompact(false);
       void fetchBidGenTraces(id, task.id).then((rows) => {
         if (rows.length > 0) setAgentTraces(rows);
       });
@@ -487,7 +523,7 @@ export default function FileGenDetailPage() {
           const current = Number(data?.current ?? data?.completedCount ?? 0);
           const total = Number(data?.total ?? data?.totalCount ?? 0);
           const pct = Number(data?.progress ?? 0);
-          setProgress({ current, total, pct });
+          setTaskProgress({ current, total, pct });
         },
         onSnapshot: (data) => {
           const outlineId = Number(data?.currentOutlineId || 0);
@@ -608,7 +644,7 @@ export default function FileGenDetailPage() {
               message: "等待确认本章写作要点与拟引用素材",
             },
           }));
-          editorRef.current?.findHeadingAndScroll(data.outlineId);
+          editorRef.current?.findHeadingAndScroll(data.outlineId, data.title);
         },
         onAgentTrace: (trace) => {
           upsertAgentTrace(trace);
@@ -675,7 +711,18 @@ export default function FileGenDetailPage() {
             duration: 4000,
           });
         },
-        onProgress: (value) => setProgress(value),
+        onProgress: (value) => {
+          // SSE progress 的 current/total/pct 为项目级口径（由大纲状态推导展示），这里只同步本轮任务计数
+          const current = Number(value?.taskCurrent ?? 0);
+          const total = Number(value?.taskTotal ?? 0);
+          if (total > 0) {
+            setTaskProgress({
+              current,
+              total,
+              pct: Math.min(100, Math.floor((current * 100) / total)),
+            });
+          }
+        },
         onError: (data) => finishGenerationSession("error", data.msg),
         onDone: () => finishGenerationSession("done"),
         onCancelled: () => finishGenerationSession("cancelled"),
@@ -684,7 +731,6 @@ export default function FileGenDetailPage() {
     [
       applyPartialText,
       clearPendingDeltaRender,
-      ensurePanelVisible,
       fetchDetail,
       finishGenerationSession,
       id,
@@ -713,7 +759,7 @@ export default function FileGenDetailPage() {
         return;
       }
       setGenerationPhase("queued");
-      setProgress({ current: 0, total: 0, pct: 0 });
+      setTaskProgress({ current: 0, total: 0, pct: 0 });
       const genLength = lengthOverride || length;
       const forbiddenList = isAnonymous
         ? extraForbiddenTerms
@@ -829,13 +875,12 @@ export default function FileGenDetailPage() {
         return;
       }
       if (mode === "write") {
-        ensurePanelVisible();
         handleGenerate([outlineId], "write");
       } else {
         setChapterAiTarget({ outlineId, title: node.title });
       }
     },
-    [localOutline, ensurePanelVisible, handleGenerate, toast],
+    [localOutline, handleGenerate, toast],
   );
 
   // 功能面板章节 AI 按钮回调（针对当前选中章节）
@@ -854,10 +899,9 @@ export default function FileGenDetailPage() {
       if (!target) return;
       setChapterAiTarget(null);
       setLength(tier);
-      ensurePanelVisible();
       handleGenerate([target.outlineId], mode, instruction || undefined, tier);
     },
-    [chapterAiTarget, ensurePanelVisible, handleGenerate],
+    [chapterAiTarget, handleGenerate],
   );
 
   const handleCancel = useCallback(async () => {
@@ -1645,7 +1689,10 @@ export default function FileGenDetailPage() {
                 }
                 onJump={(oid) => {
                   setActiveOutlineId(oid);
-                  editorRef.current?.findHeadingAndScroll(oid);
+                  const targetTitle = localOutline.find(
+                    (n) => n.id === oid,
+                  )?.title;
+                  editorRef.current?.findHeadingAndScroll(oid, targetTitle);
                 }}
                 onAdd={addOutline}
                 onRename={renameOutline}
@@ -1738,16 +1785,19 @@ export default function FileGenDetailPage() {
               projectStatus={project?.status}
               lastError={project?.lastError}
               completedChapterCount={
-                contentOutline.filter((n) => n.genStatus === "succeeded").length
+                overallProgress.current
               }
-              totalChapterCount={contentOutline.length}
+              totalChapterCount={overallProgress.total}
               onResumeFromBreakpoint={() => handleGenerate()}
               expanded={traceExpanded}
               onToggleExpand={() => setTraceExpanded((v) => !v)}
               activeOutlineId={streamInfo?.outlineId || activeOutlineId}
               onJumpChapter={(oid) => {
                 setActiveOutlineId(oid);
-                editorRef.current?.findHeadingAndScroll(oid);
+                const targetTitle = localOutline.find(
+                  (n) => n.id === oid,
+                )?.title;
+                editorRef.current?.findHeadingAndScroll(oid, targetTitle);
               }}
             />
             {pendingSpec && (
@@ -1758,7 +1808,13 @@ export default function FileGenDetailPage() {
                 onConfirm={handleConfirmSpec}
               />
             )}
-            <Box flex="1" minH={0} position="relative">
+            <Flex
+              direction="column"
+              flex="1"
+              minH={0}
+              overflow="hidden"
+              position="relative"
+            >
               <BidEditor
               ref={editorRef}
               contentKey={`bidgen-${id}-${docEpoch}`}
@@ -1805,13 +1861,13 @@ export default function FileGenDetailPage() {
               onDirty={(d) => setDirty(d)}
               onOutlineSync={syncOutlineFromEditor}
             />
-            </Box>
+            </Flex>
           </Flex>
         </Flex>
 
-        {/* 右侧浮动面板（置于滚动容器外，横向滚动时保持悬浮可见） */}
+        {/* 右侧浮动面板（置于滚动容器外，横向滚动时保持悬浮可见；挂载回填偏好后再渲染避免闪烁） */}
         {/* 右侧边缘感应区 — collapsed 状态下可见 */}
-        {panelMode === "collapsed" && (
+        {panelHydrated && panelMode === "collapsed" && (
           <Box
             position="absolute"
             top={0}
@@ -1868,8 +1924,7 @@ export default function FileGenDetailPage() {
                 boxShadow="md"
                 cursor="pointer"
                 onClick={() => {
-                  setPanelCompact(false);
-                  setPanelMode("pinned");
+                  applyUserPanelPref("pinned", false);
                 }}
                 _hover={{ bg: "gold.50", borderColor: "gold.400" }}
                 _focusVisible={{
@@ -1890,7 +1945,7 @@ export default function FileGenDetailPage() {
                   color="primary.700"
                   lineHeight="1"
                 >
-                  {progress.pct}%
+                  {overallProgress.pct}%
                 </Text>
               </Flex>
             )}
@@ -1898,10 +1953,11 @@ export default function FileGenDetailPage() {
         )}
         {/* 浮动面板本体 */}
         <AnimatePresence>
-          {(panelMode === "pinned" ||
-            panelMode === "floating" ||
-            isHovering ||
-            panelCompact) && (
+          {panelHydrated &&
+            (panelMode === "pinned" ||
+              panelMode === "floating" ||
+              isHovering ||
+              panelCompact) && (
             <motion.div
               key="floating-panel"
               drag
@@ -1931,7 +1987,7 @@ export default function FileGenDetailPage() {
                 // floating mode: collapse after 200ms delay (skip in compact mode)
                 if (panelMode === "floating" && !panelCompact) {
                   hoverTimerRef.current = setTimeout(() => {
-                    setPanelMode("collapsed");
+                    applyUserPanelPref("collapsed", false);
                     setIsHovering(false);
                   }, 200);
                 }
@@ -1948,7 +2004,8 @@ export default function FileGenDetailPage() {
                 generating={generating}
                 generationPhase={generationPhase}
                 previewDegraded={previewDegraded}
-                progress={progress}
+                progress={overallProgress}
+                taskProgress={taskProgress}
                 streamTitle={streamInfo?.title}
                 streamStageText={
                   streamInfo?.outlineId
@@ -1983,31 +2040,34 @@ export default function FileGenDetailPage() {
                 onViewReview={handleViewReview}
                 creatingReview={creatingReview}
                 materialCount={
-                  contentOutline.filter((n) => n.genStatus === "succeeded").length
+                  overallProgress.current
                 }
                 onShowMaterials={() => setMaterialOpen(true)}
                 pinned={panelMode === "pinned"}
-                onTogglePin={() =>
-                  setPanelMode((m) => (m === "pinned" ? "floating" : "pinned"))
-                }
+                onTogglePin={() => {
+                  const nextMode: FloatingPanelMode =
+                    panelMode === "pinned" ? "floating" : "pinned";
+                  applyUserPanelPref(nextMode, panelCompact);
+                }}
                 onCollapse={() => {
-                  setPanelCompact(false);
-                  setPanelMode("collapsed");
+                  applyUserPanelPref("collapsed", false);
                   setIsHovering(false);
                 }}
                 compact={panelCompact}
                 onToggleCompact={() => {
-                  manualCompactRef.current = true;
-                  setPanelCompact((c) => !c);
+                  const nextCompact = !panelCompact;
+                  const nextMode: FloatingPanelMode =
+                    panelMode === "collapsed" ? "pinned" : panelMode;
+                  applyUserPanelPref(nextMode, nextCompact);
                 }}
                 dragControls={dragControls}
                 canCollapse={!panelCompact}
                 activeChapter={activeChapter}
                 projectStatus={project?.status}
                 completedChapterCount={
-                  contentOutline.filter((n) => n.genStatus === "succeeded").length
+                  overallProgress.current
                 }
-                totalChapterCount={contentOutline.length}
+                totalChapterCount={overallProgress.total}
                 activeChapterHasChildren={activeChapterHasChildren}
                 onChapterAiAction={handlePanelChapterAction}
               />
@@ -2031,7 +2091,7 @@ export default function FileGenDetailPage() {
           <DrawerBody py={4}>
             <Text fontSize="sm" color="gray.500" mb={4}>
               已完成{" "}
-              {contentOutline.filter((n) => n.genStatus === "succeeded").length}{" "}
+              {overallProgress.current}{" "}
               个章节（含人工标记完成），素材图随 AI 生成内容自动插入章末。
             </Text>
             <Grid templateColumns="repeat(2, 1fr)" gap={3}>

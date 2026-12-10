@@ -58,6 +58,8 @@ type Props = {
     | "stopping";
   previewDegraded?: boolean;
   progress: { current: number; total: number; pct: number };
+  /** 本轮任务范围内的完成数（按章生成/断点续写时与全文进度不同，仅作辅助展示） */
+  taskProgress?: { current: number; total: number; pct: number };
   streamTitle?: string;
   streamStageText?: string;
   traceCount?: number;
@@ -191,6 +193,7 @@ export default function FloatingPanel(props: Props) {
     generationPhase = "idle",
     previewDegraded,
     progress,
+    taskProgress,
     streamTitle,
     streamStageText,
     traceCount = 0,
@@ -248,6 +251,11 @@ export default function FloatingPanel(props: Props) {
   const allChaptersDone =
     totalChapterCount > 0 && completedChapterCount >= totalChapterCount;
   const isProjectFailed = projectStatus === "failed";
+  // 本轮任务只覆盖部分章节时才额外展示任务计数，避免与全文进度重复
+  const taskScopeLabel =
+    taskProgress && taskProgress.total > 0 && taskProgress.total !== progress.total
+      ? `本轮任务 ${taskProgress.current}/${taskProgress.total} 章`
+      : "";
 
   const phaseLabel =
     generationPhase === "queued"
@@ -325,7 +333,7 @@ export default function FloatingPanel(props: Props) {
           {generating ? (
             <>
               <Tooltip
-                label={`${phaseLabel} · ${streamTitle || "生成中"}（已完成 ${progress.current}/${progress.total} 章）`}
+                label={`${phaseLabel} · ${streamTitle || "生成中"}（全文已完成 ${progress.current}/${progress.total} 章${taskScopeLabel ? `，${taskScopeLabel}` : ""}）`}
                 placement="left"
               >
                 <Flex
@@ -490,6 +498,18 @@ export default function FloatingPanel(props: Props) {
                 />
               </Tooltip>
               <Divider borderColor="gray.100" w="6" />
+              <Tooltip label="折叠到右侧边缘" placement="left">
+                <IconButton
+                  aria-label="折叠面板"
+                  size="sm"
+                  variant="ghost"
+                  color="neutral.500"
+                  _hover={{ color: "gold.600", bg: "gold.50" }}
+                  icon={<FiMinus size="14" />}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={onCollapse}
+                />
+              </Tooltip>
               <Tooltip label="展开面板" placement="left">
                 <IconButton
                   aria-label="展开面板"
@@ -1224,9 +1244,23 @@ export default function FloatingPanel(props: Props) {
                 hasStripe
                 isAnimated
               />
-              <Text fontSize="xs" color="gray.500">
-                已完成 {progress.current}/{progress.total} 章 · {progress.pct}%
+              <Text
+                fontSize="xs"
+                color="gray.500"
+                sx={{ fontVariantNumeric: "tabular-nums" }}
+              >
+                全文已完成 {progress.current}/{progress.total} 章 · {progress.pct}%
               </Text>
+              {taskScopeLabel && (
+                <Text
+                  fontSize="11px"
+                  color="gray.400"
+                  mt={-1.5}
+                  sx={{ fontVariantNumeric: "tabular-nums" }}
+                >
+                  {taskScopeLabel}
+                </Text>
+              )}
               {onToggleTracePanel && (
                 <Button
                   size="xs"

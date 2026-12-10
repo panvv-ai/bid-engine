@@ -155,6 +155,7 @@ func (h *BidGenGenerateTaskHandler) Handle(ctx context.Context, queueTask *taskq
 
 	// 可重试错误保持项目锁定态，当前未提交章节恢复为 pending；下次重试将自动复用 bid-agent Checkpointer 续写。
 	s.resetGeneratingOutlines(context.Background(), task.ProjectID)
+	_, _, _, _ = s.refreshProjectProgress(context.Background(), task.ProjectID)
 	_ = s.repo.UpdateTaskFields(context.Background(), task.ID, map[string]interface{}{
 		"status": "pending", "error_msg": msg, "heartbeat_at": nil,
 	})
@@ -189,7 +190,7 @@ func generationUserMessage(err error) string {
 	}
 	rawMsg := err.Error()
 	if strings.Contains(rawMsg, "Error code: 403") || strings.Contains(rawMsg, "AccessDenied") || strings.Contains(rawMsg, "PermissionDeniedError") || strings.Contains(rawMsg, "IP access denied") {
-		return "大模型接口鉴权或 IP 白名单受限（403），请检查模型 API Key 配置后重试"
+		return "大模型接口拒绝访问（403），已按梯次间隔自动重试仍未恢复：可能是模型限流、IP 白名单或 API Key 权限问题，请稍后断点续写或检查模型配置"
 	}
 	if strings.Contains(rawMsg, "Error code: 401") || strings.Contains(rawMsg, "AuthenticationError") || strings.Contains(rawMsg, "InvalidApiKey") {
 		return "大模型 API Key 无效或已过期（401），请检查模型配置后重试"
@@ -344,6 +345,19 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 		})
 	}
 
+	// 项目级进度唯一口径：每次章节状态变化后重算落库并推送，列表页 / 详情页 / 状态轮询同源
+	publishProjectProgress := func() {
+		overallDone, overallTotal, overallPct, ok := s.refreshProjectProgress(ctx, proj.ID)
+		if !ok {
+			return
+		}
+		_, _ = s.publishGenerationEvent(ctx, task.ID, "progress", sseProgress{
+			Current: overallDone, Total: overallTotal, Pct: overallPct,
+			TaskCurrent: completed, TaskTotal: len(targets),
+		})
+	}
+	publishProjectProgress()
+
 	opts := s.loadTaskGenOptions(ctx, task.ID)
 	isAnonymous, forbiddenTerms := s.resolveAnonymousAndForbiddenTerms(ctx, proj, opts.IsAnonymous, opts.ForbiddenTerms)
 	if forbiddenTerms == nil {
@@ -399,6 +413,10 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 			})
 			s.clearGenerationPartial(ctx, task.ID)
 			_, _ = s.publishGenerationEvent(ctx, task.ID, "chapter_start", p)
+			// 改写/扩写已完成章节时，该章在重写期间不计入完成数，项目进度同步调整
+			if task.GenMode != GenModeWrite {
+				publishProjectProgress()
+			}
 
 		case "chapter_stage":
 			var p sseChapterStage
@@ -537,9 +555,7 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 			_, _ = s.publishGenerationEvent(ctx, task.ID, "chapter_done", sseChapterDone{
 				OutlineID: node.ID, JSON: segJSON,
 			})
-			_, _ = s.publishGenerationEvent(ctx, task.ID, "progress", sseProgress{
-				Current: completed, Total: len(targets), Pct: progressPct(completed, len(targets)),
-			})
+			publishProjectProgress()
 
 		case "chapter_error":
 			flushDelta()
@@ -551,20 +567,18 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 			if p.OutlineID > 0 {
 				_ = s.repo.UpdateOutlineNode(ctx, p.OutlineID, map[string]interface{}{"gen_status": OutlineGenFailed})
 			}
-			processed := completed + failedCount
+			// 失败章节不计入进度（此前按“已处理数”计算会让进度在失败时反而上涨）
 			_ = s.repo.UpdateTaskFields(ctx, task.ID, map[string]interface{}{
 				"current_outline_id": p.OutlineID,
 				"completed_count":    int32(completed),
-				"progress":           progressPct(processed, len(targets)),
+				"progress":           progressPct(completed, len(targets)),
 				"heartbeat_at":       time.Now(),
 			})
 			deltaBuf.Reset()
 			pendingDelta.Reset()
 			s.clearGenerationPartial(ctx, task.ID)
 			_, _ = s.publishGenerationEvent(ctx, task.ID, "chapter_error", p)
-			_, _ = s.publishGenerationEvent(ctx, task.ID, "progress", sseProgress{
-				Current: completed, Total: len(targets), Pct: progressPct(processed, len(targets)),
-			})
+			publishProjectProgress()
 
 		case "done":
 			flushDelta()

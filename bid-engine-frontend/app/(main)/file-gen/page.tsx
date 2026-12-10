@@ -809,7 +809,7 @@ function ProjectCard({
               : {})}
           >
             <Progress
-              value={project.progress || 8}
+              value={project.progress || 0}
               size="xs"
               colorScheme="gold"
               borderRadius="full"
@@ -822,7 +822,15 @@ function ProjectCard({
               color="whiteAlpha.700"
               fontSize="xs"
             >
-              <Text>{isParsing ? "正在解析结构" : "正在生成章节"}</Text>
+              <Text>
+                {isParsing
+                  ? "正在解析结构"
+                  : `正在生成章节${
+                      project.outlineCount > 0
+                        ? ` · ${project.succeededCount}/${project.outlineCount} 章`
+                        : ""
+                    }`}
+              </Text>
               <Text fontFamily="mono" fontWeight="700">
                 {project.progress || 0}%
               </Text>
@@ -864,7 +872,7 @@ function ProjectCard({
             {project.outlineCount > 0 && (
               <Progress
                 mt={2.5}
-                value={(project.succeededCount / project.outlineCount) * 100}
+                value={project.progress || 0}
                 size="xs"
                 colorScheme={project.status === "succeeded" ? "green" : "primary"}
                 bg="neutral.100"

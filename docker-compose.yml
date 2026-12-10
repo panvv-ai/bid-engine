@@ -154,6 +154,10 @@ services:
       AGENT_PG_DSN: postgresql://${AGENT_PG_USER:-bidagent}:${AGENT_PG_PASSWORD:-bidagent123}@agent-postgres:5432/${AGENT_PG_DB:-bid_agent}
       INTERNAL_TOKEN: ${BID_AGENT_INTERNAL_TOKEN:-bid-engine-local-agent-token}
       GO_INTERNAL_BASE_URL: ${GO_INTERNAL_BASE_URL:-http://host.docker.internal:1022}
+      # 写标 LLM 失败自动重试：重试次数 / 梯次间隔（秒）/ 403 是否按限流重试
+      LLM_RETRY_MAX_RETRIES: ${BID_AGENT_LLM_RETRY_MAX_RETRIES:-3}
+      LLM_RETRY_DELAYS_SEC: ${BID_AGENT_LLM_RETRY_DELAYS_SEC:-5,15,30}
+      LLM_RETRY_ON_FORBIDDEN: ${BID_AGENT_LLM_RETRY_ON_FORBIDDEN:-true}
       LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}

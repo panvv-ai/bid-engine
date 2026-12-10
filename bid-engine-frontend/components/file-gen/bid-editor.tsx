@@ -38,6 +38,7 @@ import {
 import { useEditor, EditorContent } from "@tiptap/react";
 import ThemedSelect from "@/components/common/themed-select";
 import { Fragment } from "@tiptap/pm/model";
+import { TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Heading from "@tiptap/extension-heading";
 import Image from "@tiptap/extension-image";
@@ -89,7 +90,7 @@ export type BidEditorHandle = {
   syncOutlineIds: (
     outline: { id: number; level: number; title: string }[],
   ) => void;
-  findHeadingAndScroll: (outlineId: number) => void;
+  findHeadingAndScroll: (outlineId: number, fallbackTitle?: string) => boolean;
   getJSON: () => any;
   getHTML: () => string;
   setEditable: (v: boolean) => void;
@@ -424,6 +425,79 @@ function outlineSectionRange(
   return { ...current, end, headings, index };
 }
 
+function normalizeHeadingTitle(raw: string): string {
+  return String(raw || "")
+    .replace(/\u3000/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function findHeadingTargetInDoc(
+  doc: any,
+  outlineId: number,
+  fallbackTitle?: string,
+): { pos: number; node: any } | null {
+  const topLevel = outlineSectionRange(doc, outlineId, false);
+  if (topLevel) {
+    return { pos: topLevel.pos, node: topLevel.node };
+  }
+  let nestedMatch: { pos: number; node: any } | null = null;
+  doc.descendants((node: any, pos: number) => {
+    if (nestedMatch) return false;
+    if (
+      node.type.name === "heading" &&
+      Number(node.attrs?.outlineId || 0) === outlineId
+    ) {
+      nestedMatch = { pos, node };
+      return false;
+    }
+    return true;
+  });
+  if (nestedMatch) return nestedMatch;
+
+  const targetTitle = normalizeHeadingTitle(fallbackTitle || "");
+  if (!targetTitle) return null;
+  let unanchoredTitleMatch: { pos: number; node: any } | null = null;
+  let anyTitleMatch: { pos: number; node: any } | null = null;
+  doc.descendants((node: any, pos: number) => {
+    if (node.type.name !== "heading") return true;
+    if (normalizeHeadingTitle(node.textContent || "") !== targetTitle) {
+      return true;
+    }
+    const existingId = Number(node.attrs?.outlineId || 0);
+    if (!existingId && !unanchoredTitleMatch) {
+      unanchoredTitleMatch = { pos, node };
+    }
+    if (!anyTitleMatch) {
+      anyTitleMatch = { pos, node };
+    }
+    return true;
+  });
+  return unanchoredTitleMatch || anyTitleMatch;
+}
+
+function findScrollableAncestor(
+  targetEl: HTMLElement,
+  preferred: HTMLElement | null,
+): HTMLElement | null {
+  if (preferred && preferred.scrollHeight > preferred.clientHeight + 1) {
+    return preferred;
+  }
+  let cur: HTMLElement | null = targetEl.parentElement;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const style = window.getComputedStyle(cur);
+    const oy = style.overflowY;
+    if (
+      (oy === "auto" || oy === "scroll" || oy === "overlay") &&
+      cur.scrollHeight > cur.clientHeight + 1
+    ) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
 const BidEditor = forwardRef<BidEditorHandle, Props>(
   function BidEditor(props, ref) {
     const {
@@ -447,6 +521,13 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
     const [tableRows, setTableRows] = useState(4);
     const [tableCols, setTableCols] = useState(3);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const scrollContainerRef = useRef<HTMLDivElement>(null);
+    const outlineRef = useRef(outline);
+    outlineRef.current = outline;
+    const jumpHighlightRef = useRef<{
+      el: HTMLElement | null;
+      timer: ReturnType<typeof setTimeout> | null;
+    }>({ el: null, timer: null });
     // AI 润色选中片段：状态机 idle → streaming → done / error → idle
     const [rewriteStatus, setRewriteStatus] = useState<
       "idle" | "streaming" | "done" | "error"
@@ -578,12 +659,21 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
       };
     }, [editor]);
 
-    // 卸载时清理防抖定时器 + 中止改写流
+    // 卸载时清理防抖定时器 + 中止改写流 + 清理标题跳转高亮
     useEffect(() => {
+      const jumpHighlight = jumpHighlightRef.current;
       return () => {
         if (syncTimerRef.current) {
           clearTimeout(syncTimerRef.current);
           syncTimerRef.current = null;
+        }
+        if (jumpHighlight.timer) {
+          clearTimeout(jumpHighlight.timer);
+          jumpHighlight.timer = null;
+        }
+        if (jumpHighlight.el) {
+          jumpHighlight.el.classList.remove("bid-heading-jump-target");
+          jumpHighlight.el = null;
         }
         rewriteSessionRef.current?.abort?.abort();
         rewriteSessionRef.current = null;
@@ -856,16 +946,130 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
         }
       },
       syncOutlineIds: (items) => syncHeadingIds(editor, items),
-      findHeadingAndScroll: (outlineId: number) => {
-        if (!editor) return;
-        const target = outlineSectionRange(editor.state.doc, outlineId, false);
-        if (!target) return;
-        editor
-          .chain()
-          .focus()
-          .setTextSelection(target.pos + 1)
-          .run();
-        editor.view?.dispatch(editor.view.state.tr.scrollIntoView());
+      findHeadingAndScroll: (outlineId: number, fallbackTitle?: string) => {
+        if (!editor || !editor.view) return false;
+        const resolvedTitle =
+          fallbackTitle ||
+          outlineRef.current?.find((item) => item.id === outlineId)?.title ||
+          "";
+        const target = findHeadingTargetInDoc(
+          editor.state.doc,
+          outlineId,
+          resolvedTitle,
+        );
+        const viewDom = editor.view.dom as HTMLElement;
+        let targetEl: HTMLElement | null = viewDom.querySelector<HTMLElement>(
+          `[data-outline-id="${outlineId}"]`,
+        );
+
+        if (!targetEl && target) {
+          const domNode = editor.view.nodeDOM(target.pos);
+          if (domNode instanceof HTMLElement) {
+            targetEl = domNode;
+          } else {
+            try {
+              const safePos = Math.min(
+                Math.max(target.pos + 1, 0),
+                editor.state.doc.content.size,
+              );
+              const atPos = editor.view.domAtPos(safePos).node;
+              const baseEl =
+                atPos instanceof HTMLElement ? atPos : atPos?.parentElement;
+              targetEl =
+                (baseEl?.closest("h1,h2,h3,h4,h5,h6") as HTMLElement | null) ||
+                baseEl ||
+                null;
+            } catch {
+              targetEl = null;
+            }
+          }
+        }
+
+        if (!targetEl && resolvedTitle) {
+          const normTitle = normalizeHeadingTitle(resolvedTitle);
+          const headingEls = viewDom.querySelectorAll<HTMLElement>(
+            "h1,h2,h3,h4,h5,h6",
+          );
+          for (let i = 0; i < headingEls.length; i += 1) {
+            if (
+              normalizeHeadingTitle(headingEls[i].textContent || "") ===
+              normTitle
+            ) {
+              targetEl = headingEls[i];
+              break;
+            }
+          }
+        }
+
+        if (!targetEl) return false;
+
+        // 可编辑状态下静默同步选区，不调用 focus()，避免 TipTap 异步 focus/scrollIntoView 反向抢回滚动位置
+        if (editor.isEditable && target) {
+          try {
+            const safePos = Math.min(
+              Math.max(target.pos + 1, 0),
+              editor.state.doc.content.size,
+            );
+            const sel = TextSelection.near(editor.state.doc.resolve(safePos));
+            editor.view.dispatch(editor.state.tr.setSelection(sel));
+          } catch {
+            // 选区同步失败不影响滚动定位
+          }
+        }
+
+        const reducedMotion =
+          typeof window !== "undefined" &&
+          Boolean(
+            window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+          );
+        const behavior: ScrollBehavior = reducedMotion ? "auto" : "smooth";
+        const scrollContainer = findScrollableAncestor(
+          targetEl,
+          scrollContainerRef.current,
+        );
+
+        if (scrollContainer) {
+          const containerRect = scrollContainer.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          const topOffset = 24;
+          const nextTop = Math.max(
+            0,
+            scrollContainer.scrollTop +
+              (targetRect.top - containerRect.top) -
+              topOffset,
+          );
+          scrollContainer.scrollTo({ top: nextTop, behavior });
+        } else {
+          targetEl.scrollIntoView({
+            behavior,
+            block: "start",
+            inline: "nearest",
+          });
+        }
+
+        // 标题落点高亮反馈（重复点击同一章节可重播动画）
+        if (jumpHighlightRef.current.timer) {
+          clearTimeout(jumpHighlightRef.current.timer);
+          jumpHighlightRef.current.timer = null;
+        }
+        if (jumpHighlightRef.current.el) {
+          jumpHighlightRef.current.el.classList.remove(
+            "bid-heading-jump-target",
+          );
+        }
+        // eslint-disable-next-line no-unused-expressions
+        targetEl.offsetWidth;
+        targetEl.classList.add("bid-heading-jump-target");
+        jumpHighlightRef.current.el = targetEl;
+        jumpHighlightRef.current.timer = setTimeout(() => {
+          targetEl?.classList.remove("bid-heading-jump-target");
+          if (jumpHighlightRef.current.el === targetEl) {
+            jumpHighlightRef.current.el = null;
+            jumpHighlightRef.current.timer = null;
+          }
+        }, 1450);
+
+        return true;
       },
       getJSON: () => (editor ? editor.getJSON() : null),
       getHTML: () => (editor ? editor.getHTML() : ""),
@@ -1492,7 +1696,9 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
 
         {/* 编辑区 */}
         <Box
+          ref={scrollContainerRef}
           flex="1"
+          minH={0}
           overflowY="auto"
           className="thin-scrollbars"
           px={{ base: 4, md: 10 }}
@@ -1501,6 +1707,16 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
           <Box w="full" minW={0}>
             <style>{`
             .bid-prose .tiptap { outline: none; min-height: 60vh; max-width: 75ch; margin-inline: auto; }
+            .bid-prose .tiptap h1, .bid-prose .tiptap h2, .bid-prose .tiptap h3, .bid-prose .tiptap h4, .bid-prose .tiptap h5, .bid-prose .tiptap h6 { scroll-margin-top: 24px; border-radius: 6px; }
+            @keyframes bidHeadingJumpFlash {
+              0% { background-color: rgba(212, 168, 83, 0.22); box-shadow: 0 0 0 6px rgba(212, 168, 83, 0.22), -10px 0 0 0 #D4A853; }
+              65% { background-color: rgba(212, 168, 83, 0.12); box-shadow: 0 0 0 6px rgba(212, 168, 83, 0.12), -10px 0 0 0 rgba(212, 168, 83, 0.55); }
+              100% { background-color: transparent; box-shadow: 0 0 0 6px transparent, -10px 0 0 0 transparent; }
+            }
+            .bid-prose .tiptap .bid-heading-jump-target { animation: bidHeadingJumpFlash 1.4s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+            @media (prefers-reduced-motion: reduce) {
+              .bid-prose .tiptap .bid-heading-jump-target { animation: none; background-color: rgba(212, 168, 83, 0.18); box-shadow: 0 0 0 6px rgba(212, 168, 83, 0.18), -10px 0 0 0 #D4A853; }
+            }
             .bid-prose .tiptap h1 { font-size: 1.9rem; font-weight: 700; color: #1E3A5F; margin: 1.6em 0 0.6em; line-height: 1.35; }
             .bid-prose .tiptap h2 { font-size: 1.5rem; font-weight: 700; color: #1E3A5F; margin: 1.4em 0 0.5em; line-height: 1.4; }
             .bid-prose .tiptap h3 { font-size: 1.25rem; font-weight: 600; color: #172E4C; margin: 1.2em 0 0.45em; line-height: 1.45; }

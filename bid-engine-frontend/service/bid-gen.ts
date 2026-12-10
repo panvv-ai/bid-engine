@@ -391,7 +391,10 @@ export type BidGenProjectStatus = {
   id: number;
   status: string;
   stage: string;
+  /** 项目进度：解析阶段为解析进度，其余阶段为章节完成度（与列表页同源） */
   progress: number;
+  completedCount?: number;
+  totalCount?: number;
   lastError?: string;
   runningTask?: GenerationTask | null;
   outlineStatuses?: Array<{ id: number; genStatus: string }>;
@@ -425,7 +428,13 @@ export type GenStreamHandlers = {
   onDelta?: (data: { outlineId: number; text: string }) => void;
   onChapterDone?: (data: { outlineId: number; json: any[] }) => void;
   onChapterError?: (data: { outlineId: number; msg: string }) => void;
-  onProgress?: (data: { current: number; total: number; pct: number }) => void;
+  onProgress?: (data: {
+    current: number;
+    total: number;
+    pct: number;
+    taskCurrent?: number;
+    taskTotal?: number;
+  }) => void;
   onError?: (data: { msg: string }) => void;
   onDone?: () => void;
   onCancelled?: () => void;

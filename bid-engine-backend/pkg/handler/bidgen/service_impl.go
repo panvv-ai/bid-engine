@@ -437,6 +437,8 @@ func (s *svcImpl) PageListProject(c *gin.Context) {
 			item.OutlineCount = v[0]
 			item.SucceededCount = v[1]
 		}
+		// 进度与详情页、状态轮询同源：解析阶段取解析进度，其余取章节完成度
+		item.Progress = displayProjectProgress(p.Status, p.Progress, item.SucceededCount, item.OutlineCount)
 		items = append(items, item)
 	}
 	c.JSON(200, gin.H{"code": 200, "data": gin.H{"list": items, "total": total}})
@@ -481,6 +483,8 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 	// 大纲树
 	outlineNodes, _ := s.repo.GetOutlineByProjectID(c, pid)
 	resp.Outline = buildOutlineResp(outlineNodes)
+	detailDone, detailTotal, _ := generationCompletion(outlineNodes)
+	resp.Progress = displayProjectProgress(proj.Status, proj.Progress, int64(detailDone), int64(detailTotal))
 
 	// 封面数据（导出时装配封面页使用）
 	if cover := s.buildCoverData(c, proj); cover != nil {
@@ -549,11 +553,14 @@ func (s *svcImpl) GetProjectStatus(c *gin.Context) {
 		}
 		outlineStatuses = append(outlineStatuses, outlineStatusItem{ID: n.ID, GenStatus: n.GenStatus})
 	}
+	statusDone, statusTotal, _ := generationCompletion(outlineNodes)
 	c.JSON(200, gin.H{"code": 200, "data": gin.H{
 		"id":              proj.ID,
 		"status":          status,
 		"stage":           stage,
-		"progress":        proj.Progress,
+		"progress":        displayProjectProgress(proj.Status, proj.Progress, int64(statusDone), int64(statusTotal)),
+		"completedCount":  statusDone,
+		"totalCount":      statusTotal,
 		"lastError":       proj.LastError,
 		"runningTask":     runningTask,
 		"outlineStatuses": outlineStatuses,

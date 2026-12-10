@@ -79,10 +79,14 @@ type sseChapterError struct {
 	Msg       string `json:"msg"`
 }
 
+// sseProgress 生成进度推送：current/total/pct 为项目级章节完成度（与列表卡片、状态轮询同一口径），
+// taskCurrent/taskTotal 为本轮任务范围内的完成数，仅作辅助展示。
 type sseProgress struct {
-	Current int `json:"current"`
-	Total   int `json:"total"`
-	Pct     int `json:"pct"`
+	Current     int `json:"current"`
+	Total       int `json:"total"`
+	Pct         int `json:"pct"`
+	TaskCurrent int `json:"taskCurrent"`
+	TaskTotal   int `json:"taskTotal"`
 }
 
 type sseError struct {
@@ -837,6 +841,30 @@ func (s *svcImpl) failGenerationTask(ctx context.Context, task *model.BidGenTask
 	s.clearResumePayload(ctx, task.ID)
 }
 
+// refreshProjectProgress 按唯一口径（非目录根章节中已完成的占比）重算并落库项目进度，返回最新快照。
+// 生成期每次章节状态变化都调用，保证列表页卡片、详情页面板、状态轮询看到的是同一个数。
+func (s *svcImpl) refreshProjectProgress(ctx context.Context, projectID int64) (completed, total, pct int, ok bool) {
+	nodes, err := s.repo.GetOutlineByProjectID(ctx, projectID)
+	if err != nil {
+		s.logger.Warnw("重算标书生成进度失败", "project_id", projectID, "err", err)
+		return 0, 0, 0, false
+	}
+	completed, total, pct = generationCompletion(nodes)
+	if err := s.repo.UpdateProjectFields(ctx, projectID, map[string]interface{}{"progress": pct}); err != nil {
+		s.logger.Warnw("落库标书生成进度失败", "project_id", projectID, "err", err)
+	}
+	return completed, total, pct, true
+}
+
+// displayProjectProgress 对外展示的项目进度：解析阶段沿用解析进度，其余阶段一律取章节完成度。
+func displayProjectProgress(status string, stored int32, completed, total int64) int32 {
+	if status == ProjectStatusParsing {
+		return stored
+	}
+	return int32(progressPct(int(completed), int(total)))
+}
+
+// generationCompletion 标书生成项目进度的唯一计算口径：排除目录根节点后，gen_status=succeeded 的章节数 / 章节总数（向下取整，全部完成才为 100）。
 func generationCompletion(nodes []*model.BidGenOutline) (completed, total, pct int) {
 	for _, node := range nodes {
 		if biddoc.IsDocumentRoot(node) {

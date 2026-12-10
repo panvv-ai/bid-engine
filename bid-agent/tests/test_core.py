@@ -90,3 +90,87 @@ def test_sse_formatting():
     out = format_sse("progress", {"done": 1})
     assert out == 'event: progress\ndata: {"done":1}\n\n'
     assert heartbeat_sse() == ": ping\n\n"
+
+
+class _FakeLLMError(Exception):
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def test_llm_retry_error_classification():
+    from app.core.llm_factory import (
+        is_fatal_llm_error,
+        is_hard_fatal_llm_error,
+        is_retryable_llm_error,
+    )
+
+    forbidden = _FakeLLMError("Error code: 403 - IP access denied", status_code=403)
+    throttled = _FakeLLMError("Error code: 429 - Too Many Requests", status_code=429)
+    bad_key = _FakeLLMError("Error code: 401 - InvalidApiKey", status_code=401)
+
+    # 403 默认按限流处理：节点内先重试，耗尽后仍视为项目级致命错误
+    assert is_retryable_llm_error(forbidden)
+    assert is_fatal_llm_error(forbidden)
+    assert not is_hard_fatal_llm_error(forbidden)
+
+    assert is_retryable_llm_error(throttled)
+    assert not is_fatal_llm_error(throttled)
+
+    # Key 无效等确定性失败绝不重试
+    assert not is_retryable_llm_error(bad_key)
+    assert is_hard_fatal_llm_error(bad_key)
+
+
+def test_llm_retry_schedule_is_graded(monkeypatch):
+    from app.core import llm_factory
+
+    monkeypatch.setattr(
+        llm_factory,
+        "get_settings",
+        lambda: Settings(llm_retry_max_retries=3, llm_retry_delays_sec="5,15,30"),
+    )
+    monkeypatch.setattr(llm_factory.random, "uniform", lambda a, b: 0.0)
+    err = _FakeLLMError("Error code: 403", status_code=403)
+    assert llm_factory.resolve_max_attempts() == 4
+    assert [llm_factory.compute_backoff_sec(err, n) for n in (1, 2, 3, 4)] == [5.0, 15.0, 30.0, 30.0]
+
+
+def test_invoke_llm_with_retry_recovers_after_forbidden(monkeypatch):
+    import asyncio
+
+    from app.core import llm_factory
+
+    monkeypatch.setattr(
+        llm_factory,
+        "get_settings",
+        lambda: Settings(llm_retry_max_retries=3, llm_retry_delays_sec="1,2,3"),
+    )
+    sleeps: list[float] = []
+
+    async def _fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(llm_factory.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(llm_factory.random, "uniform", lambda a, b: 0.0)
+
+    class _FlakyLLM:
+        calls = 0
+
+        async def ainvoke(self, _messages):
+            _FlakyLLM.calls += 1
+            if _FlakyLLM.calls < 3:
+                raise _FakeLLMError("Error code: 403", status_code=403)
+            return "ok"
+
+    notices: list[tuple[int, int]] = []
+    result = asyncio.run(
+        llm_factory.invoke_llm_with_retry(
+            _FlakyLLM(),
+            [],
+            on_backoff=lambda nxt, total, _d, _e: notices.append((nxt, total)),
+        )
+    )
+    assert result == "ok"
+    assert sleeps == [1.0, 2.0]
+    assert notices == [(2, 4), (3, 4)]

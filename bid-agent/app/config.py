@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 16
     embedding_timeout_sec: float = 60.0
 
+    # 写标链路 LLM 调用失败自动重试：首发之外的重试次数 + 梯次重试间隔（秒，逗号分隔，超出部分沿用最后一档）
+    llm_retry_max_retries: int = 3
+    llm_retry_delays_sec: str = "5,15,30"
+    # 部分模型网关在限流/并发超限/IP 频控时返回 403，默认按可重试处理；确认仅为鉴权问题时可关闭以快速失败
+    llm_retry_on_forbidden: bool = True
+
     # Langfuse 可选观测（留空则平滑降级为空操作）
     langfuse_enabled: bool = False
     langfuse_public_key: str = ""

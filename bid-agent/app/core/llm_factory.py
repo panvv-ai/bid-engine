@@ -19,18 +19,22 @@ logger = logging.getLogger(__name__)
 # 进程内缓存不支持 dimensions 可选参数的 (endpoint, model)，避免每次检索先打一次 400 再降级
 _EMBED_NO_DIM_ENDPOINTS: set[tuple[str, str]] = set()
 
-_FATAL_ERROR_MARKERS = (
+_HARD_FATAL_ERROR_MARKERS = (
     "Error code: 400",
     "Error code: 401",
-    "Error code: 403",
     "Error code: 404",
     "Error code: 422",
     "AuthenticationError",
-    "PermissionDeniedError",
     "InvalidApiKey",
+    "model_not_found",
+)
+
+# 403 语义含糊：既可能是 Key 无权限/IP 白名单，也常被弱模型网关用于限流、并发超限、IP 频控
+_FORBIDDEN_ERROR_MARKERS = (
+    "Error code: 403",
+    "PermissionDeniedError",
     "AccessDenied",
     "IP access denied",
-    "model_not_found",
 )
 
 _TRANSIENT_ERROR_MARKERS = (
@@ -50,14 +54,38 @@ _TRANSIENT_ERROR_MARKERS = (
     "RemoteProtocolError",
 )
 
+_DEFAULT_RETRY_DELAYS_SEC = (5.0, 15.0, 30.0)
+_MAX_RETRY_DELAY_SEC = 120.0
+_MAX_RETRIES_CEILING = 10
 
-def is_fatal_llm_error(exc: BaseException) -> bool:
-    """判断是否为项目级致命错误（鉴权/参数/IP受限/模型不存在），应立即中止而非重试或单章吞错。"""
+# 退避通知回调：(即将进行的第几次尝试, 最大尝试次数, 等待秒数, 触发异常)
+BackoffNotifier = Callable[[int, int, float, BaseException], None]
+
+
+def _status_code(exc: BaseException) -> int | None:
     status_code = getattr(exc, "status_code", None)
-    if isinstance(status_code, int) and status_code in (400, 401, 403, 404, 422):
+    return status_code if isinstance(status_code, int) else None
+
+
+def is_hard_fatal_llm_error(exc: BaseException) -> bool:
+    """确定性失败（参数错误/Key 无效/模型不存在），重试没有意义，必须立即失败。"""
+    if _status_code(exc) in (400, 401, 404, 422):
         return True
     msg = str(exc)
-    return any(marker in msg for marker in _FATAL_ERROR_MARKERS)
+    return any(marker in msg for marker in _HARD_FATAL_ERROR_MARKERS)
+
+
+def is_forbidden_llm_error(exc: BaseException) -> bool:
+    """403 拒绝访问（鉴权/IP 白名单/网关限流均可能），按配置决定是否先退避重试。"""
+    if _status_code(exc) == 403:
+        return True
+    msg = str(exc)
+    return any(marker in msg for marker in _FORBIDDEN_ERROR_MARKERS)
+
+
+def is_fatal_llm_error(exc: BaseException) -> bool:
+    """判断是否为项目级致命错误：节点内重试耗尽后仍出现该类错误应中止整篇，而非逐章重复撞墙。"""
+    return is_hard_fatal_llm_error(exc) or is_forbidden_llm_error(exc)
 
 
 def is_transient_llm_error(exc: BaseException) -> bool:
@@ -66,11 +94,44 @@ def is_transient_llm_error(exc: BaseException) -> bool:
         return False
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError)):
         return True
-    status_code = getattr(exc, "status_code", None)
-    if isinstance(status_code, int) and (status_code == 429 or status_code >= 500):
+    status_code = _status_code(exc)
+    if status_code is not None and (status_code == 429 or status_code >= 500):
         return True
     msg = str(exc)
     return any(marker in msg for marker in _TRANSIENT_ERROR_MARKERS)
+
+
+def is_retryable_llm_error(exc: BaseException) -> bool:
+    """节点级自动重试判定：瞬时故障必重试；403 依配置重试；确定性失败绝不重试。"""
+    if is_hard_fatal_llm_error(exc):
+        return False
+    if is_forbidden_llm_error(exc):
+        return bool(get_settings().llm_retry_on_forbidden)
+    return is_transient_llm_error(exc)
+
+
+def retry_delay_schedule() -> list[float]:
+    """读取梯次重试间隔配置（秒）；非法配置回落默认 5s / 15s / 30s。"""
+    delays: list[float] = []
+    for part in str(get_settings().llm_retry_delays_sec or "").split(","):
+        try:
+            val = float(part.strip())
+        except ValueError:
+            continue
+        if val > 0:
+            delays.append(min(val, _MAX_RETRY_DELAY_SEC))
+    return delays or list(_DEFAULT_RETRY_DELAYS_SEC)
+
+
+def resolve_max_attempts(max_attempts: int | None = None) -> int:
+    """总尝试次数 = 1 次首发 + 配置的重试次数；调用方显式传入正数时以调用方为准。"""
+    if max_attempts is not None and max_attempts > 0:
+        return max_attempts
+    try:
+        retries = int(get_settings().llm_retry_max_retries)
+    except (TypeError, ValueError):
+        retries = len(_DEFAULT_RETRY_DELAYS_SEC)
+    return max(0, min(retries, _MAX_RETRIES_CEILING)) + 1
 
 
 def _extract_retry_after_sec(exc: BaseException) -> float | None:
@@ -90,42 +151,79 @@ def _extract_retry_after_sec(exc: BaseException) -> float | None:
     return None
 
 
-def compute_backoff_sec(exc: BaseException, attempt: int, *, base_sec: float = 2.0, cap_sec: float = 32.0) -> float:
+def compute_backoff_sec(exc: BaseException, attempt: int) -> float:
+    """第 attempt 次失败后的等待时长：按梯次表取值，服务端 Retry-After 更长时以服务端为准，并叠加少量抖动错峰。"""
+    schedule = retry_delay_schedule()
+    planned = schedule[min(max(attempt, 1) - 1, len(schedule) - 1)]
     retry_after = _extract_retry_after_sec(exc)
     if retry_after is not None:
-        return retry_after
-    exp = min(cap_sec, base_sec * (2 ** max(0, attempt - 1)))
-    return exp + random.uniform(0.0, min(1.0, exp * 0.25))
+        planned = max(planned, retry_after)
+    planned = min(planned, _MAX_RETRY_DELAY_SEC)
+    return planned + random.uniform(0.0, min(2.0, planned * 0.1))
+
+
+def describe_llm_error(exc: BaseException) -> str:
+    """面向用户的错误类型简述（用于重试提示文案）。"""
+    if is_forbidden_llm_error(exc):
+        return "模型接口拒绝访问（403，可能为限流或 IP 频控）"
+    status_code = _status_code(exc)
+    msg = str(exc)
+    if status_code == 429 or "Error code: 429" in msg or "RateLimitError" in msg or "Too Many Requests" in msg:
+        return "模型接口限流（429）"
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)) or "Timeout" in msg:
+        return "模型接口响应超时"
+    if (status_code is not None and status_code >= 500) or any(
+        marker in msg for marker in ("Error code: 5", "InternalServerError", "ServiceUnavailable")
+    ):
+        return "模型服务暂时不可用"
+    return "模型接口连接异常"
+
+
+def _notify_backoff(
+    on_backoff: BackoffNotifier | None,
+    next_attempt: int,
+    max_attempts: int,
+    delay: float,
+    exc: BaseException,
+) -> None:
+    if on_backoff is None:
+        return
+    try:
+        on_backoff(next_attempt, max_attempts, delay, exc)
+    except Exception:  # 通知失败不影响重试主流程
+        logger.debug("retry notifier failed", exc_info=True)
 
 
 async def invoke_llm_with_retry(
     llm: Any,
     messages: list[Any],
     *,
-    max_attempts: int = 3,
-    base_delay_sec: float = 2.0,
+    max_attempts: int | None = None,
+    on_backoff: BackoffNotifier | None = None,
     label: str = "llm",
 ) -> Any:
-    """节点级 LLM 非流式调用封装：对 429/5xx/超时执行指数退避 + Retry-After 尊重，致命错误立即抛出。"""
+    """节点级 LLM 非流式调用封装：可重试错误按梯次间隔自动重试（默认 3 次），确定性失败立即抛出。"""
+    total = resolve_max_attempts(max_attempts)
     last_exc: BaseException | None = None
-    for attempt in range(1, max(1, max_attempts) + 1):
+    for attempt in range(1, total + 1):
         try:
             return await llm.ainvoke(messages)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             last_exc = exc
-            if attempt >= max_attempts or not is_transient_llm_error(exc):
+            if attempt >= total or not is_retryable_llm_error(exc):
                 raise
-            delay = compute_backoff_sec(exc, attempt, base_sec=base_delay_sec)
+            delay = compute_backoff_sec(exc, attempt)
             logger.warning(
-                "%s transient error (attempt %d/%d), retrying in %.2fs: %s",
+                "%s retryable error (attempt %d/%d), retrying in %.2fs: %s",
                 label,
                 attempt,
-                max_attempts,
+                total,
                 delay,
                 str(exc)[:200],
             )
+            _notify_backoff(on_backoff, attempt + 1, total, delay, exc)
             await asyncio.sleep(delay)
     if last_exc is not None:
         raise last_exc
@@ -136,13 +234,14 @@ async def stream_llm_with_retry(
     llm: Any,
     messages: list[Any],
     *,
-    max_attempts: int = 4,
-    base_delay_sec: float = 2.0,
+    max_attempts: int | None = None,
     on_retry: Callable[[int], None] | None = None,
+    on_backoff: BackoffNotifier | None = None,
     label: str = "llm_stream",
 ) -> AsyncIterator[Any]:
-    """节点级 LLM 流式调用封装：瞬时故障时退避重拉并通过 on_retry 回调通知调用方重置缓冲。"""
-    for attempt in range(1, max(1, max_attempts) + 1):
+    """节点级 LLM 流式调用封装：可重试错误按梯次间隔重拉，并通过 on_retry 通知调用方重置已输出缓冲。"""
+    total = resolve_max_attempts(max_attempts)
+    for attempt in range(1, total + 1):
         if attempt > 1 and on_retry is not None:
             on_retry(attempt)
         try:
@@ -152,17 +251,18 @@ async def stream_llm_with_retry(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            if attempt >= max_attempts or not is_transient_llm_error(exc):
+            if attempt >= total or not is_retryable_llm_error(exc):
                 raise
-            delay = compute_backoff_sec(exc, attempt, base_sec=base_delay_sec)
+            delay = compute_backoff_sec(exc, attempt)
             logger.warning(
-                "%s transient stream error (attempt %d/%d), retrying in %.2fs: %s",
+                "%s retryable stream error (attempt %d/%d), retrying in %.2fs: %s",
                 label,
                 attempt,
-                max_attempts,
+                total,
                 delay,
                 str(exc)[:200],
             )
+            _notify_backoff(on_backoff, attempt + 1, total, delay, exc)
             await asyncio.sleep(delay)
 
 

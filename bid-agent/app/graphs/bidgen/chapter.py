@@ -23,7 +23,9 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from app.core.llm_factory import (
+    BackoffNotifier,
     build_chat_model,
+    describe_llm_error,
     invoke_llm_with_retry,
     is_fatal_llm_error,
     stream_llm_with_retry,
@@ -70,6 +72,30 @@ def _emit(event: str, payload: dict[str, Any]) -> None:
         writer({"event": event, **payload})
     except Exception:
         pass
+
+
+# 尽力而为的辅助节点（二次取证 / 语义质检 / 承诺抽取）失败可平滑降级，只做 1 次重试，避免限流时拖慢整章
+AUX_LLM_MAX_ATTEMPTS = 2
+
+
+def _retry_notifier(outline_id: int, stage: str, revision: int, step_label: str) -> BackoffNotifier:
+    """构造节点级退避通知：把“第几次自动重试、多少秒后”实时推送为章节阶段提示，避免前端看起来卡住。"""
+
+    def _notify(next_attempt: int, max_attempts: int, delay: float, exc: BaseException) -> None:
+        _emit(
+            "chapter_stage",
+            {
+                "outlineId": outline_id,
+                "stage": stage,
+                "revision": revision,
+                "message": (
+                    f"{step_label}遇到{describe_llm_error(exc)}，"
+                    f"{max(1, round(delay))} 秒后自动重试（第 {next_attempt - 1}/{max_attempts - 1} 次）"
+                ),
+            },
+        )
+
+    return _notify
 
 
 def _emit_trace(
@@ -361,8 +387,7 @@ async def spec_planner_node(state: ChapterState, config: RunnableConfig) -> dict
             resp = await invoke_llm_with_retry(
                 llm,
                 [SystemMessage(content=system), HumanMessage(content=prompt)],
-                max_attempts=3,
-                base_delay_sec=2.0,
+                on_backoff=_retry_notifier(outline_id, "planning", 0, "章节规划"),
                 label=f"spec_planner:{outline_id}",
             )
             parsed = parse_json_object(_extract_text_content(resp.content))
@@ -683,8 +708,8 @@ async def evidence_hunter_node(state: ChapterState, config: RunnableConfig) -> d
             ai_resp = await invoke_llm_with_retry(
                 llm,
                 [sys_msg, human_msg],
-                max_attempts=2,
-                base_delay_sec=2.0,
+                max_attempts=AUX_LLM_MAX_ATTEMPTS,
+                on_backoff=_retry_notifier(outline_id, "retrieving", 0, "证据追查"),
                 label=f"evidence_hunter:{outline_id}",
             )
             tool_calls = getattr(ai_resp, "tool_calls", None) or []
@@ -1110,7 +1135,7 @@ async def writer_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
                 "outlineId": outline_id,
                 "stage": "writing",
                 "revision": revision_count,
-                "message": f"模型响应波动，正在自动重试（第 {attempt} 次）",
+                "message": f"正在进行第 {attempt - 1} 次自动重试，重新撰写正文",
             },
         )
 
@@ -1118,9 +1143,8 @@ async def writer_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
         async for chunk in stream_llm_with_retry(
             llm,
             [SystemMessage(content=system), HumanMessage(content=prompt)],
-            max_attempts=4,
-            base_delay_sec=2.0,
             on_retry=_on_writer_retry,
+            on_backoff=_retry_notifier(outline_id, "writing", revision_count, "正文撰写"),
             label=f"writer:{outline_id}",
         ):
             piece = _sanitize_copy(_extract_text_content(getattr(chunk, "content", "")))
@@ -1274,8 +1298,8 @@ async def critic_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
             resp = await invoke_llm_with_retry(
                 llm,
                 [SystemMessage(content=system), HumanMessage(content=prompt)],
-                max_attempts=2,
-                base_delay_sec=2.0,
+                max_attempts=AUX_LLM_MAX_ATTEMPTS,
+                on_backoff=_retry_notifier(outline_id, "reviewing", revision_count, "语义质检"),
                 label=f"critic:{outline_id}",
             )
             parsed = parse_json_object(_extract_text_content(resp.content))
@@ -1427,8 +1451,8 @@ async def extract_claims_node(state: ChapterState, config: RunnableConfig) -> di
             resp = await invoke_llm_with_retry(
                 llm,
                 [SystemMessage(content=system), HumanMessage(content=prompt)],
-                max_attempts=2,
-                base_delay_sec=2.0,
+                max_attempts=AUX_LLM_MAX_ATTEMPTS,
+                on_backoff=_retry_notifier(outline_id, "reviewing", revision_count, "承诺抽取"),
                 label=f"extract_claims:{outline_id}",
             )
             parsed = parse_json_object(_extract_text_content(resp.content))
