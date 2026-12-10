@@ -210,7 +210,7 @@ export default function CheckListPanel({
   }, [deleteTarget, onDelete, toast, deleteOnClose]);
 
   return (
-    <Box h="full" display="flex" flexDirection="column">
+    <Box h="full" minH={0} display="flex" flexDirection="column">
       {/* 顶部：维度 Tab + 仅看告警 */}
       <Box
         px={3}
@@ -276,6 +276,7 @@ export default function CheckListPanel({
       {/* 列表 */}
       <Box
         flex={1}
+        minH={0}
         overflowY="auto"
         p={3}
         className="thin-scrollbars"

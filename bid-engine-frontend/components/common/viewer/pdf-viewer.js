@@ -323,6 +323,37 @@ function PDFViewer({
     }
   }, [rootEl, onPagesContainerReady, isDocumentLoaded]);
 
+  // 容器宽度变化（窗口缩放、拖拽分栏、收起/展开另一侧原文）时自动重新适配页宽
+  useEffect(() => {
+    if (
+      !rootEl ||
+      !isDocumentLoaded ||
+      defaultZoom !== SpecialZoomLevel.PageWidth ||
+      typeof ResizeObserver === "undefined"
+    ) {
+      return;
+    }
+    let lastWidth = Math.round(rootEl.getBoundingClientRect().width);
+    let timerId = null;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const nextWidth = Math.round(entry.contentRect.width);
+      if (nextWidth < 120) return;
+      if (Math.abs(nextWidth - lastWidth) < 24) return;
+      lastWidth = nextWidth;
+      if (timerId) clearTimeout(timerId);
+      timerId = setTimeout(() => {
+        zoomTo(SpecialZoomLevel.PageWidth);
+      }, 180);
+    });
+    observer.observe(rootEl);
+    return () => {
+      if (timerId) clearTimeout(timerId);
+      observer.disconnect();
+    };
+  }, [rootEl, isDocumentLoaded, defaultZoom, zoomTo]);
+
   return (
     <>
       {!url && (

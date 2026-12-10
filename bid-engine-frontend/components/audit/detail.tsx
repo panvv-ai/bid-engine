@@ -145,6 +145,12 @@ function StatPill({
   );
 }
 
+function resolveDefaultLeftPercent(viewportWidth: number): number {
+  if (viewportWidth >= 2200) return 30;
+  if (viewportWidth >= 1600) return 36;
+  return 42;
+}
+
 export default function AuditDetail({ projectId }: { projectId: string }) {
   const router = useRouter();
   const toast = useToast();
@@ -164,6 +170,8 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
 
   const [leftPercent, setLeftPercent] = useState(42);
   const [isResizing, setIsResizing] = useState(false);
+  const hasUserResizedRef = useRef(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const [tenderCollapsed, setTenderCollapsed] = useState(false);
   const [bidCollapsed, setBidCollapsed] = useState(false);
   const [highlightItemId, setHighlightItemId] = useState<number | null>(null);
@@ -611,18 +619,32 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     }
   }, [fetchRetryStage, projectId, toast, safeFetchDetail]);
 
+  // 大屏自适应左右栏比例：未手动拖拽前随视口宽度调整，避免超宽屏清单过宽、PDF 过窄
+  useEffect(() => {
+    const syncSplit = () => {
+      if (hasUserResizedRef.current) return;
+      setLeftPercent(resolveDefaultLeftPercent(window.innerWidth));
+    };
+    syncSplit();
+    window.addEventListener("resize", syncSplit);
+    return () => window.removeEventListener("resize", syncSplit);
+  }, []);
+
   // 拖拽调宽
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
+      hasUserResizedRef.current = true;
       setIsResizing(true);
       const startX = e.clientX;
       const startPercent = leftPercent;
+      const containerWidth =
+        workspaceRef.current?.clientWidth || window.innerWidth;
       const onMove = (ev: MouseEvent) => {
         const dx = ev.clientX - startX;
         const next = Math.min(
           70,
-          Math.max(25, startPercent + (dx / window.innerWidth) * 100),
+          Math.max(24, startPercent + (dx / containerWidth) * 100),
         );
         setLeftPercent(next);
       };
@@ -662,11 +684,13 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
 
   return (
     <Flex
-      minH="full"
+      h={{ base: "auto", lg: "full" }}
+      minH={{ base: "full", lg: 0 }}
       direction="column"
       gap={3}
       p={{ base: 2, md: 4 }}
       bg="workbench.canvas"
+      overflow={{ base: "visible", lg: "hidden" }}
     >
       {/* 头部：[返回] 名称 + 折叠开关 + 暗标开关 / 整改清单 / 导出；展开时补充徽章与统计胶囊 */}
       <Box
@@ -689,7 +713,8 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
             noOfLines={1}
             title={project.name}
             minW={0}
-            flex={headerCollapsed ? "1 1 auto" : "0 1 auto"}
+            flex="0 1 auto"
+            maxW={{ base: "calc(100% - 5.5rem)", md: "36rem" }}
           >
             {project.name}
           </Text>
@@ -729,7 +754,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
               </Flex>
             </>
           )}
-          <Box flex={headerCollapsed ? "0 0 auto" : 1} />
+          <Box flex={1} minW={2} />
           <Flex
             align="center"
             gap={2}
@@ -883,6 +908,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
           gap={2}
           flexWrap="wrap"
           align="center"
+          justify="space-between"
           rowGap={2}
           flexShrink={0}
           px={3}
@@ -892,40 +918,45 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
           border="1px solid"
           borderColor="neutral.100"
         >
-          <Icon as={FiRefreshCw} color="workbench.muted" boxSize={3.5} flexShrink={0} />
-          <Text fontSize="11px" color="neutral.600">
-            投标文件更新后，可对某个维度整批重新判定；筛选清单请用上方清单里的维度标签
-          </Text>
-          {DIMENSION_ORDER.map((dim) => (
-            <Tooltip
-              key={dim}
-              label={`重新判定${DIMENSION_META[dim].label}下的全部检查项`}
-              hasArrow
-              openDelay={200}
-            >
-              <Button
-                size="xs"
-                variant="outline"
-                leftIcon={<FiList size={11} />}
-                isLoading={recheckingDim === dim}
-                onClick={() => handleRecheckDimension(dim)}
-                _focusVisible={{
-                  outline: "2px solid",
-                  outlineColor: "gold.400",
-                  outlineOffset: "2px",
-                }}
+          <Flex align="center" gap={2} minW={0} flex="1 1 20rem">
+            <Icon as={FiRefreshCw} color="workbench.muted" boxSize={3.5} flexShrink={0} />
+            <Text fontSize="11px" color="neutral.600">
+              投标文件更新后，可对某个维度整批重新判定；筛选清单请用上方清单里的维度标签
+            </Text>
+          </Flex>
+          <Flex align="center" gap={2} flexWrap="wrap" flexShrink={0}>
+            {DIMENSION_ORDER.map((dim) => (
+              <Tooltip
+                key={dim}
+                label={`重新判定${DIMENSION_META[dim].label}下的全部检查项`}
+                hasArrow
+                openDelay={200}
               >
-                {DIMENSION_META[dim].label}
-              </Button>
-            </Tooltip>
-          ))}
+                <Button
+                  size="xs"
+                  variant="outline"
+                  leftIcon={<FiList size={11} />}
+                  isLoading={recheckingDim === dim}
+                  onClick={() => handleRecheckDimension(dim)}
+                  _focusVisible={{
+                    outline: "2px solid",
+                    outlineColor: "gold.400",
+                    outlineOffset: "2px",
+                  }}
+                >
+                  {DIMENSION_META[dim].label}
+                </Button>
+              </Tooltip>
+            ))}
+          </Flex>
         </Flex>
       )}
 
       {/* 主体：左检查清单 + 右双栏原文；两侧都折叠时预览区整体渐收、左栏平滑占满 */}
       <Flex
-        flex="none"
-        h={{ base: "72dvh", lg: "min(74dvh, 720px)" }}
+        ref={workspaceRef}
+        flex={{ base: "none", lg: "1 1 0%" }}
+        h={{ base: "72dvh", lg: "auto" }}
         minH={0}
         position="relative"
         direction={{ base: "column", lg: "row" }}
@@ -940,6 +971,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
             base: bothCollapsed ? "1 1 auto" : "0 0 min(52dvh, 34rem)",
             lg: `0 0 ${bothCollapsed ? "100%" : `${leftPercent}%`}`,
           }}
+          h={{ lg: "full" }}
           minW={0}
           minH={{ base: bothCollapsed ? 0 : "20rem", lg: 0 }}
           bg="white"
@@ -982,6 +1014,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
               bothCollapsed ? "0px" : `calc(100% - ${leftPercent}% - 4px)`
             }`,
           }}
+          h={{ lg: "full" }}
           minW={0}
           minH={{ base: bothCollapsed ? 0 : "20rem", lg: 0 }}
           bg="neutral.100"

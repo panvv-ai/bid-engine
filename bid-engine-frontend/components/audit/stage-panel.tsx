@@ -505,8 +505,8 @@ export default function StagePanel({
           display="grid"
           gridTemplateColumns={{
             base: "1fr",
-            sm: "repeat(auto-fill, minmax(min(100%, 200px), 1fr))",
-            xl: "repeat(auto-fill, minmax(min(100%, 170px), 1fr))",
+            sm: "repeat(auto-fit, minmax(min(100%, 210px), 1fr))",
+            xl: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
           }}
           gap={2.5}
         >
