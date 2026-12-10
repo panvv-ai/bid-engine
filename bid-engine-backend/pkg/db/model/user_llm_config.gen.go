@@ -10,7 +10,7 @@ const TableNameUserLlmConfig = "user_llm_config"
 type UserLlmConfig struct {
 	ID                  int64  `gorm:"column:id;primaryKey;autoIncrement:true" json:"id"`                                // 主键
 	UserID              int64  `gorm:"column:user_id;not null" json:"user_id"`                                           // 用户ID
-	Module              string `gorm:"column:module;not null;default:all" json:"module"`                                 // 模块: all/bid_analysis/bid_generation/bid_review/material/prediction
+	Module              string `gorm:"column:module;not null;default:all" json:"module"`                                 // 模块: all/bid_ask/bid_analysis/bid_generation/bid_review/material/prediction
 	BaseURL             string `gorm:"column:base_url;not null" json:"base_url"`                                         // Base URL
 	APIKey              string `gorm:"column:api_key;not null" json:"api_key"`                                           // API Key(明文)
 	Model               string `gorm:"column:model;not null" json:"model"`                                               // 模型ID

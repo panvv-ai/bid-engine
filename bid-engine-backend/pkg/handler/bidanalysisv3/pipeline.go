@@ -246,6 +246,8 @@ func (s *Service) RunPipelineFrom(ctx context.Context, projectID, runID, userID 
 		}); err != nil {
 			return fail("document_parsing", err)
 		}
+		// 异步幂等同步正文块至 bid-agent idx_tender_blocks
+		s.syncTenderBlocksAsync(projectID, runID, "document_parsing")
 	}
 	if startIndex <= repov3.StageIndex("document_summary") {
 		if err = s.runControlledStage(ctx, runID, "document_summary", func(stageCtx context.Context) error {
@@ -288,6 +290,8 @@ func (s *Service) RunPipelineFrom(ctx context.Context, projectID, runID, userID 
 		}); err != nil {
 			return fail("content_consolidating", err)
 		}
+		// 整合完成后异步增量补充条款与风险向量索引
+		s.syncTenderBlocksAsync(projectID, runID, "content_consolidating")
 	}
 	if err := s.repo.CompleteRun(ctx, projectID, runID); err != nil {
 		if !errors.Is(err, repov3.ErrRunControlPending) {

@@ -13,9 +13,8 @@ import (
 
 // 情报站 LLM 环节统一走 system_llm_config：按候选顺序调用，失败自动降级到下一个候选。
 const (
-	tagBatchSize          = 20
-	tagBodyExcerptRunes   = 1200
-	insightBodyExcerptRun = 6000
+	tagBatchSize        = 20
+	tagBodyExcerptRunes = 1200
 )
 
 // callSystemLLM 依次尝试全局模型配置候选，返回首个成功的响应内容。
@@ -190,43 +189,6 @@ inquiry 询价 / prequalification 资格预审 / single_source 单一来源 / ch
 		out[notices[item.Index].ID] = result
 	}
 	return out, nil
-}
-
-// ── AI 解读 ─────────────────────────────────────────────────────
-
-// BuildInsight 生成公告的 AI 解读（Markdown），返回内容与使用的模型名。
-func (s *svcImpl) BuildInsight(ctx context.Context, notice *model.TenderIntelNotice) (string, string, error) {
-	system := "你是资深招投标顾问，输出结构化的中文分析，不输出与任务无关的内容。"
-	prompt := fmt.Sprintf(`请基于下面的招标公告内容，输出一份简明的投标决策解读。
-
-## 公告标题
-%s
-
-## 采购人
-%s
-
-## 预算
-%s
-
-## 公告正文（可能被截断）
-%s
-
-## 输出要求
-使用 Markdown，包含以下四个小节，每节 2-4 条要点，不要编造公告中不存在的信息：
-### 是否值得跟进
-### 关键资质要求
-### 风险点
-### 建议动作`, notice.Title, notice.Publisher, notice.BudgetText, truncateRunes(notice.BodyText, insightBodyExcerptRun))
-
-	content, cfg, err := s.callSystemLLM(ctx, system, prompt, 0)
-	if err != nil {
-		return "", "", err
-	}
-	modelName := ""
-	if cfg != nil {
-		modelName = cfg.Model
-	}
-	return content, modelName, nil
 }
 
 // ── 自然语言订阅解析 ────────────────────────────────────────────

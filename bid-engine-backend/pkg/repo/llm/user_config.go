@@ -32,6 +32,7 @@ func getUserIDFromCtx(ctx context.Context) int64 {
 
 const (
 	ModuleAll           = "all"            // 全局配置
+	ModuleBidAsk        = "bid_ask"        // 评标 / 问标
 	ModuleBidAnalysis   = "bid_analysis"   // 招标解析
 	ModuleBidGeneration = "bid_generation" // 标书生成
 	ModuleBidReview     = "bid_review"     // 标书审核
@@ -41,6 +42,8 @@ const (
 // ── feature → module 映射 ────────────────────────────────────────
 
 var featureToModule = map[string]string{
+	// 评标 / 问标
+	"bid_ask_chat": ModuleBidAsk,
 	// 招标解析
 	"bid_analysis_chapter_identify":      ModuleBidAnalysis,
 	"bid_analysis_core_field_extract":    ModuleBidAnalysis,
@@ -77,6 +80,7 @@ var featureToModule = map[string]string{
 // AllModules 所有模块标识（包含全局 "all"）
 var AllModules = []string{
 	ModuleAll,
+	ModuleBidAsk,
 	ModuleBidAnalysis,
 	ModuleBidGeneration,
 	ModuleBidReview,
@@ -85,6 +89,7 @@ var AllModules = []string{
 
 // BusinessModules 业务功能模块（不含全局 "all"），供模块列表下发与合法性校验
 var BusinessModules = []string{
+	ModuleBidAsk,
 	ModuleBidAnalysis,
 	ModuleBidGeneration,
 	ModuleBidReview,
@@ -94,6 +99,7 @@ var BusinessModules = []string{
 // ModuleNames 模块中文名（与前端左侧菜单对齐）
 var ModuleNames = map[string]string{
 	ModuleAll:           "全局配置",
+	ModuleBidAsk:        "评标 / 问标",
 	ModuleBidAnalysis:   "招标解析",
 	ModuleBidGeneration: "投标文件生成",
 	ModuleBidReview:     "投标文件审核",

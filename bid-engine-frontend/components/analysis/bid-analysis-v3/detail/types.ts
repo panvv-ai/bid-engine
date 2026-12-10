@@ -97,7 +97,7 @@ export type Summary = {
 
 export type FollowItem = {
   id: number;
-  target_type: "field" | "clause";
+  target_type: "field" | "clause" | "custom";
   target_id: number;
   title: string;
   content: string;

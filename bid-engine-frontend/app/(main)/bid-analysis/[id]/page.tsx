@@ -44,12 +44,14 @@ import {
   FiArrowLeft,
   FiChevronLeft,
   FiChevronRight,
+  FiCompass,
   FiEye,
   FiEyeOff,
   FiLink2,
   FiSave,
 } from "react-icons/fi";
 
+import { BidAskDrawer } from "@/components/bid-ask/bid-ask-drawer";
 import PDFViewer from "@/components/common/viewer/pdf-viewer";
 import { useSidebarCollapse } from "@/components/layout";
 import {
@@ -151,6 +153,7 @@ export default function AnalysisVerificationPage() {
   const [categoryKey, setCategoryKey] = useState("");
   const [clauseChapterKey, setClauseChapterKey] = useState(0);
   const [pdfOpen, setPdfOpen] = useState(false);
+  const [askDrawerOpen, setAskDrawerOpen] = useState(false);
   const [leftPercent, setLeftPercent] = useState(42);
   const [resizing, setResizing] = useState(false);
   const [selectedValue, setSelectedValue] = useState<FieldValue | null>(null);
@@ -1214,7 +1217,22 @@ export default function AnalysisVerificationPage() {
               </HStack>
             </Box>
           </HStack>
-          <HStack flexShrink={0} alignSelf={{ base: "flex-end", md: "center" }}>
+          <HStack flexShrink={0} alignSelf={{ base: "flex-end", md: "center" }} spacing={2}>
+            <Button
+              minH="44px"
+              leftIcon={<FiCompass />}
+              bg="gold.400"
+              color="workbench.control"
+              fontWeight="700"
+              _hover={{ bg: "gold.300", transform: "translateY(-1px)" }}
+              _active={{ transform: "translateY(0)" }}
+              _focusVisible={{
+                boxShadow: "0 0 0 3px var(--chakra-colors-gold-200)",
+              }}
+              onClick={() => setAskDrawerOpen(true)}
+            >
+              评标 / 问标
+            </Button>
             {!pdfOpen && (
               <Button
                 display={{ base: "none", lg: "inline-flex" }}
@@ -1335,6 +1353,39 @@ export default function AnalysisVerificationPage() {
           </ModalFooter>
         </ModalContent>
       </Modal>
+
+      <BidAskDrawer
+        isOpen={askDrawerOpen}
+        onClose={() => setAskDrawerOpen(false)}
+        scopeType="analysis"
+        scopeId={Number(id) || 0}
+        scopeTitle={project.name}
+        onJumpPage={(pageNo, citation) => {
+          setAskDrawerOpen(false);
+          setSelectedClauseId(0);
+          showEvidence(`问标引用 · 第 ${pageNo} 页`, [
+            {
+              id: -pageNo,
+              source_kind: "ask_citation",
+              block_id: 0,
+              source_table_id: 0,
+              page_no: pageNo,
+              quote: citation.snippet || citation.title || "",
+              bbox_left: 0,
+              bbox_top: 0,
+              bbox_width: 1,
+              bbox_height: 0.04,
+            },
+          ]);
+        }}
+        onActionCompleted={(toolName) => {
+          if (toolName === "add_analysis_follow") {
+            refresh().catch(() => undefined);
+          } else if (toolName === "create_bid_from_blueprint") {
+            loadBlueprint(false).catch(() => undefined);
+          }
+        }}
+      />
 
     </WorkspaceShell>
   );

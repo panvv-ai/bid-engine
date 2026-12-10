@@ -15,6 +15,11 @@ export const NAVIGATION_LIST = [
     ],
   },
   {
+    label: "评标 / 问标",
+    icon: "nav-ask",
+    href: "/bid-ask",
+  },
+  {
     label: "招标解析",
     icon: "nav-analysis",
     href: "/bid-analysis",

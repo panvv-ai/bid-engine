@@ -50,7 +50,7 @@ type userLlmConfig struct {
 	ALL                 field.Asterisk
 	ID                  field.Int64  // 主键
 	UserID              field.Int64  // 用户ID
-	Module              field.String // 模块: all/bid_analysis/bid_generation/bid_review/material/prediction
+	Module              field.String // 模块: all/bid_ask/bid_analysis/bid_generation/bid_review/material/prediction
 	BaseURL             field.String // Base URL
 	APIKey              field.String // API Key(明文)
 	Model               field.String // 模型ID

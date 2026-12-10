@@ -172,5 +172,8 @@ func main() {
 		gen.FieldType("finished_at", "*time.Time"),
 	))
 
+	// 评标 / 问标（bid-ask）
+	g.ApplyBasic(g.GenerateModel("bid_ask_session"))
+
 	g.Execute()
 }

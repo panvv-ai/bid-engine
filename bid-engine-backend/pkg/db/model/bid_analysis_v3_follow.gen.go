@@ -15,8 +15,8 @@ type BidAnalysisV3Follow struct {
 	ID         int64     `gorm:"column:id;primaryKey;autoIncrement:true" json:"id"`                      // 主键
 	ProjectID  int64     `gorm:"column:project_id;not null" json:"project_id"`                           // 招标解析项目ID
 	UserID     int64     `gorm:"column:user_id;not null" json:"user_id"`                                 // 用户ID
-	TargetType string    `gorm:"column:target_type;not null" json:"target_type"`                         // 关注对象类型: field/clause
-	TargetID   int64     `gorm:"column:target_id;not null" json:"target_id"`                             // 关注对象ID（字段或条款ID）
+	TargetType string    `gorm:"column:target_type;not null" json:"target_type"`                         // 关注对象类型: field/clause/custom
+	TargetID   int64     `gorm:"column:target_id;not null" json:"target_id"`                             // 关注对象ID（字段/条款ID；custom为唯一时间戳标识）
 	Title      string    `gorm:"column:title;not null" json:"title"`                                     // 关注项标题快照
 	Content    string    `gorm:"column:content" json:"content"`                                          // 关注项内容/取值快照
 	Remark     string    `gorm:"column:remark;not null" json:"remark"`                                   // 用户备注

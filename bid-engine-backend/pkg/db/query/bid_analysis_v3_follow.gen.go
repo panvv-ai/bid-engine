@@ -50,8 +50,8 @@ type bidAnalysisV3Follow struct {
 	ID         field.Int64  // 主键
 	ProjectID  field.Int64  // 招标解析项目ID
 	UserID     field.Int64  // 用户ID
-	TargetType field.String // 关注对象类型: field/clause
-	TargetID   field.Int64  // 关注对象ID（字段或条款ID）
+	TargetType field.String // 关注对象类型: field/clause/custom
+	TargetID   field.Int64  // 关注对象ID（字段/条款ID；custom为唯一时间戳标识）
 	Title      field.String // 关注项标题快照
 	Content    field.String // 关注项内容/取值快照
 	Remark     field.String // 用户备注

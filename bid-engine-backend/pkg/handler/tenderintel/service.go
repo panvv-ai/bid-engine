@@ -29,7 +29,6 @@ type Service interface {
 	GetNotice(c *gin.Context)       // 公告详情
 	SetFavorite(c *gin.Context)     // 收藏/取消收藏
 	Filters(c *gin.Context)         // 筛选项元数据（行业、地区、公告类型、来源）
-	GenerateInsight(c *gin.Context) // 公告 AI 解读（带全局缓存）
 	ParseLink(c *gin.Context)       // 生成“发起招标解析”预填参数
 
 	// ===== 订阅与提醒 =====

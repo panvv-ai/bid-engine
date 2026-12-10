@@ -1723,7 +1723,7 @@ PRIMARY KEY (`user_id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8m
 -- user_llm_config DDL
 CREATE TABLE `user_llm_config` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主键",
 `user_id` BIGINT NOT NULL Comment "用户ID",
-`module` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'all' Comment "模块: all/bid_analysis/bid_generation/bid_review/material/prediction",
+`module` VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'all' Comment "模块: all/bid_ask/bid_analysis/bid_generation/bid_review/material/prediction",
 `base_url` VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT '' Comment "Base URL",
 `api_key` VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT '' Comment "API Key(明文)",
 `model` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT '' Comment "模型ID",
@@ -1734,4 +1734,19 @@ CREATE TABLE `user_llm_config` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主
 `update_time` BIGINT NOT NULL DEFAULT 0 Comment "更新时间",
 UNIQUE INDEX `uk_user_module`(`user_id` ASC,`module` ASC) USING BTREE,
 PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 20 ROW_FORMAT = Dynamic COMMENT = "用户LLM配置表";
+-- bid_ask_session DDL
+CREATE TABLE IF NOT EXISTS `bid_ask_session` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `session_id` varchar(64) NOT NULL COMMENT '会话唯一标识',
+  `user_id` bigint NOT NULL DEFAULT '0' COMMENT '用户ID',
+  `company_id` bigint NOT NULL DEFAULT '0' COMMENT '企业ID（个人售前为0）',
+  `scope_type` varchar(32) NOT NULL DEFAULT 'global' COMMENT '会话作用域: intel/analysis/global',
+  `scope_id` bigint NOT NULL DEFAULT '0' COMMENT '关联业务ID（公告ID或解析项目ID，global为0）',
+  `title` varchar(255) NOT NULL DEFAULT '' COMMENT '会话标题',
+  `create_time` bigint NOT NULL DEFAULT '0' COMMENT '创建时间戳（秒）',
+  `update_time` bigint NOT NULL DEFAULT '0' COMMENT '更新时间戳（秒）',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_bid_ask_session_id` (`session_id`),
+  KEY `idx_bid_ask_user_scope_updated` (`user_id`, `scope_type`, `scope_id`, `update_time`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='评标/问标多轮会话目录表';
 SET FOREIGN_KEY_CHECKS = 1;

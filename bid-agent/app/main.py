@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.core.persistence import PersistenceManager
+from app.graphs.ask.router import router as ask_router
 from app.graphs.review.router import router as review_router
 from app.indexing.router import router as indexing_router
 
@@ -40,6 +41,7 @@ app = FastAPI(
 
 app.include_router(indexing_router)
 app.include_router(review_router)
+app.include_router(ask_router)
 
 
 @app.get("/healthz")

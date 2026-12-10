@@ -232,19 +232,26 @@ async def hybrid_search_materials(
     *,
     user_id: int,
     query: str,
-    embedding_cfg: EmbeddingConfig,
+    embedding_cfg: Optional[EmbeddingConfig],
     material_type: Optional[str] = None,
     valid_only: bool = False,
     min_contract_amount: Optional[float] = None,
     top_k: int = 8,
 ) -> list[MaterialSearchHit]:
-    """按 user_id 强隔离的 Dense + pg_trgm Lexical RRF 混合检索。"""
+    """按 user_id 强隔离的 Dense + pg_trgm Lexical RRF 混合检索（无 Embedding 配置时自动退化为词面检索）。"""
     clean_query = (query or "").strip()
     if not clean_query:
         return []
 
-    vectors, dim = await embed_texts(embedding_cfg, [clean_query])
-    query_vec = Vector(vectors[0])
+    query_vec: Optional[Vector] = None
+    dim = 0
+    if embedding_cfg is not None and (embedding_cfg.api_key or "").strip():
+        try:
+            vectors, dim = await embed_texts(embedding_cfg, [clean_query])
+            query_vec = Vector(vectors[0])
+        except Exception:
+            query_vec = None
+            dim = 0
 
     # 构造强隔离与结构化过滤子句（user_id 始终强制绑定）
     where_clauses: list[str] = ["user_id = %s"]
@@ -298,15 +305,16 @@ async def hybrid_search_materials(
 
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
-            await cur.execute(
-                dense_sql,
-                [query_vec, *base_params, dim, query_vec, candidate_limit],
-            )
-            for row in await cur.fetchall():
-                key = (row[0], int(row[1]))
-                dense_ids.append(key)
-                dense_scores[key] = float(row[11] or 0.0)
-                row_map[key] = _row_to_dict(row)
+            if query_vec is not None and dim > 0:
+                await cur.execute(
+                    dense_sql,
+                    [query_vec, *base_params, dim, query_vec, candidate_limit],
+                )
+                for row in await cur.fetchall():
+                    key = (row[0], int(row[1]))
+                    dense_ids.append(key)
+                    dense_scores[key] = float(row[11] or 0.0)
+                    row_map[key] = _row_to_dict(row)
 
             await cur.execute(
                 lexical_sql,
@@ -366,3 +374,33 @@ def _row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
         "has_images": bool(row[9]),
         "image_meta": row[10] if isinstance(row[10], list) else [],
     }
+
+
+async def list_user_materials_by_type(
+    pool: AsyncConnectionPool,
+    *,
+    user_id: int,
+    material_type: Optional[str] = None,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    """按 user_id 列出已入索引的企业/个人素材（供 Go/No-Go 全量核对过期资质与业绩金额）。"""
+    where_clauses = ["user_id = %s"]
+    params: list[Any] = [user_id]
+    if material_type:
+        where_clauses.append("material_type = %s")
+        params.append(material_type)
+    params.append(limit)
+    sql = f"""
+        SELECT material_type, material_id, name, description, ocr_text,
+               structured_json, valid_to, contract_amount, labels,
+               has_images, image_meta
+        FROM idx_company_materials
+        WHERE {" AND ".join(where_clauses)}
+        ORDER BY updated_at DESC, material_id DESC
+        LIMIT %s
+    """
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(sql, params)
+            rows = await cur.fetchall()
+    return [_row_to_dict(r) for r in rows]

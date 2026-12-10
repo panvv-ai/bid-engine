@@ -161,3 +161,63 @@ class ReviewResumeRequest(BaseModel):
     override_reason: Optional[str] = None
     override_suggestion: Optional[str] = None
     item: Optional[ReviewChecklistItemInput] = None
+
+
+# ================================================================
+# Stage 2: 招标块向量索引（idx_tender_blocks）& 评标/问标（bid-ask）契约模型
+# ================================================================
+
+
+class TenderBlockIndexItem(BaseModel):
+    block_id: int
+    run_id: int = 0
+    chapter_title: str = ""
+    page_no: int = 0
+    block_type: Literal["text", "clause", "risk"] = "text"
+    importance: str = ""
+    content: str = ""
+
+
+class TenderBlocksIndexUpsertRequest(BaseModel):
+    project_id: int = Field(gt=0)
+    run_id: int = 0
+    replace_project: bool = False
+    embedding_config: Optional[EmbeddingConfig] = None
+    blocks: list[TenderBlockIndexItem] = Field(default_factory=list)
+
+
+class TenderBlockSearchHit(BaseModel):
+    block_id: int
+    run_id: int
+    chapter_title: str
+    page_no: int
+    block_type: str
+    importance: str
+    content: str
+    score: float
+    dense_score: float
+    lexical_score: float
+
+
+class AskChatRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    scope_type: Literal["intel", "analysis", "global"] = "global"
+    scope_id: int = 0
+    message: str = Field(min_length=1, max_length=8000)
+    mode: Literal["auto", "go_nogo", "doc_qa", "workspace_action"] = "auto"
+    llm_config: LLMConfig
+    embedding_config: Optional[EmbeddingConfig] = None
+
+
+class AskResumeRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=64)
+    approved: bool
+    edited_args: Optional[dict[str, Any]] = None
+    llm_config: LLMConfig
+    embedding_config: Optional[EmbeddingConfig] = None
+
+
+class AskMemoryUpsertRequest(BaseModel):
+    key: Optional[str] = None
+    category: Literal["redline", "industry", "preference", "company_profile"] = "redline"
+    content: str = Field(min_length=1, max_length=500)

@@ -1,10 +1,10 @@
 "use client";
 
 /* Hallmark · macrostructure: Workbench · genre: modern-minimal · theme: BidEngine deep-sea/gold (preserved tokens)
- * audience: 投标/售前团队 · use: 判断这条公告值不值得跟，并直接进入解析流程 · tone: technical, restrained
- * Hallmark · pre-emit critique: P5 H4 E5 S4 R5 V4
+ * audience: 投标/售前团队 · use: 标前评标判断这条公告值不值得跟，再决定是否进入招标解析 · tone: technical, restrained
+ * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback } from "react";
 import { useRouter } from "next/navigation";
 import {
   Badge,
@@ -25,19 +25,14 @@ import { FiExternalLink, FiStar, FiZap } from "react-icons/fi";
 
 import EmptyState from "@/components/common/empty-state";
 import { BackButton } from "@/components/common/header-controls";
-import { MarkdownContent } from "@/components/analysis/bid-analysis-v3/detail/markdown-content";
+import { BidAskPanel } from "@/components/bid-ask/bid-ask-panel";
 import { NoticeDocumentContent } from "@/components/intel/notice-document-content";
-import { formatInsightMeta } from "@/components/intel/notice-detail-meta.mjs";
 import { PageViewport } from "@/components/layout/responsive-page";
 import {
   DataSurface,
   WorkspaceShell,
 } from "@/components/analysis/bid-analysis-v3/workspace";
-import {
-  useIntelFavorite,
-  useIntelInsight,
-  useIntelNoticeDetail,
-} from "@/service/intel";
+import { useIntelFavorite, useIntelNoticeDetail } from "@/service/intel";
 import { formatBudget, formatRegion } from "@/components/intel/notice-card";
 
 /** 详情视图的“返回”目标：由承载它的路由决定，保证返回回得来路。 */
@@ -71,15 +66,6 @@ export default function NoticeDetailView({
   const { detail, detailLoading, detailError, fetchDetail } =
     useIntelNoticeDetail(noticeId);
   const { favoriteLoading, fetchFavorite } = useIntelFavorite();
-  const { insightLoading, fetchInsight } = useIntelInsight();
-  const [insight, setInsight] = useState<{
-    content_md: string;
-    created_at: string;
-  } | null>(null);
-
-  useEffect(() => {
-    if (detail?.insight) setInsight(detail.insight);
-  }, [detail?.insight]);
 
   const handleFavorite = useCallback(
     async (next: boolean) => {
@@ -102,31 +88,6 @@ export default function NoticeDetailView({
     },
     [detail, fetchDetail, fetchFavorite, toast],
   );
-
-  const handleInsight = useCallback(async () => {
-    if (!detail) return;
-    try {
-      const res = await fetchInsight({
-        url: `/zb/intel/notices/${detail.id}/insight`,
-      });
-      const data = res?.data?.data;
-      if (data) {
-        setInsight({
-          content_md: data.content_md,
-          created_at: data.created_at,
-        });
-      }
-    } catch (error: any) {
-      toast({
-        title: "AI 解读失败",
-        description:
-          error?.response?.data?.message || error?.message || "请稍后重试",
-        status: "error",
-        duration: 4000,
-        isClosable: true,
-      });
-    }
-  }, [detail, fetchInsight, toast]);
 
   const handleStartParse = useCallback(() => {
     if (!detail) return;
@@ -235,15 +196,18 @@ export default function NoticeDetailView({
             </Stack>
           )}
 
-          <HStack spacing={3} mt={5} wrap="wrap">
+          <HStack spacing={3} mt={5} wrap="wrap" align="center">
             <Button
               h="44px"
-              colorScheme="primary"
+              variant="outline"
+              borderColor="primary.300"
+              color="primary.700"
               leftIcon={<FiZap aria-hidden />}
               onClick={handleStartParse}
+              _hover={{ bg: "primary.50" }}
               _active={{ transform: "scale(0.98)" }}
             >
-              发起招标解析
+              直接发起招标解析
             </Button>
             <Button
               h="44px"
@@ -268,42 +232,21 @@ export default function NoticeDetailView({
             >
               查看原文
             </Button>
+            <Text fontSize="xs" color="workbench.muted">
+              建议先通过下方“标前评标”核对我司资质与业绩，确认可投后再上传招标书解析
+            </Text>
           </HStack>
         </DataSurface>
 
-        <DataSurface p={{ base: 4, md: 6 }} mt={4}>
-          <Flex justify="space-between" align="center" gap={3} wrap="wrap">
-            <Text fontWeight="700" color="workbench.text">
-              AI 解读
-            </Text>
-            <Button
-              h="44px"
-              size="sm"
-              variant="outline"
-              borderColor="primary.200"
-              color="primary.600"
-              isLoading={insightLoading}
-              loadingText="生成中"
-              onClick={handleInsight}
-              _hover={{ bg: "primary.50" }}
-            >
-              {insight ? "重新生成" : "生成解读"}
-            </Button>
-          </Flex>
-          <Divider my={4} />
-          {insight ? (
-            <Box>
-              <MarkdownContent content={insight.content_md} />
-              <Text mt={3} fontSize="xs" color="workbench.muted">
-                {formatInsightMeta(insight.created_at)}
-              </Text>
-            </Box>
-          ) : (
-            <Text fontSize="sm" color="workbench.muted">
-              尚未生成解读。生成后会缓存到公告上，团队其他成员打开时直接复用。
-            </Text>
-          )}
-        </DataSurface>
+        {/* 标前评标与问标内嵌工作面（直接取代旧版一次性静态 AI 解读卡片） */}
+        <Box mt={4}>
+          <BidAskPanel
+            scopeType="intel"
+            scopeId={detail.id}
+            scopeTitle={detail.title}
+            variant="embedded"
+          />
+        </Box>
 
         <DataSurface p={{ base: 4, md: 6 }} mt={4}>
           <Text fontWeight="700" color="workbench.text" mb={3}>

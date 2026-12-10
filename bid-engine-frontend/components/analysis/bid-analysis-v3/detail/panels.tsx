@@ -339,12 +339,16 @@ export function OverviewPanel({
                   bg={
                     follow.target_type === "field"
                       ? "primary.50"
-                      : "success.50"
+                      : follow.target_type === "custom"
+                        ? "gold.50"
+                        : "success.50"
                   }
                   color={
                     follow.target_type === "field"
                       ? "primary.600"
-                      : "success.600"
+                      : follow.target_type === "custom"
+                        ? "gold.700"
+                        : "success.600"
                   }
                 >
                   <Icon
@@ -357,10 +361,18 @@ export function OverviewPanel({
                     <Badge
                       variant="subtle"
                       colorScheme={
-                        follow.target_type === "field" ? "blue" : "green"
+                        follow.target_type === "field"
+                          ? "blue"
+                          : follow.target_type === "custom"
+                            ? "yellow"
+                            : "green"
                       }
                     >
-                      {follow.target_type === "field" ? "字段" : "条款"}
+                      {follow.target_type === "field"
+                        ? "字段"
+                        : follow.target_type === "custom"
+                          ? "自定义"
+                          : "条款"}
                     </Badge>
                     <Text fontWeight="700" fontSize="sm">
                       {follow.title}
@@ -377,20 +389,33 @@ export function OverviewPanel({
                       {follow.content}
                     </Text>
                   )}
+                  {follow.remark && (
+                    <Text
+                      mt={1}
+                      fontSize="xs"
+                      color="gold.700"
+                      lineHeight="1.6"
+                      noOfLines={2}
+                    >
+                      备注：{follow.remark}
+                    </Text>
+                  )}
                 </Box>
                 <HStack flexShrink={0} spacing={1}>
-                  <Button
-                    size="sm"
-                    minH="40px"
-                    variant="ghost"
-                    onClick={() =>
-                      follow.target_type === "field"
-                        ? onJumpFields?.()
-                        : onJumpClause?.(follow.target_id)
-                    }
-                  >
-                    查看
-                  </Button>
+                  {follow.target_type !== "custom" && (
+                    <Button
+                      size="sm"
+                      minH="40px"
+                      variant="ghost"
+                      onClick={() =>
+                        follow.target_type === "field"
+                          ? onJumpFields?.()
+                          : onJumpClause?.(follow.target_id)
+                      }
+                    >
+                      查看
+                    </Button>
+                  )}
                   <IconButton
                     aria-label="取消关注"
                     icon={<FiX />}

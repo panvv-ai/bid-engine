@@ -1198,7 +1198,83 @@ func (s *Service) ResolveSummaryRisk(c *gin.Context) {
 type addFollowReq struct {
 	TargetType string `json:"target_type"`
 	TargetID   int64  `json:"target_id"`
+	Title      string `json:"title"`
+	Content    string `json:"content"`
 	Remark     string `json:"remark"`
+}
+
+// CreateFollowRecord 创建招标解析关注项（支持 field / clause / custom），供 HTTP 接口与问标回调共享。
+func (s *Service) CreateFollowRecord(
+	ctx context.Context,
+	projectID, uid int64,
+	targetType string,
+	targetID int64,
+	customTitle, customContent, remark string,
+) (*model.BidAnalysisV3Follow, int, string) {
+	targetType = strings.TrimSpace(targetType)
+	if targetType != "field" && targetType != "clause" && targetType != "custom" {
+		return nil, http.StatusBadRequest, "关注对象类型无效"
+	}
+	if (targetType == "field" || targetType == "clause") && targetID <= 0 {
+		return nil, http.StatusBadRequest, "关注对象 ID 无效"
+	}
+	p, err := s.repo.Project(ctx, projectID, uid)
+	if err != nil {
+		return nil, http.StatusNotFound, "项目不存在"
+	}
+	var title, content string
+	switch targetType {
+	case "field":
+		var field model.BidAnalysisV3Field
+		if err := s.repo.DB().WithContext(ctx).Where("id=? AND project_id=?", targetID, projectID).First(&field).Error; err != nil {
+			return nil, http.StatusNotFound, "字段不存在"
+		}
+		title = field.DisplayName
+		if field.CurrentValueID > 0 {
+			var value model.BidAnalysisV3FieldValue
+			if err := s.repo.DB().WithContext(ctx).Where("id=? AND field_id=?", field.CurrentValueID, field.ID).First(&value).Error; err == nil {
+				content = value.DisplayValue
+			}
+		}
+		if content == "" {
+			var value model.BidAnalysisV3FieldValue
+			if err := s.repo.DB().WithContext(ctx).Where("field_id=? AND value_status='active'", field.ID).Order("id").First(&value).Error; err == nil {
+				content = value.DisplayValue
+			}
+		}
+	case "clause":
+		var clause model.BidAnalysisV3Clause
+		if err := s.repo.DB().WithContext(ctx).Where("id=? AND project_id=? AND run_id=?", targetID, projectID, p.CurrentRunID).First(&clause).Error; err != nil {
+			return nil, http.StatusNotFound, "条款不存在"
+		}
+		title = clause.Title
+		content = clause.Content
+	case "custom":
+		title = truncateRunes(strings.TrimSpace(customTitle), 200)
+		if title == "" {
+			return nil, http.StatusBadRequest, "自定义关注点标题不能为空"
+		}
+		content = strings.TrimSpace(customContent)
+		if targetID <= 0 {
+			targetID = time.Now().UnixMicro()
+		}
+	}
+	follow := &model.BidAnalysisV3Follow{
+		ProjectID:  projectID,
+		UserID:     uid,
+		TargetType: targetType,
+		TargetID:   targetID,
+		Title:      title,
+		Content:    content,
+		Remark:     truncateRunes(strings.TrimSpace(remark), 1000),
+	}
+	if err := s.repo.DB().WithContext(ctx).Create(follow).Error; err != nil {
+		if strings.Contains(err.Error(), "1062") || strings.Contains(err.Error(), "Duplicate entry") {
+			return nil, http.StatusConflict, "该关注项已存在"
+		}
+		return nil, http.StatusInternalServerError, "添加关注失败"
+	}
+	return follow, http.StatusOK, ""
 }
 
 func (s *Service) AddFollow(c *gin.Context) {
@@ -1207,61 +1283,14 @@ func (s *Service) AddFollow(c *gin.Context) {
 		return
 	}
 	var req addFollowReq
-	if err := c.ShouldBindJSON(&req); err != nil ||
-		(req.TargetType != "field" && req.TargetType != "clause") || req.TargetID <= 0 {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "关注对象参数无效"})
 		return
 	}
 	uid := entity.GetUserIDFromCtx(c)
-	p, err := s.repo.Project(c, projectID, uid)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "项目不存在"})
-		return
-	}
-	var title, content string
-	if req.TargetType == "field" {
-		var field model.BidAnalysisV3Field
-		if err := s.repo.DB().WithContext(c).Where("id=? AND project_id=?", req.TargetID, projectID).First(&field).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "字段不存在"})
-			return
-		}
-		title = field.DisplayName
-		if field.CurrentValueID > 0 {
-			var value model.BidAnalysisV3FieldValue
-			if err := s.repo.DB().WithContext(c).Where("id=? AND field_id=?", field.CurrentValueID, field.ID).First(&value).Error; err == nil {
-				content = value.DisplayValue
-			}
-		}
-		if content == "" {
-			var value model.BidAnalysisV3FieldValue
-			if err := s.repo.DB().WithContext(c).Where("field_id=? AND value_status='active'", field.ID).Order("id").First(&value).Error; err == nil {
-				content = value.DisplayValue
-			}
-		}
-	} else {
-		var clause model.BidAnalysisV3Clause
-		if err := s.repo.DB().WithContext(c).Where("id=? AND project_id=? AND run_id=?", req.TargetID, projectID, p.CurrentRunID).First(&clause).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "条款不存在"})
-			return
-		}
-		title = clause.Title
-		content = clause.Content
-	}
-	follow := &model.BidAnalysisV3Follow{
-		ProjectID:  projectID,
-		UserID:     uid,
-		TargetType: req.TargetType,
-		TargetID:   req.TargetID,
-		Title:      title,
-		Content:    content,
-		Remark:     strings.TrimSpace(req.Remark),
-	}
-	if err := s.repo.DB().WithContext(c).Create(follow).Error; err != nil {
-		if strings.Contains(err.Error(), "1062") || strings.Contains(err.Error(), "Duplicate entry") {
-			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "该关注项已存在"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "添加关注失败"})
+	follow, statusCode, msg := s.CreateFollowRecord(c.Request.Context(), projectID, uid, req.TargetType, req.TargetID, req.Title, req.Content, req.Remark)
+	if statusCode != http.StatusOK {
+		c.JSON(statusCode, gin.H{"code": statusCode, "msg": msg})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"code": 200, "data": gin.H{
@@ -1537,6 +1566,7 @@ func (s *Service) DeleteProject(c *gin.Context) {
 		if err := s.processDeletionJob(context.Background(), jobID, id); err != nil {
 			s.logger.Warnw("V3项目后台对象清理未完成", "project_id", id, "job_id", jobID, "err", err)
 		}
+		s.deleteTenderBlocksBestEffort(context.Background(), 0, uid, id)
 	}()
 	c.JSON(200, gin.H{"code": 200, "data": gin.H{"deletion_job_id": jobID}, "msg": "项目已从工作区移除，关联文件正在清理"})
 }

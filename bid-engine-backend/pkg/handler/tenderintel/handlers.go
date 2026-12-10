@@ -55,13 +55,6 @@ type noticeDetail struct {
 	FetchStrategy     string                `json:"fetch_strategy"`
 	ExtractConfidence float64               `json:"extract_confidence"`
 	ExtractWarnings   []string              `json:"extract_warnings"`
-	Insight           *insightView          `json:"insight"`
-}
-
-type insightView struct {
-	ContentMD string `json:"content_md"`
-	Status    string `json:"status"`
-	CreatedAt string `json:"created_at"`
 }
 
 // ListNotices 情报大厅列表。
@@ -174,14 +167,6 @@ func (s *svcImpl) GetNotice(c *gin.Context) {
 		ExtractWarnings:   DecodeStringList(notice.ExtractWarnings),
 	}
 	_ = json.Unmarshal([]byte(strings.TrimSpace(notice.Attachments)), &detail.Attachments)
-
-	if insight, err := s.repo.GetInsight(c.Request.Context(), noticeID); err == nil && insight != nil {
-		detail.Insight = &insightView{
-			ContentMD: insight.ContentMd,
-			Status:    insight.Status,
-			CreatedAt: formatTime(insight.CreatedAt),
-		}
-	}
 	handler.SendOKResp(c, detail)
 }
 
@@ -275,50 +260,6 @@ func (s *svcImpl) Filters(c *gin.Context) {
 		"regions":      regions,
 		"notice_types": NoticeTypeOptions(),
 		"sources":      sourceOptions,
-	})
-}
-
-// GenerateInsight 生成或读取公告 AI 解读缓存。
-func (s *svcImpl) GenerateInsight(c *gin.Context) {
-	logger := s.logger.With(entity.Ctx(c)...)
-	noticeID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil || noticeID <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeParam, "公告 ID 非法", nil)
-		return
-	}
-	notice, err := s.repo.GetNotice(c.Request.Context(), noticeID)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "公告不存在", nil)
-		return
-	}
-	if insight, err := s.repo.GetInsight(c.Request.Context(), noticeID); err == nil && insight != nil && insight.Status == "succeeded" {
-		handler.SendOKResp(c, insightView{
-			ContentMD: insight.ContentMd,
-			Status:    insight.Status,
-			CreatedAt: formatTime(insight.CreatedAt),
-		})
-		return
-	}
-
-	content, modelName, err := s.BuildInsight(c.Request.Context(), notice)
-	if err != nil {
-		logger.Warnw("生成 AI 解读失败", "notice_id", noticeID, "err", err)
-		handler.SendNormalResp(c, entity.ErrCodeGeneral, "AI 解读生成失败："+err.Error(), nil)
-		return
-	}
-	cache := &model.TenderIntelNoticeInsight{
-		NoticeID:  noticeID,
-		ContentMd: content,
-		Model:     modelName,
-		Status:    "succeeded",
-	}
-	if err := s.repo.SaveInsight(c.Request.Context(), cache); err != nil {
-		logger.Warnw("写入 AI 解读缓存失败", "notice_id", noticeID, "err", err)
-	}
-	handler.SendOKResp(c, insightView{
-		ContentMD: content,
-		Status:    "succeeded",
-		CreatedAt: formatTime(time.Now()),
 	})
 }
 

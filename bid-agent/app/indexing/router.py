@@ -11,6 +11,7 @@ from app.core.models import (
     MaterialIndexUpsertRequest,
     MaterialSearchHit,
     MaterialSearchRequest,
+    TenderBlocksIndexUpsertRequest,
 )
 from app.indexing.bid_pages import delete_bid_pages, upsert_bid_pages
 from app.indexing.hybrid_search import (
@@ -18,6 +19,11 @@ from app.indexing.hybrid_search import (
     hybrid_search_materials,
     rebuild_company_materials,
     upsert_company_materials,
+)
+from app.indexing.tender_blocks import (
+    delete_tender_blocks,
+    get_tender_blocks_status,
+    upsert_tender_blocks,
 )
 
 router = APIRouter(
@@ -171,3 +177,58 @@ async def delete_bid_pages_endpoint(
         file_id=file_id,
     )
     return {"ok": True, "deleted": deleted}
+
+
+@router.post("/tender-blocks")
+async def upsert_tender_blocks_endpoint(
+    payload: TenderBlocksIndexUpsertRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict:
+    pool = _get_pool(request)
+    try:
+        result = await upsert_tender_blocks(
+            pool,
+            project_id=payload.project_id,
+            user_id=tenant.user_id,
+            company_id=tenant.company_id,
+            run_id=payload.run_id,
+            blocks=payload.blocks,
+            embedding_cfg=payload.embedding_config,
+            replace_project=payload.replace_project,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"upsert tender blocks index failed: {exc}",
+        ) from exc
+    return {"ok": True, **result}
+
+
+@router.delete("/tender-blocks/{project_id}")
+async def delete_tender_blocks_endpoint(
+    project_id: int,
+    request: Request,
+    block_type: str | None = None,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict:
+    del tenant
+    pool = _get_pool(request)
+    deleted = await delete_tender_blocks(
+        pool,
+        project_id=project_id,
+        block_type=block_type,
+    )
+    return {"ok": True, "deleted": deleted}
+
+
+@router.get("/tender-blocks/{project_id}/status")
+async def get_tender_blocks_status_endpoint(
+    project_id: int,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> dict:
+    del tenant
+    pool = _get_pool(request)
+    info = await get_tender_blocks_status(pool, project_id=project_id)
+    return {"ok": True, **info}

@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"bid-engine/pkg/handler/bidanalysisv3"
+	"bid-engine/pkg/handler/bidask"
 	"bid-engine/pkg/handler/bidgen"
 	"bid-engine/pkg/handler/bidhub"
 	"bid-engine/pkg/handler/bidreview"
@@ -78,6 +79,10 @@ func RegisterRouter(e *gin.Engine) {
 	registerTenderIntel(e)
 	registerTenderIntel(api)
 
+	// 评标 / 问标（标前 Go/No-Go 评审与交互副驾驶）
+	registerBidAsk(e)
+	registerBidAsk(api)
+
 	// 系统管理-系统模型配置（全局模型配置，仅超管）
 	registerSystemLLMConfig(e)
 	registerSystemLLMConfig(api)
@@ -91,6 +96,25 @@ func registerInternalAgent(e *gin.Engine) {
 	g := e.Group("/internal/agent", middleware.InternalAgentAuth())
 	g.GET("/healthz", h.Healthz)
 	g.GET("/review/tender-clause", h.GetReviewTenderClause)
+	// Stage 2: 评标 / 问标内部回调
+	g.GET("/ask/project-brief", h.GetAskProjectBrief)
+	g.GET("/ask/tender/tables", h.GetAskTenderTables)
+	g.GET("/ask/intel/notice", h.GetAskIntelNotice)
+	g.POST("/ask/action/add-follow", h.ActionAddAnalysisFollow)
+	g.POST("/ask/action/create-bid", h.ActionCreateBidFromBlueprint)
+	g.POST("/ask/action/intel-parse", h.ActionTriggerIntelParse)
+}
+
+func registerBidAsk(e gin.IRouter) {
+	s := bidask.GetInstance()
+	e.GET("/zb/ask/sessions", auth, s.ListSessions)
+	e.GET("/zb/ask/sessions/:sessionId/messages", auth, s.GetSessionMessages)
+	e.POST("/zb/ask/chat", auth, s.Chat)
+	e.POST("/zb/ask/resume", auth, s.Resume)
+	e.DELETE("/zb/ask/sessions/:sessionId", auth, s.DeleteSession)
+	e.GET("/zb/ask/memories", auth, s.ListMemories)
+	e.POST("/zb/ask/memories", auth, s.UpsertMemory)
+	e.DELETE("/zb/ask/memories/:key", auth, s.DeleteMemory)
 }
 
 func registerFeishu(e gin.IRouter) {
@@ -116,7 +140,6 @@ func registerTenderIntel(e gin.IRouter) {
 	e.GET("/zb/intel/notices/:id", auth, s.GetNotice)
 	e.POST("/zb/intel/notices/:id/favorite", auth, s.SetFavorite)
 	e.GET("/zb/intel/filters", auth, s.Filters)
-	e.POST("/zb/intel/notices/:id/insight", auth, s.GenerateInsight)
 	e.POST("/zb/intel/notices/:id/parse-link", auth, s.ParseLink)
 
 	// ===== 订阅与提醒 =====
@@ -228,6 +251,7 @@ func registerSmartBid(e gin.IRouter) {
 	e.POST("/zb/v3/projects/:id/resume", auth, v3.Resume)
 	e.POST("/zb/v3/projects/:id/skip-stage", auth, v3.SkipCurrentStage)
 	e.DELETE("/zb/v3/projects/:id", auth, v3.DeleteProject)
+	e.POST("/zb/v3/projects/:id/sync-index", auth, v3.SyncTenderBlocksIndex)
 	e.PATCH("/zb/v3/field-values/:id", auth, v3.UpdateFieldValue)
 	e.POST("/zb/v3/field-values/:id/evidences", auth, v3.AddEvidences)
 	e.GET("/zb/v3/field-values/:id/evidences", auth, v3.GetEvidences)

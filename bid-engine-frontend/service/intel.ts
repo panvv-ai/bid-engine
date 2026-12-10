@@ -92,11 +92,6 @@ export interface IntelNoticeDetail extends IntelNotice {
   fetch_strategy: string;
   extract_confidence: number;
   extract_warnings: string[];
-  insight: {
-    content_md: string;
-    status: string;
-    created_at: string;
-  } | null;
 }
 
 export interface IntelFilters {
@@ -424,14 +419,6 @@ export const useIntelFilters = () => {
     filtersLoading: loading,
     filtersError: error,
   };
-};
-
-export const useIntelInsight = () => {
-  const [{ loading, error }, fetchInsight] = useAxios(
-    { method: "POST" },
-    { manual: true },
-  );
-  return { insightLoading: loading, insightError: error, fetchInsight };
 };
 
 // ===== 订阅与提醒 =====

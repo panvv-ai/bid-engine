@@ -127,6 +127,16 @@ type Client interface {
 	RunReviewStream(ctx context.Context, companyID, userID int64, req ReviewRunRequest, onEvent func(SSEEvent) error) error
 	RecheckReview(ctx context.Context, companyID, userID int64, req ReviewRecheckRequest) ([]ReviewItemEventPayload, error)
 	ResumeReview(ctx context.Context, companyID, userID int64, req ReviewResumeRequest) (*ReviewResumeResponse, error)
+	UpsertTenderBlocks(ctx context.Context, companyID, userID, projectID, runID int64, embCfg *EmbeddingConfig, blocks []TenderBlockIndexItem, replaceProject bool) (*TenderBlocksUpsertResult, error)
+	DeleteTenderBlocks(ctx context.Context, companyID, userID, projectID int64, blockType string) error
+	GetTenderBlocksStatus(ctx context.Context, companyID, userID, projectID int64) (*TenderBlocksStatus, error)
+	AskChatStream(ctx context.Context, companyID, userID int64, req AskChatRequest, onEvent func(SSEEvent) error) error
+	AskResumeStream(ctx context.Context, companyID, userID int64, req AskResumeRequest, onEvent func(SSEEvent) error) error
+	GetAskSessionMessages(ctx context.Context, companyID, userID int64, sessionID string) (*AskSessionMessagesResp, error)
+	DeleteAskSession(ctx context.Context, companyID, userID int64, sessionID string) error
+	ListAskMemories(ctx context.Context, companyID, userID int64) ([]AskMemoryItem, error)
+	UpsertAskMemory(ctx context.Context, companyID, userID int64, req AskMemoryUpsertRequest) (*AskMemoryItem, error)
+	DeleteAskMemory(ctx context.Context, companyID, userID int64, key string) error
 	PostSSE(ctx context.Context, path string, companyID, userID int64, payload any, onEvent func(SSEEvent) error) error
 }
 

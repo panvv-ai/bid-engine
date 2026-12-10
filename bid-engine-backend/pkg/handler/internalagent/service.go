@@ -16,6 +16,12 @@ import (
 type Service interface {
 	Healthz(c *gin.Context)
 	GetReviewTenderClause(c *gin.Context)
+	GetAskProjectBrief(c *gin.Context)
+	GetAskTenderTables(c *gin.Context)
+	GetAskIntelNotice(c *gin.Context)
+	ActionAddAnalysisFollow(c *gin.Context)
+	ActionCreateBidFromBlueprint(c *gin.Context)
+	ActionTriggerIntelParse(c *gin.Context)
 }
 
 type svcImpl struct{}

@@ -52,6 +52,7 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		BidAnalysisV3Summary:               newBidAnalysisV3Summary(db, opts...),
 		BidAnalysisV3SummaryRiskResolution: newBidAnalysisV3SummaryRiskResolution(db, opts...),
 		BidAnalysisV3Warning:               newBidAnalysisV3Warning(db, opts...),
+		BidAskSession:                      newBidAskSession(db, opts...),
 		BidGenChapterContent:               newBidGenChapterContent(db, opts...),
 		BidGenChapterSpec:                  newBidGenChapterSpec(db, opts...),
 		BidGenDocContent:                   newBidGenDocContent(db, opts...),
@@ -135,6 +136,7 @@ type Query struct {
 	BidAnalysisV3Summary               bidAnalysisV3Summary
 	BidAnalysisV3SummaryRiskResolution bidAnalysisV3SummaryRiskResolution
 	BidAnalysisV3Warning               bidAnalysisV3Warning
+	BidAskSession                      bidAskSession
 	BidGenChapterContent               bidGenChapterContent
 	BidGenChapterSpec                  bidGenChapterSpec
 	BidGenDocContent                   bidGenDocContent
@@ -219,6 +221,7 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		BidAnalysisV3Summary:               q.BidAnalysisV3Summary.clone(db),
 		BidAnalysisV3SummaryRiskResolution: q.BidAnalysisV3SummaryRiskResolution.clone(db),
 		BidAnalysisV3Warning:               q.BidAnalysisV3Warning.clone(db),
+		BidAskSession:                      q.BidAskSession.clone(db),
 		BidGenChapterContent:               q.BidGenChapterContent.clone(db),
 		BidGenChapterSpec:                  q.BidGenChapterSpec.clone(db),
 		BidGenDocContent:                   q.BidGenDocContent.clone(db),
@@ -310,6 +313,7 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		BidAnalysisV3Summary:               q.BidAnalysisV3Summary.replaceDB(db),
 		BidAnalysisV3SummaryRiskResolution: q.BidAnalysisV3SummaryRiskResolution.replaceDB(db),
 		BidAnalysisV3Warning:               q.BidAnalysisV3Warning.replaceDB(db),
+		BidAskSession:                      q.BidAskSession.replaceDB(db),
 		BidGenChapterContent:               q.BidGenChapterContent.replaceDB(db),
 		BidGenChapterSpec:                  q.BidGenChapterSpec.replaceDB(db),
 		BidGenDocContent:                   q.BidGenDocContent.replaceDB(db),
@@ -391,6 +395,7 @@ type queryCtx struct {
 	BidAnalysisV3Summary               *bidAnalysisV3SummaryDo
 	BidAnalysisV3SummaryRiskResolution *bidAnalysisV3SummaryRiskResolutionDo
 	BidAnalysisV3Warning               *bidAnalysisV3WarningDo
+	BidAskSession                      *bidAskSessionDo
 	BidGenChapterContent               *bidGenChapterContentDo
 	BidGenChapterSpec                  *bidGenChapterSpecDo
 	BidGenDocContent                   *bidGenDocContentDo
@@ -472,6 +477,7 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		BidAnalysisV3Summary:               q.BidAnalysisV3Summary.WithContext(ctx),
 		BidAnalysisV3SummaryRiskResolution: q.BidAnalysisV3SummaryRiskResolution.WithContext(ctx),
 		BidAnalysisV3Warning:               q.BidAnalysisV3Warning.WithContext(ctx),
+		BidAskSession:                      q.BidAskSession.WithContext(ctx),
 		BidGenChapterContent:               q.BidGenChapterContent.WithContext(ctx),
 		BidGenChapterSpec:                  q.BidGenChapterSpec.WithContext(ctx),
 		BidGenDocContent:                   q.BidGenDocContent.WithContext(ctx),

@@ -1294,13 +1294,22 @@ func (s *Service) CreateBidFromBlueprint(c *gin.Context) {
 		return
 	}
 	userID := entity.GetUserIDFromCtx(c)
-	p, err := s.repo.Project(c, projectID, userID)
-	if err != nil {
-		c.JSON(404, gin.H{"code": 404, "msg": "项目不存在"})
+	bidProjectID, statusCode, msg := s.CreateBidProjectFromBlueprint(c.Request.Context(), projectID, userID)
+	if statusCode != 200 {
+		c.JSON(statusCode, gin.H{"code": statusCode, "msg": msg})
 		return
 	}
+	c.JSON(200, gin.H{"code": 200, "data": gin.H{"id": bidProjectID}})
+}
+
+// CreateBidProjectFromBlueprint 按解析项目蓝图一键创建投标书项目（供 HTTP 接口与问标回调共享）。
+func (s *Service) CreateBidProjectFromBlueprint(ctx context.Context, projectID, userID int64) (int64, int, string) {
+	p, err := s.repo.Project(ctx, projectID, userID)
+	if err != nil {
+		return 0, 404, "项目不存在"
+	}
 	var bidProjectID int64
-	err = s.repo.DB().WithContext(c).Transaction(func(tx *gorm.DB) error {
+	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var generation model.BidAnalysisV3BlueprintGeneration
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("project_id=? AND run_id=?", projectID, p.CurrentRunID).First(&generation).Error; err != nil {
 			return err
@@ -1395,15 +1404,16 @@ func (s *Service) CreateBidFromBlueprint(c *gin.Context) {
 		return tx.Model(&generation).Updates(map[string]any{"associated_bid_project_id": project.ID}).Error
 	})
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return 0, 409, "尚未生成标书蓝图，请先在招标解析详情页的“标书蓝图”标签页生成蓝图"
+		}
 		if errors.Is(err, errBlueprintNotReady) || errors.Is(err, errBlueprintEmpty) {
-			c.JSON(409, gin.H{"code": 409, "msg": err.Error()})
-			return
+			return 0, 409, err.Error()
 		}
 		s.logger.Errorw("从标书蓝图创建投标书失败", "project_id", projectID, "err", err)
-		c.JSON(500, gin.H{"code": 500, "msg": "创建投标书失败，请稍后重试"})
-		return
+		return 0, 500, "创建投标书失败，请稍后重试"
 	}
-	c.JSON(200, gin.H{"code": 200, "data": gin.H{"id": bidProjectID}})
+	return bidProjectID, 200, ""
 }
 
 // normalizeBlueprintNodesForOutline 蓝图平移前的后处理（与 bidgen 平移路径一致）：
