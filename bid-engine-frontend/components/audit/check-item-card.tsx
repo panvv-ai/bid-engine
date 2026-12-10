@@ -1,8 +1,8 @@
 "use client";
 
 /* Hallmark · component: check-item-card (bid-audit V2) · genre: modern-minimal · theme: BidEngine deep-sea/gold
- * states: default · hover · focus-visible · active · loading · empty-evidence
- * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4
+ * states: default · hover · focus-visible · active · disabled · loading · error · success · empty-evidence
+ * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5
  */
 
 /* eslint-disable no-nested-ternary */
@@ -13,22 +13,25 @@ import {
   Box,
   Button,
   Collapse,
-  Divider,
   Flex,
   IconButton,
+  SimpleGrid,
   Text,
   Textarea,
   Tooltip,
   useToast,
 } from "@chakra-ui/react";
-import { useReducedMotion } from "framer-motion";
 import {
   FiAlertCircle,
+  FiArrowUpRight,
   FiCheck,
   FiChevronDown,
+  FiChevronRight,
   FiChevronUp,
   FiClock,
+  FiEdit3,
   FiFilePlus,
+  FiPlus,
   FiRefreshCw,
   FiSearch,
   FiTrash2,
@@ -60,42 +63,81 @@ interface Props {
   onSaveRule: (itemId: number) => Promise<void>;
 }
 
-// 人工确认状态：三档滑动开关（语义与配色一一对应，避免"黑白按钮"）
+const MAX_COLLAPSED_EVIDENCES = 3;
+
+const CONFIDENCE_LABELS: Record<string, string> = {
+  high: "高置信度",
+  medium: "中置信度",
+  low: "低置信度",
+};
+
+function formatConfidence(raw?: string): string {
+  if (!raw) return "";
+  return CONFIDENCE_LABELS[raw.toLowerCase()] || `置信度 ${raw}`;
+}
+
+function formatHitlReason(raw?: string): string {
+  if (!raw || !raw.trim()) {
+    return "当前判定存在高风险存疑，可补充投标页码或线索重新取证，或直接确认结论。";
+  }
+  return raw
+    .replace(/“error”|"error"/gi, "“高风险”")
+    .replace(/“warning”|"warning"/gi, "“需整改”")
+    .replace(/“not_found”|"not_found"/gi, "“未找到依据”")
+    .replace(/[（(]\s*置信度\s*[:：]\s*high\s*[）)]/gi, "（高置信度）")
+    .replace(/[（(]\s*置信度\s*[:：]\s*medium\s*[）)]/gi, "（中置信度）")
+    .replace(/[（(]\s*置信度\s*[:：]\s*low\s*[）)]/gi, "（低置信度）");
+}
+
+function findingDotColor(status?: string): string {
+  if (status === "error" || status === "not_found") return "error.500";
+  if (status === "warning") return "warning.500";
+  if (status === "pass") return "success.500";
+  return "neutral.400";
+}
+
+// 人工复核三态按钮：各自独立语义色（待处理=琥珀、通过=翠绿、驳回=玫红）
 const REVIEW_OPTIONS = [
   {
     key: "pending",
     label: "待处理",
     hint: "尚未人工复核，保持待处理",
     icon: FiClock,
-    pillBg: "workbench.paper",
-    pillFg: "neutral.700",
-    activeColor: "neutral.700",
-    activeBg: "neutral.100",
+    idleBorder: "warning.200",
+    idleColor: "warning.600",
+    hoverBg: "warning.50",
+    activeBg: "warning.500",
+    activeBorder: "warning.500",
+    activeShadow: "0 1px 4px rgba(217, 119, 6, 0.28)",
   },
   {
     key: "confirmed",
-    label: "已确认",
-    hint: "确认该项结论无异议",
+    label: "通过",
+    hint: "人工核验通过，并同步关闭对应整改项",
     icon: FiCheck,
-    pillBg: "success.500",
-    pillFg: "white",
-    activeColor: "success.600",
-    activeBg: "success.50",
+    idleBorder: "success.200",
+    idleColor: "success.600",
+    hoverBg: "success.50",
+    activeBg: "success.500",
+    activeBorder: "success.500",
+    activeShadow: "0 1px 4px rgba(5, 150, 105, 0.28)",
   },
   {
     key: "rejected",
     label: "驳回",
-    hint: "人工不认可该判定（需整改）",
+    hint: "人工判定存在问题，需整改处理",
     icon: FiX,
-    pillBg: "error.500",
-    pillFg: "white",
-    activeColor: "error.600",
-    activeBg: "error.50",
+    idleBorder: "error.200",
+    idleColor: "error.600",
+    hoverBg: "error.50",
+    activeBg: "error.500",
+    activeBorder: "error.500",
+    activeShadow: "0 1px 4px rgba(220, 38, 38, 0.28)",
   },
-];
+] as const;
 
-/** 人工确认三档开关：滑动胶囊，选中档位自带语义色 */
-function ReviewStatusSwitch({
+/** 人工复核三色语义按钮组 */
+function ReviewStatusButtons({
   value,
   disabled,
   onChange,
@@ -105,40 +147,16 @@ function ReviewStatusSwitch({
   // eslint-disable-next-line no-unused-vars
   onChange: (status: string) => void;
 }) {
-  const reduceMotion = useReducedMotion();
-  const index = Math.max(
-    REVIEW_OPTIONS.findIndex((o) => o.key === value),
-    0,
-  );
-  const active = REVIEW_OPTIONS[index];
   return (
     <Flex
       role="radiogroup"
-      aria-label="人工确认状态"
-      position="relative"
-      bg="neutral.100"
-      borderRadius="full"
-      p="2px"
+      aria-label="人工复核状态"
+      align="center"
+      gap={1.5}
+      flexWrap="wrap"
       opacity={disabled ? 0.7 : 1}
       pointerEvents={disabled ? "none" : undefined}
     >
-      <Box
-        aria-hidden
-        position="absolute"
-        top="2px"
-        bottom="2px"
-        left="2px"
-        w="calc((100% - 4px) / 3)"
-        bg={active.pillBg}
-        borderRadius="full"
-        boxShadow="sm"
-        transform={`translateX(${index * 100}%)`}
-        transition={
-          reduceMotion
-            ? undefined
-            : "transform 0.22s cubic-bezier(0.65, 0, 0.35, 1), background-color 0.18s ease"
-        }
-      />
       {REVIEW_OPTIONS.map((option) => {
         const isActive = option.key === value;
         const OptionIcon = option.icon;
@@ -154,27 +172,33 @@ function ReviewStatusSwitch({
               type="button"
               role="radio"
               aria-checked={isActive}
+              disabled={disabled}
               onClick={() => onChange(option.key)}
-              position="relative"
-              zIndex={1}
               align="center"
               gap={1}
-              px={3}
-              py="3px"
+              px={2.5}
+              py="4px"
+              borderRadius="full"
+              border="1px solid"
+              borderColor={isActive ? option.activeBorder : option.idleBorder}
+              bg={isActive ? option.activeBg : "white"}
+              color={isActive ? "white" : option.idleColor}
+              boxShadow={isActive ? option.activeShadow : undefined}
               fontSize="11px"
-              fontWeight={isActive ? 700 : 500}
-              color={isActive ? option.pillFg : "neutral.600"}
+              fontWeight={isActive ? 700 : 600}
+              lineHeight={1.2}
+              whiteSpace="nowrap"
               cursor="pointer"
-              transition="color 0.18s ease"
-              _hover={{ color: isActive ? option.pillFg : "neutral.800" }}
+              transition="background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease"
+              _hover={isActive ? { opacity: 0.94 } : { bg: option.hoverBg }}
+              _active={{ transform: "translateY(0.5px)" }}
               _focusVisible={{
                 outline: "2px solid",
                 outlineColor: "gold.400",
                 outlineOffset: "2px",
-                borderRadius: "full",
               }}
             >
-              <Box as={OptionIcon} boxSize={3} />
+              <Box as={OptionIcon} boxSize={3} flexShrink={0} />
               {option.label}
             </Flex>
           </Tooltip>
@@ -195,6 +219,14 @@ export default function CheckItemCard({
   onSaveRule,
 }: Props) {
   const [expanded, setExpanded] = useState(false);
+  const [showAllEvidence, setShowAllEvidence] = useState(false);
+  // 若该项暂无自动判定且无证据（如人工自建项），默认展开判定标准，避免卡片过空
+  const [criteriaOpen, setCriteriaOpen] = useState(
+    () => !item.finding && (!item.evidences || item.evidences.length === 0),
+  );
+  const [noteOpen, setNoteOpen] = useState(() =>
+    Boolean((item.review_note || "").trim()),
+  );
   const [note, setNote] = useState(item.review_note || "");
   const [updating, setUpdating] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
@@ -217,21 +249,42 @@ export default function CheckItemCard({
   const review =
     REVIEW_STATUS_META[item.review_status] || REVIEW_STATUS_META.pending;
   const sev = SEVERITY_META[item.finding?.severity || item.severity];
-  // 人工自建项不参与 AI 判定，不渲染"AI · 待判定"，避免语义误导
+  // 人工自建项不参与 AI 判定，不渲染“AI · 待判定”，避免语义误导
   const hasAiVerdict = Boolean(item.finding) || item.source !== "user";
-  const tenderTrace = toTraceRefs(
-    (item.evidences || []).filter((e) => e.side === "tender"),
+  // 头部风险标签去重：若右侧已显示相同文案（如“AI · 高风险”），左侧不重复贴“高风险”
+  const showSeverityInHeader = Boolean(
+    sev?.label && (!hasAiVerdict || finding.label !== sev.label),
   );
-  const bidTrace = toTraceRefs(
-    (item.evidences || []).filter((e) => e.side === "bid"),
+
+  const evidences = item.evidences || [];
+  const tenderTrace = toTraceRefs(evidences.filter((e) => e.side === "tender"));
+  const bidTrace = toTraceRefs(evidences.filter((e) => e.side === "bid"));
+  const visibleEvidences = showAllEvidence
+    ? evidences
+    : evidences.slice(0, MAX_COLLAPSED_EVIDENCES);
+  const hiddenEvidenceCount = Math.max(
+    evidences.length - MAX_COLLAPSED_EVIDENCES,
+    0,
   );
+
+  const hasCriteriaSection = Boolean(
+    item.requirement ||
+      item.expected_evidence ||
+      item.tender_quote ||
+      tenderTrace.length > 0,
+  );
+
+  const savedNote = item.review_note || "";
+  const hasNote = Boolean(note.trim());
+  const isNoteDirty = note !== savedNote;
+  const showNoteEditor = noteOpen;
 
   const doUpdate = useCallback(
     async (status: string) => {
       setUpdating(true);
       try {
         await onUpdate(item.id, status, note);
-        toast({ title: "已更新", status: "success", duration: 1500 });
+        toast({ title: "已保存复核状态", status: "success", duration: 1500 });
       } catch (e: any) {
         toast({ title: e?.message || "更新失败", status: "error" });
       } finally {
@@ -242,6 +295,7 @@ export default function CheckItemCard({
   );
 
   const isWaitingHITL = item.hitl_status === "waiting_input";
+  const checkedPages = item.hitl?.checked_pages || [];
 
   const doSaveRule = useCallback(async () => {
     setSavingRule(true);
@@ -260,6 +314,14 @@ export default function CheckItemCard({
     item.finding?.status === "warning" ||
     item.finding?.status === "not_found";
 
+  const engineLabel =
+    item.finding?.engine === "rule"
+      ? "规则引擎"
+      : item.finding?.engine === "langgraph"
+        ? "AI 智能体"
+        : "AI 判定";
+  const confidenceText = formatConfidence(item.finding?.confidence);
+
   return (
     <Box
       border="1px solid"
@@ -276,54 +338,55 @@ export default function CheckItemCard({
               ? "success.500"
               : "neutral.300"
       }
-      borderRadius="lg"
+      borderRadius="xl"
       bg="white"
       overflow="hidden"
-      transition="all 0.2s"
-      boxShadow={highlighted ? "0 0 0 3px rgba(212,168,83,0.18)" : undefined}
+      transition="border-color 0.2s ease, box-shadow 0.2s ease"
+      boxShadow={
+        highlighted
+          ? "0 0 0 3px rgba(212,168,83,0.18)"
+          : "0 1px 2px rgba(15, 23, 42, 0.04)"
+      }
     >
-      {/* 头部 */}
+      {/* 1. 头部：精简去重，突出检查项标题与双状态徽章 */}
       <Flex
         align="center"
         gap={2}
-        p={3}
+        px={3.5}
+        py={3}
         cursor="pointer"
+        borderBottom={expanded ? "1px solid" : undefined}
+        borderBottomColor="neutral.100"
         onClick={() => setExpanded((v) => !v)}
         _hover={{ bg: "neutral.50" }}
       >
         <Box flex={1} minW={0}>
-          <Flex align="center" gap={1.5} flexWrap="wrap" mb={0.5}>
+          <Flex align="center" gap={1.5} flexWrap="wrap" mb={1}>
             <Badge
               variant="subtle"
               bg={dim.bg}
               color={dim.color}
               fontSize="10px"
+              fontWeight="600"
               borderRadius="full"
               px={2}
             >
               {dim.label}
-            </Badge>
-            <Badge
-              variant="outline"
-              colorScheme="gray"
-              fontSize="9px"
-              borderRadius="full"
-            >
-              {SOURCE_LABELS[item.source] || item.source}
             </Badge>
             {item.full_score > 0 && (
               <Badge
                 variant="subtle"
                 bg="gold.50"
                 color="gold.700"
-                fontSize="9px"
+                fontSize="10px"
+                fontWeight="600"
                 borderRadius="full"
                 px={2}
               >
                 满分 {item.full_score}
               </Badge>
             )}
-            {sev?.label && (
+            {showSeverityInHeader && (
               <Text fontSize="10px" fontWeight="700" color={sev.color}>
                 {sev.label}
               </Text>
@@ -333,7 +396,7 @@ export default function CheckItemCard({
                 variant="solid"
                 bg="gold.500"
                 color="workbench.control"
-                fontSize="9px"
+                fontSize="10px"
                 fontWeight="700"
                 borderRadius="full"
                 px={2}
@@ -343,72 +406,78 @@ export default function CheckItemCard({
             )}
           </Flex>
           <Text
-            fontSize="13px"
+            fontSize="14px"
             fontWeight="600"
-            color="neutral.800"
-            noOfLines={1}
+            color="workbench.text"
+            lineHeight="1.35"
+            noOfLines={expanded ? undefined : 1}
           >
             {item.title}
           </Text>
         </Box>
-        {/* 两个独立维度：自动判定结论（AI 或规则引擎）与人工确认状态，分别标注避免误读 */}
-        {hasAiVerdict && (
+
+        <Flex align="center" gap={1.5} flexShrink={0}>
+          {hasAiVerdict && (
+            <Tooltip
+              label="AI 或规则判定结论（自动生成，与人工复核相互独立）"
+              hasArrow
+              openDelay={200}
+            >
+              <Badge
+                variant="subtle"
+                bg={finding.bg}
+                color={finding.color}
+                fontSize="11px"
+                fontWeight="600"
+                borderRadius="full"
+                px={2.5}
+                py={0.5}
+              >
+                AI · {finding.label}
+              </Badge>
+            </Tooltip>
+          )}
           <Tooltip
-            label="AI 或规则判定结论（自动生成，与人工确认相互独立）"
+            label="人工复核状态（复核结论，不改变 AI 判定）"
             hasArrow
             openDelay={200}
           >
             <Badge
               variant="subtle"
-              bg={finding.bg}
-              color={finding.color}
-              fontSize="11px"
+              bg={review.bg}
+              color={review.color}
+              fontSize="10px"
+              fontWeight="600"
               borderRadius="full"
-              px={2.5}
+              px={2}
               py={0.5}
-              flexShrink={0}
             >
-              AI · {finding.label}
+              人工 · {review.label}
             </Badge>
           </Tooltip>
-        )}
-        <Tooltip
-          label="人工确认状态（复核结论，不改变 AI 判定）"
-          hasArrow
-          openDelay={200}
-        >
-          <Badge
-            variant="subtle"
-            bg={review.bg}
-            color={review.color}
-            fontSize="10px"
-            borderRadius="full"
-            px={2}
-            flexShrink={0}
-          >
-            人工 · {review.label}
-          </Badge>
-        </Tooltip>
-        <IconButton
-          aria-label={expanded ? "收起" : "展开"}
-          icon={expanded ? <FiChevronUp /> : <FiChevronDown />}
-          size="sm"
-          variant="ghost"
-          color="neutral.400"
-        />
+          <IconButton
+            aria-label={expanded ? "收起" : "展开"}
+            icon={expanded ? <FiChevronUp /> : <FiChevronDown />}
+            size="xs"
+            variant="ghost"
+            color="neutral.400"
+          />
+        </Flex>
       </Flex>
 
       <Collapse in={expanded} animateOpacity>
-        <Box px={3} pb={3}>
-          {/* 高危 HITL 挂起提示条：用户可随时补充页码/线索恢复重审，或直接确认结论 */}
+        <Box>
+          {/* 2. 顶部待协同条（仅高风险 HITL 挂起项展示，业务化精简文案） */}
           {isWaitingHITL && (
             <Flex
-              mb={2.5}
-              p={2.5}
-              borderRadius="md"
+              mx={3.5}
+              mt={3}
+              px={3}
+              py={2}
+              borderRadius="lg"
               bg="gold.50"
               border="1px solid"
-              borderColor="gold.300"
+              borderColor="gold.200"
               align={{ base: "flex-start", sm: "center" }}
               direction={{ base: "column", sm: "row" }}
               justify="space-between"
@@ -419,30 +488,56 @@ export default function CheckItemCard({
                   <FiAlertCircle size={14} />
                 </Box>
                 <Box minW={0}>
-                  <Text fontSize="11px" fontWeight="700" color="workbench.text">
-                    高风险项待人工协同（HITL 断点已持久化）
-                  </Text>
-                  <Text fontSize="11px" color="neutral.700" mt={0.5}>
-                    {item.hitl?.reason ||
-                      "AI 对该高风险项存疑，请补充投标页码或线索恢复重审，或直接确认结论。"}
-                  </Text>
-                  {item.hitl?.checked_pages && item.hitl.checked_pages.length > 0 && (
-                    <Text fontSize="10px" color="neutral.500" mt={0.5}>
-                      已核查页码：
-                      {item.hitl.checked_pages.map((p) => `P${p}`).join("、")}
+                  <Flex align="center" gap={2} flexWrap="wrap">
+                    <Text
+                      fontSize="12px"
+                      fontWeight="600"
+                      color="workbench.text"
+                    >
+                      高风险项待人工协同
                     </Text>
-                  )}
+                    {checkedPages.length > 0 && (
+                      <Tooltip
+                        label={`已核查页码：${checkedPages.map((p) => `P${p}`).join("、")}`}
+                        hasArrow
+                        openDelay={150}
+                      >
+                        <Box
+                          as="span"
+                          fontSize="10px"
+                          fontWeight="600"
+                          px={1.5}
+                          py="1px"
+                          borderRadius="md"
+                          bg="gold.100"
+                          color="gold.800"
+                          cursor="default"
+                        >
+                          已核查 {checkedPages.length} 页
+                        </Box>
+                      </Tooltip>
+                    )}
+                  </Flex>
+                  <Text
+                    fontSize="11px"
+                    color="neutral.600"
+                    mt={0.5}
+                    lineHeight="1.45"
+                  >
+                    {formatHitlReason(item.hitl?.reason)}
+                  </Text>
                 </Box>
               </Flex>
               <Button
                 size="xs"
                 bg="workbench.control"
                 color="workbench.paper"
-                borderRadius="8px"
+                borderRadius="lg"
                 px={3}
                 minH="28px"
+                fontWeight="600"
                 flexShrink={0}
-                _hover={{ opacity: 0.92 }}
+                _hover={{ bg: "workbench.controlRaised" }}
                 _focusVisible={{
                   outline: "2px solid",
                   outlineColor: "gold.400",
@@ -455,110 +550,56 @@ export default function CheckItemCard({
             </Flex>
           )}
 
-          {/* 判定口径 */}
-          <Flex gap={3} direction={{ base: "column", md: "row" }}>
-            <Box flex={1} bg="neutral.50" borderRadius="md" p={2.5}>
-              <Text fontSize="10px" fontWeight="600" color="primary.600" mb={1}>
-                判定口径
-              </Text>
-              <Text fontSize="12px" color="neutral.700" whiteSpace="pre-wrap">
-                {item.requirement || "—"}
-              </Text>
-            </Box>
-            <Box flex={1} bg="neutral.50" borderRadius="md" p={2.5}>
-              <Text fontSize="10px" fontWeight="600" color="info.600" mb={1}>
-                期望证据
-              </Text>
-              <Text fontSize="12px" color="neutral.700" whiteSpace="pre-wrap">
-                {item.expected_evidence || "—"}
-              </Text>
-            </Box>
-          </Flex>
-
-          {/* 招标依据 */}
-          {(item.tender_quote || tenderTrace.length > 0) && (
-            <Box
-              mt={2.5}
-              bg="primary.50"
-              border="1px solid"
-              borderColor="primary.100"
-              borderRadius="md"
-              p={2.5}
-            >
-              <Text
-                fontSize="10px"
-                fontWeight="600"
-                color="primary.700"
-                mb={0.5}
-              >
-                招标依据
-              </Text>
-              <Text fontSize="12px" color="neutral.700" whiteSpace="pre-wrap">
-                {item.tender_quote || "（招标文件对应位置）"}
-              </Text>
-              {tenderTrace.length > 0 && (
-                <Button
-                  mt={1.5}
-                  size="xs"
-                  variant="outline"
-                  // 主题的 outline 变体忽略 colorScheme，这里显式指定主色描边
-                  color="primary.600"
-                  borderColor="primary.200"
-                  bg="white"
-                  _hover={{ bg: "primary.50", borderColor: "primary.300" }}
-                  leftIcon={<FiSearch size={11} />}
-                  borderRadius="full"
-                  onClick={() => onTrace(tenderTrace, "tender")}
-                >
-                  查看招标原文 P{tenderTrace[0].page}
-                </Button>
-              )}
-            </Box>
-          )}
-
-          {/* 判定结论 */}
+          {/* 3. 核心区：判定结论与整改建议（置顶、白底直出、去盒化） */}
           {item.finding && (
-            <Box mt={2.5} bg="neutral.50" borderRadius="md" p={2.5}>
-              <Flex align="center" gap={2} mb={1} flexWrap="wrap">
-                <Text fontSize="10px" fontWeight="600" color="neutral.600">
-                  判定结论
-                </Text>
-                <Badge
-                  variant="subtle"
-                  bg={finding.bg}
-                  color={finding.color}
-                  fontSize="10px"
-                  borderRadius="full"
-                  px={2}
-                >
-                  {finding.label}
-                </Badge>
-                <Text fontSize="10px" color="neutral.400">
-                  {item.finding.engine === "rule"
-                    ? "规则引擎"
-                    : item.finding.engine === "langgraph"
-                      ? "AI 智能体"
-                      : "AI 判定"}
+            <Box px={3.5} pt={3.5} pb={3}>
+              <Flex
+                align="center"
+                justify="space-between"
+                gap={2}
+                mb={1.5}
+                flexWrap="wrap"
+              >
+                <Flex align="center" gap={1.5}>
+                  <Box
+                    boxSize="6px"
+                    borderRadius="full"
+                    bg={findingDotColor(item.finding.status)}
+                    flexShrink={0}
+                  />
+                  <Text fontSize="11px" fontWeight="600" color="neutral.600">
+                    判定结论
+                  </Text>
+                </Flex>
+                <Text fontSize="11px" color="neutral.400">
+                  {engineLabel}
                   {item.finding.model ? ` · ${item.finding.model}` : ""}
-                  {item.finding.confidence
-                    ? ` · 置信度 ${item.finding.confidence}`
-                    : ""}
+                  {confidenceText ? ` · ${confidenceText}` : ""}
                 </Text>
               </Flex>
-              <Text fontSize="12px" color="neutral.700" whiteSpace="pre-wrap">
+
+              <Text
+                fontSize="13px"
+                color="neutral.800"
+                lineHeight="1.68"
+                whiteSpace="pre-wrap"
+              >
                 {item.finding.reason || "—"}
               </Text>
+
               {item.finding.suggestion && (
                 <Box
-                  mt={1.5}
+                  mt={2.5}
+                  pl={3}
+                  pr={2.5}
+                  py={2}
+                  borderRightRadius="md"
                   bg="warning.50"
-                  border="1px solid"
-                  borderColor="warning.200"
-                  borderRadius="md"
-                  p={2}
+                  borderLeft="3px solid"
+                  borderLeftColor="warning.500"
                 >
                   <Text
-                    fontSize="10px"
+                    fontSize="11px"
                     fontWeight="600"
                     color="warning.700"
                     mb={0.5}
@@ -568,6 +609,7 @@ export default function CheckItemCard({
                   <Text
                     fontSize="12px"
                     color="neutral.700"
+                    lineHeight="1.6"
                     whiteSpace="pre-wrap"
                   >
                     {item.finding.suggestion}
@@ -577,58 +619,89 @@ export default function CheckItemCard({
             </Box>
           )}
 
-          {/* 证据列表 */}
-          <Box mt={2.5}>
-            <Flex align="center" justify="space-between" mb={1}>
-              <Text fontSize="10px" fontWeight="600" color="neutral.600">
-                证据（{item.evidences?.length || 0}）
+          {item.finding && (
+            <Box mx={3.5} borderTop="1px solid" borderColor="neutral.100" />
+          )}
+
+          {/* 4. 核验区：定位证据（白底细线列表，去掉冗长行内文件名，超过 3 条折叠） */}
+          <Box px={3.5} py={3}>
+            <Flex
+              align="center"
+              justify="space-between"
+              gap={2}
+              mb={1.5}
+              flexWrap="wrap"
+            >
+              <Text fontSize="11px" fontWeight="600" color="neutral.600">
+                定位证据（{evidences.length}）
               </Text>
-              {bidTrace.length > 0 && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  color="primary.600"
-                  borderColor="primary.200"
-                  bg="white"
-                  _hover={{ bg: "primary.50", borderColor: "primary.300" }}
-                  leftIcon={<FiSearch size={11} />}
-                  borderRadius="full"
-                  onClick={() => onTrace(bidTrace, "bid")}
-                >
-                  查看投标原文 P{bidTrace[0].page}
-                </Button>
-              )}
+              <Flex align="center" gap={1.5} flexWrap="wrap">
+                {tenderTrace.length > 0 && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    color="primary.600"
+                    borderColor="primary.100"
+                    bg="white"
+                    h="22px"
+                    px={2.5}
+                    fontSize="11px"
+                    fontWeight="500"
+                    borderRadius="full"
+                    leftIcon={<FiSearch size={11} />}
+                    _hover={{ bg: "primary.50", borderColor: "primary.200" }}
+                    onClick={() => onTrace(tenderTrace, "tender")}
+                  >
+                    招标原文 P{tenderTrace[0].page}
+                  </Button>
+                )}
+                {bidTrace.length > 0 && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    color="info.600"
+                    borderColor="info.200"
+                    bg="white"
+                    h="22px"
+                    px={2.5}
+                    fontSize="11px"
+                    fontWeight="500"
+                    borderRadius="full"
+                    leftIcon={<FiSearch size={11} />}
+                    _hover={{ bg: "info.50", borderColor: "info.300" }}
+                    onClick={() => onTrace(bidTrace, "bid")}
+                  >
+                    投标原文 P{bidTrace[0].page}
+                  </Button>
+                )}
+              </Flex>
             </Flex>
-            {!item.evidences || item.evidences.length === 0 ? (
-              <Text fontSize="11px" color="orange.600">
-                未定位到证据（未找到依据），请人工确认是否缺失材料。
+
+            {evidences.length === 0 ? (
+              <Text fontSize="12px" color="warning.700" py={1}>
+                未定位到原文证据，请结合右侧文档核验或补充线索复检。
               </Text>
             ) : (
-              <Flex direction="column" gap={1.5}>
-                {item.evidences.map((e) => {
+              <Box>
+                {visibleEvidences.map((e, idx) => {
                   const isMaterial = e.side === "material";
                   const isBid = e.side === "bid";
                   const canJump = !isMaterial && e.file_id > 0 && e.page_no > 0;
                   const sideLabel = isMaterial
-                    ? "素材库核验"
+                    ? "素材库"
                     : isBid
                       ? "投标"
                       : "招标";
-                  const rowBg = isMaterial
-                    ? "gold.50"
-                    : isBid
-                      ? "info.50"
-                      : "primary.50";
                   const badgeBg = isMaterial
-                    ? "gold.200"
+                    ? "gold.100"
                     : isBid
                       ? "info.100"
-                      : "primary.100";
+                      : "primary.50";
                   const badgeColor = isMaterial
                     ? "workbench.control"
                     : isBid
                       ? "info.700"
-                      : "primary.700";
+                      : "primary.600";
 
                   const handleJump = () => {
                     if (!canJump) return;
@@ -645,187 +718,479 @@ export default function CheckItemCard({
                     );
                   };
 
+                  const tooltipLabel = isMaterial
+                    ? e.file_name
+                      ? `素材库来源：${e.file_name}`
+                      : undefined
+                    : canJump
+                      ? `点击跳转至${sideLabel}原文 P${e.page_no}${e.file_name ? `（${e.file_name}）` : ""}`
+                      : e.file_name || undefined;
+
                   return (
-                    <Flex
+                    <Tooltip
                       key={e.id}
-                      gap={2}
-                      align="flex-start"
-                      p={2}
-                      borderRadius="md"
-                      bg={rowBg}
-                      border="1px solid"
-                      borderColor={isMaterial ? "gold.200" : "transparent"}
-                      cursor={canJump ? "pointer" : "default"}
-                      transition="border-color 0.15s ease, box-shadow 0.15s ease"
-                      _hover={
-                        canJump
-                          ? {
-                              borderColor: isBid ? "info.300" : "primary.300",
-                              boxShadow: "xs",
-                            }
-                          : undefined
-                      }
-                      onClick={canJump ? handleJump : undefined}
-                      title={
-                        canJump
-                          ? `点击跳转至${isBid ? "投标" : "招标"}原文 P${e.page_no}`
-                          : undefined
-                      }
+                      label={tooltipLabel}
+                      isDisabled={!tooltipLabel}
+                      hasArrow
+                      openDelay={250}
+                      placement="top"
                     >
-                      <Badge
-                        variant="subtle"
-                        bg={badgeBg}
-                        color={badgeColor}
-                        fontSize="9px"
-                        fontWeight={isMaterial ? 700 : 600}
-                        borderRadius="full"
+                      <Flex
+                        gap={2.5}
+                        align="flex-start"
+                        py={2}
                         px={1.5}
-                        flexShrink={0}
+                        mx={-1.5}
+                        borderRadius="md"
+                        borderBottom={
+                          idx < visibleEvidences.length - 1
+                            ? "1px solid"
+                            : undefined
+                        }
+                        borderColor="neutral.100"
+                        cursor={canJump ? "pointer" : "default"}
+                        transition="background-color 0.15s ease"
+                        role="group"
+                        _hover={canJump ? { bg: "neutral.50" } : undefined}
+                        onClick={canJump ? handleJump : undefined}
                       >
-                        {sideLabel}
-                      </Badge>
-                      <Text
-                        flex={1}
-                        minW={0}
-                        fontSize="11px"
-                        color="neutral.700"
-                        whiteSpace="pre-wrap"
-                      >
-                        {isMaterial && e.file_name ? (
-                          <Text
+                        <Box
+                          as="span"
+                          flexShrink={0}
+                          mt="2px"
+                          minW="40px"
+                          textAlign="center"
+                          px={1.5}
+                          py="1px"
+                          borderRadius="4px"
+                          bg={badgeBg}
+                          color={badgeColor}
+                          fontSize="10px"
+                          fontWeight={isMaterial ? 700 : 600}
+                          lineHeight="1.4"
+                        >
+                          {sideLabel}
+                        </Box>
+                        <Text
+                          flex={1}
+                          minW={0}
+                          fontSize="12px"
+                          color="neutral.700"
+                          lineHeight="1.55"
+                          whiteSpace="pre-wrap"
+                        >
+                          {isMaterial && e.file_name ? (
+                            <Text
+                              as="span"
+                              fontWeight={600}
+                              color="workbench.text"
+                              mr={1}
+                            >
+                              {e.file_name}：
+                            </Text>
+                          ) : null}
+                          {e.quote || "（该位置无文本引用）"}
+                        </Text>
+                        {!isMaterial && e.page_no > 0 && (
+                          <Flex
                             as="span"
-                            fontWeight={600}
-                            color="workbench.text"
-                            mr={1.5}
+                            flexShrink={0}
+                            mt="1px"
+                            align="center"
+                            gap={0.5}
+                            px={2}
+                            py="1px"
+                            borderRadius="full"
+                            bg="primary.50"
+                            border="1px solid"
+                            borderColor="primary.100"
+                            color={canJump ? "primary.600" : "neutral.500"}
+                            fontSize="11px"
+                            fontWeight="600"
+                            sx={{ fontVariantNumeric: "tabular-nums" }}
+                            transition="background-color 0.15s ease, border-color 0.15s ease"
+                            _groupHover={
+                              canJump
+                                ? {
+                                    bg: "primary.100",
+                                    borderColor: "primary.300",
+                                    color: "primary.700",
+                                  }
+                                : undefined
+                            }
                           >
-                            {e.file_name}：
-                          </Text>
-                        ) : null}
-                        {e.quote || "（该位置无文本引用）"}
-                        {!isMaterial && (
-                          <Text
-                            as="span"
-                            fontSize="10px"
-                            color={canJump ? "primary.600" : "neutral.400"}
-                            fontWeight={canJump ? 600 : 400}
-                            ml={1.5}
-                          >
-                            {e.file_name ? `${e.file_name} ` : ""}
-                            {e.page_no > 0 ? `P${e.page_no}` : ""}
-                          </Text>
+                            P{e.page_no}
+                            {canJump && <FiArrowUpRight size={10} />}
+                          </Flex>
                         )}
-                      </Text>
-                    </Flex>
+                      </Flex>
+                    </Tooltip>
                   );
                 })}
-              </Flex>
+
+                {hiddenEvidenceCount > 0 && (
+                  <Button
+                    mt={1}
+                    size="xs"
+                    variant="link"
+                    color="primary.600"
+                    fontSize="11px"
+                    fontWeight="500"
+                    rightIcon={
+                      showAllEvidence ? (
+                        <FiChevronUp size={13} />
+                      ) : (
+                        <FiChevronDown size={13} />
+                      )
+                    }
+                    onClick={() => setShowAllEvidence((v) => !v)}
+                  >
+                    {showAllEvidence
+                      ? "收起多余证据"
+                      : `展开其余 ${hiddenEvidenceCount} 条证据`}
+                  </Button>
+                )}
+              </Box>
             )}
           </Box>
 
-          <Divider my={3} />
+          {/* 5. 参考区：判定标准与招标依据（默认折叠为一行） */}
+          {hasCriteriaSection && (
+            <>
+              <Box mx={3.5} borderTop="1px solid" borderColor="neutral.100" />
+              <Box px={3.5} py={2.5}>
+                <Flex align="center" justify="space-between" gap={2}>
+                  <Flex
+                    as="button"
+                    type="button"
+                    align="center"
+                    gap={1.5}
+                    minW={0}
+                    flex={1}
+                    textAlign="left"
+                    cursor="pointer"
+                    onClick={() => setCriteriaOpen((v) => !v)}
+                    _hover={{ color: "workbench.text" }}
+                    _focusVisible={{
+                      outline: "2px solid",
+                      outlineColor: "gold.400",
+                      outlineOffset: "2px",
+                      borderRadius: "sm",
+                    }}
+                  >
+                    <Box
+                      color="neutral.500"
+                      flexShrink={0}
+                      transform={criteriaOpen ? "rotate(90deg)" : undefined}
+                      transition="transform 0.18s ease"
+                    >
+                      <FiChevronRight size={13} />
+                    </Box>
+                    <Text
+                      fontSize="11px"
+                      fontWeight="600"
+                      color="neutral.600"
+                      flexShrink={0}
+                    >
+                      判定标准与招标依据
+                    </Text>
+                    <Text
+                      fontSize="11px"
+                      color="neutral.400"
+                      noOfLines={1}
+                      display={{ base: "none", sm: "block" }}
+                    >
+                      口径 · 期望证据 · 招标原文
+                    </Text>
+                  </Flex>
 
-          {/* 人工确认：备注独占一行，状态用滑动开关，操作与元信息分层 */}
-          <Box>
-            <Flex align="center" gap={2} mb={1} flexWrap="wrap">
-              <Text fontSize="10px" fontWeight={600} color="neutral.600">
-                审核备注
-              </Text>
-              <Text fontSize="10px" color="neutral.400">
-                备注与状态会一并保存，作为人工复核留痕
-              </Text>
-            </Flex>
-            <Textarea
-              size="sm"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="填写确认意见（可选）"
-              borderRadius="md"
-              rows={2}
-              bg="neutral.50"
-              borderColor="neutral.200"
-              _focusVisible={{
-                bg: "white",
-                borderColor: "primary.400",
-                boxShadow: "0 0 0 1px var(--chakra-colors-primary-400)",
-              }}
-            />
-          </Box>
+                  <Flex align="center" gap={2} flexShrink={0}>
+                    {tenderTrace.length > 0 && !criteriaOpen && (
+                      <Button
+                        size="xs"
+                        variant="link"
+                        color="primary.600"
+                        fontSize="11px"
+                        fontWeight="500"
+                        rightIcon={<FiArrowUpRight size={11} />}
+                        onClick={() => onTrace(tenderTrace, "tender")}
+                      >
+                        招标 P{tenderTrace[0].page}
+                      </Button>
+                    )}
+                    <Button
+                      size="xs"
+                      variant="link"
+                      color="neutral.500"
+                      fontSize="11px"
+                      fontWeight="500"
+                      _hover={{ color: "primary.600" }}
+                      onClick={() => setCriteriaOpen((v) => !v)}
+                    >
+                      {criteriaOpen ? "收起" : "展开"}
+                    </Button>
+                  </Flex>
+                </Flex>
 
-          <Flex
-            mt={3}
-            align="center"
-            justify="space-between"
-            gap={2}
-            flexWrap="wrap"
-            rowGap={2}
+                <Collapse in={criteriaOpen} animateOpacity>
+                  <Box
+                    mt={2.5}
+                    p={3}
+                    borderRadius="lg"
+                    bg="neutral.50"
+                    border="1px solid"
+                    borderColor="neutral.200"
+                  >
+                    <SimpleGrid columns={{ base: 1, sm: 2 }} spacing={3}>
+                      <Box>
+                        <Text
+                          fontSize="10px"
+                          fontWeight="600"
+                          color="primary.600"
+                          mb={0.5}
+                        >
+                          判定口径
+                        </Text>
+                        <Text
+                          fontSize="12px"
+                          color="neutral.700"
+                          lineHeight="1.55"
+                          whiteSpace="pre-wrap"
+                        >
+                          {item.requirement || "—"}
+                        </Text>
+                      </Box>
+                      <Box
+                        borderLeft={{ base: "none", sm: "1px solid" }}
+                        borderColor="neutral.200"
+                        pl={{ base: 0, sm: 3 }}
+                      >
+                        <Text
+                          fontSize="10px"
+                          fontWeight="600"
+                          color="info.600"
+                          mb={0.5}
+                        >
+                          期望证据
+                        </Text>
+                        <Text
+                          fontSize="12px"
+                          color="neutral.700"
+                          lineHeight="1.55"
+                          whiteSpace="pre-wrap"
+                        >
+                          {item.expected_evidence || "—"}
+                        </Text>
+                      </Box>
+                    </SimpleGrid>
+
+                    {(item.tender_quote || tenderTrace.length > 0) && (
+                      <Flex
+                        mt={2.5}
+                        pt={2.5}
+                        borderTop="1px solid"
+                        borderColor="neutral.200"
+                        align="flex-start"
+                        justify="space-between"
+                        gap={2}
+                        flexWrap="wrap"
+                      >
+                        <Box flex={1} minW={0}>
+                          <Text
+                            fontSize="10px"
+                            fontWeight="600"
+                            color="neutral.600"
+                            mb={0.5}
+                          >
+                            招标依据
+                          </Text>
+                          <Text
+                            fontSize="12px"
+                            color="neutral.700"
+                            lineHeight="1.55"
+                            whiteSpace="pre-wrap"
+                          >
+                            {item.tender_quote || "（招标文件对应位置）"}
+                          </Text>
+                        </Box>
+                        {tenderTrace.length > 0 && (
+                          <Button
+                            size="xs"
+                            variant="link"
+                            color="primary.600"
+                            fontSize="11px"
+                            fontWeight="600"
+                            mt={1}
+                            flexShrink={0}
+                            rightIcon={<FiArrowUpRight size={11} />}
+                            onClick={() => onTrace(tenderTrace, "tender")}
+                          >
+                            查看原文 P{tenderTrace[0].page}
+                          </Button>
+                        )}
+                      </Flex>
+                    )}
+                  </Box>
+                </Collapse>
+              </Box>
+            </>
+          )}
+
+          {/* 6. 底部人工复核操作坞（协调极浅深海蓝底色，建立明确的卡片底部收口预期） */}
+          <Box
+            bg="primary.50"
+            borderTop="1px solid"
+            borderColor="primary.100"
+            px={3.5}
+            py={3}
           >
-            <Flex align="center" gap={2} minW={0}>
-              <Text
-                fontSize="10px"
-                fontWeight={600}
-                color="neutral.600"
-                flexShrink={0}
-              >
-                人工确认
-              </Text>
-              <ReviewStatusSwitch
-                value={item.review_status}
-                disabled={updating}
-                onChange={(status) => doUpdate(status)}
-              />
-            </Flex>
-            <Flex gap={1.5} flexShrink={0}>
-              <Tooltip label="带线索复检（可指定页码或线索说明后重审）">
-                <IconButton
-                  aria-label="带线索复检"
-                  icon={<FiRefreshCw />}
+            <Flex
+              align="center"
+              justify="space-between"
+              gap={2}
+              flexWrap="wrap"
+              rowGap={2}
+            >
+              <Flex align="center" gap={2} flexWrap="wrap" minW={0}>
+                <Text
+                  fontSize="11px"
+                  fontWeight="600"
+                  color="primary.600"
+                  flexShrink={0}
+                >
+                  人工复核
+                </Text>
+                <ReviewStatusButtons
+                  value={item.review_status}
+                  disabled={updating}
+                  onChange={(status) => doUpdate(status)}
+                />
+              </Flex>
+
+              <Flex align="center" gap={1} flexShrink={0}>
+                <Button
                   size="xs"
                   variant="ghost"
-                  color="primary.500"
-                  onClick={() => onOpenRecheck(item)}
-                />
-              </Tooltip>
-              <Tooltip label="沉淀为企业审核规则">
-                <IconButton
-                  aria-label="沉淀为规则"
-                  icon={<FiFilePlus />}
-                  size="xs"
-                  variant="ghost"
-                  color="gold.600"
-                  isLoading={savingRule}
-                  onClick={doSaveRule}
-                />
-              </Tooltip>
-              {item.source === "user" && (
-                <Tooltip label="删除检查项">
+                  color={hasNote ? "primary.600" : "neutral.600"}
+                  bg={hasNote && !showNoteEditor ? "whiteAlpha.800" : undefined}
+                  fontSize="11px"
+                  fontWeight="500"
+                  px={2}
+                  h="26px"
+                  leftIcon={
+                    hasNote ? <FiEdit3 size={11} /> : <FiPlus size={11} />
+                  }
+                  _hover={{ bg: "white", color: "primary.600" }}
+                  onClick={() => setNoteOpen((v) => !v)}
+                >
+                  {showNoteEditor ? "收起备注" : hasNote ? "已填备注" : "添加备注"}
+                </Button>
+                <Box h="14px" w="1px" bg="primary.200" mx={0.5} />
+                <Tooltip label="带线索复检（可指定页码或线索说明后重审）">
                   <IconButton
-                    aria-label="删除"
-                    icon={<FiTrash2 />}
+                    aria-label="带线索复检"
+                    icon={<FiRefreshCw />}
                     size="xs"
                     variant="ghost"
-                    color="error.400"
-                    onClick={() => onDelete(item.id)}
+                    color="primary.600"
+                    _hover={{ bg: "white" }}
+                    onClick={() => onOpenRecheck(item)}
                   />
                 </Tooltip>
+                <Tooltip label="沉淀为企业审核规则">
+                  <IconButton
+                    aria-label="沉淀为规则"
+                    icon={<FiFilePlus />}
+                    size="xs"
+                    variant="ghost"
+                    color="gold.700"
+                    _hover={{ bg: "white" }}
+                    isLoading={savingRule}
+                    onClick={doSaveRule}
+                  />
+                </Tooltip>
+                {item.source === "user" && (
+                  <Tooltip label="删除检查项">
+                    <IconButton
+                      aria-label="删除"
+                      icon={<FiTrash2 />}
+                      size="xs"
+                      variant="ghost"
+                      color="error.500"
+                      _hover={{ bg: "white" }}
+                      onClick={() => onDelete(item.id)}
+                    />
+                  </Tooltip>
+                )}
+              </Flex>
+            </Flex>
+
+            {/* 按需展开的审核备注 */}
+            <Collapse in={showNoteEditor} animateOpacity>
+              <Box mt={2}>
+                <Textarea
+                  size="sm"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="填写人工复核意见（随复核状态一并保存）"
+                  borderRadius="lg"
+                  rows={2}
+                  fontSize="12px"
+                  bg="white"
+                  borderColor="primary.200"
+                  _hover={{ borderColor: "primary.300" }}
+                  _focusVisible={{
+                    bg: "white",
+                    borderColor: "primary.600",
+                    boxShadow: "0 0 0 1px var(--chakra-colors-primary-600)",
+                  }}
+                />
+                {isNoteDirty && (
+                  <Flex justify="flex-end" mt={1.5}>
+                    <Button
+                      size="xs"
+                      bg="workbench.control"
+                      color="workbench.paper"
+                      borderRadius="md"
+                      px={2.5}
+                      isLoading={updating}
+                      _hover={{ bg: "workbench.controlRaised" }}
+                      onClick={() => doUpdate(item.review_status)}
+                    >
+                      保存备注
+                    </Button>
+                  </Flex>
+                )}
+              </Box>
+            </Collapse>
+
+            {/* 底部轻量化元信息 */}
+            <Flex
+              mt={2}
+              align="center"
+              justify="space-between"
+              gap={2}
+              flexWrap="wrap"
+            >
+              <Text fontSize="10px" color="workbench.muted">
+                来源：{SOURCE_LABELS[item.source] || item.source}
+                {item.reviewed_at
+                  ? ` · 复核于 ${new Date(item.reviewed_at).toLocaleString()}`
+                  : " · 尚未人工复核"}
+                {item.is_user_edited ? " · 已人工编辑" : ""}
+              </Text>
+              {hasNote && !showNoteEditor && (
+                <Text
+                  fontSize="10px"
+                  color="neutral.600"
+                  noOfLines={1}
+                  maxW="220px"
+                >
+                  备注：{note}
+                </Text>
               )}
             </Flex>
-          </Flex>
-
-          <Flex
-            mt={2}
-            align="center"
-            justify="space-between"
-            gap={2}
-            flexWrap="wrap"
-          >
-            <Text fontSize="10px" color="neutral.400">
-              来源：{SOURCE_LABELS[item.source] || item.source}
-              {item.reviewed_at
-                ? ` · 确认于 ${new Date(item.reviewed_at).toLocaleString()}`
-                : " · 尚未人工确认"}
-              {item.is_user_edited ? " · 已人工编辑" : ""}
-            </Text>
-          </Flex>
+          </Box>
         </Box>
       </Collapse>
     </Box>

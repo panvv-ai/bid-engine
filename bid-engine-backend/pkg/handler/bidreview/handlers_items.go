@@ -103,7 +103,7 @@ func (s *svcImpl) UpdateChecklistItem(c *gin.Context) {
 		c.JSON(500, gin.H{"code": 500, "msg": "更新失败: " + err.Error()})
 		return
 	}
-	// 人工确认“已确认”时，同步关闭对应整改项
+	// 人工复核“已通过”时，同步关闭对应整改项
 	if req.ReviewStatus == CheckConfirmed {
 		if remediation := s.findRemediationByItem(ctx, item.ProjectID, req.ItemID); remediation != nil {
 			_ = s.repo.UpdateRemediation(ctx, remediation.ID, map[string]interface{}{

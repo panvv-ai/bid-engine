@@ -385,8 +385,8 @@ export const REVIEW_STATUS_META: Record<
   string,
   { label: string; color: string; bg: string }
 > = {
-  pending: { label: "待处理", color: "neutral.500", bg: "neutral.100" },
-  confirmed: { label: "已确认", color: "success.600", bg: "success.50" },
+  pending: { label: "待处理", color: "warning.600", bg: "warning.50" },
+  confirmed: { label: "已通过", color: "success.600", bg: "success.50" },
   rejected: { label: "已驳回", color: "error.600", bg: "error.50" },
 };
 

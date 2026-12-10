@@ -286,7 +286,7 @@ func sourceLabel(source string) string {
 func reviewStatusLabel(status string) string {
 	switch status {
 	case bidreviewRepo.CheckConfirmed:
-		return "已确认"
+		return "已通过"
 	case bidreviewRepo.CheckRejected:
 		return "已驳回"
 	default:
