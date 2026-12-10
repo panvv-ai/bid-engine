@@ -24,7 +24,6 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
-  Select,
   Skeleton,
   Tab,
   TabList,
@@ -37,6 +36,7 @@ import {
   useToast,
 } from "@chakra-ui/react";
 import { motion, useReducedMotion } from "framer-motion";
+import ThemedSelect from "@/components/common/themed-select";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -1080,26 +1080,25 @@ export default function AnalysisVerificationPage() {
           borderBottom="1px solid"
           borderColor="workbench.line"
         >
-          <Select
-            aria-label="选择已识别的原文表格"
-            value={selectedSourceTableId || ""}
-            onChange={(event) => previewSourceTable(Number(event.target.value))}
-            size="sm"
-            h="44px"
-          >
-            <option value="">选择已识别表格 · {sourceTables.length} 张</option>
-            {sourceTables.map((table) => (
-              <option key={table.id} value={table.id}>
-                P{table.page_start}
-                {table.page_end > table.page_start
-                  ? `–${table.page_end}`
-                  : ""}{" "}
-                ·{" "}
-                {table.caption ||
-                  `${table.row_count}×${table.column_count} 表格`}
-              </option>
-            ))}
-          </Select>
+          <ThemedSelect
+            size="lg"
+            flex={1}
+            minW={0}
+            ariaLabel="选择已识别的原文表格"
+            placeholder={`选择已识别表格 · ${sourceTables.length} 张`}
+            isClearable
+            value={selectedSourceTableId ? String(selectedSourceTableId) : ""}
+            options={sourceTables.map((table) => ({
+              value: String(table.id),
+              label: `P${table.page_start}${
+                table.page_end > table.page_start ? `–${table.page_end}` : ""
+              } · ${
+                table.caption ||
+                `${table.row_count}×${table.column_count} 表格`
+              }`,
+            }))}
+            onChange={(next) => previewSourceTable(Number(next))}
+          />
           <Button
             minH="44px"
             flexShrink={0}

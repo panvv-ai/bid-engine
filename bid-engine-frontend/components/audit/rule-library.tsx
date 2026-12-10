@@ -21,7 +21,6 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
-  Select,
   Switch,
   Text,
   Textarea,
@@ -32,6 +31,7 @@ import { FiPlus, FiTrash2, FiEdit3 } from "react-icons/fi";
 import { BackButton } from "@/components/common/header-controls";
 import EmptyState from "@/components/common/empty-state";
 import DeleteConfirmModal from "@/components/common/delete-confirm-modal";
+import ThemedSelect from "@/components/common/themed-select";
 import { useReviewRules, useRuleSave, useRuleDelete } from "@/service/audit";
 import {
   AuditRule,
@@ -387,37 +387,37 @@ export default function RuleLibrary() {
                   <FormLabel fontSize="xs" color="neutral.500" mb={1}>
                     审核维度
                   </FormLabel>
-                  <Select
+                  <ThemedSelect
                     size="sm"
+                    ariaLabel="审核维度"
                     value={form.dimension}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, dimension: e.target.value }))
+                    options={DIMENSION_ORDER.map((dim) => ({
+                      value: dim,
+                      label: DIMENSION_META[dim].label,
+                    }))}
+                    onChange={(next) =>
+                      setForm((f) => ({ ...f, dimension: next }))
                     }
-                  >
-                    {DIMENSION_ORDER.map((dim) => (
-                      <option key={dim} value={dim}>
-                        {DIMENSION_META[dim].label}
-                      </option>
-                    ))}
-                  </Select>
+                  />
                 </FormControl>
                 <FormControl flex={1}>
                   <FormLabel fontSize="xs" color="neutral.500" mb={1}>
                     风险级别
                   </FormLabel>
-                  <Select
+                  <ThemedSelect
                     size="sm"
+                    ariaLabel="风险级别"
                     value={form.severity}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, severity: e.target.value }))
+                    options={Object.entries(SEVERITY_META).map(
+                      ([key, meta]) => ({
+                        value: key,
+                        label: meta.label,
+                      }),
+                    )}
+                    onChange={(next) =>
+                      setForm((f) => ({ ...f, severity: next }))
                     }
-                  >
-                    {Object.entries(SEVERITY_META).map(([key, meta]) => (
-                      <option key={key} value={key}>
-                        {meta.label}
-                      </option>
-                    ))}
-                  </Select>
+                  />
                 </FormControl>
               </Flex>
               <Flex gap={3}>

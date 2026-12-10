@@ -16,7 +16,6 @@ import {
   Box,
   Flex,
   Button,
-  Select,
   Input,
   Spinner,
   Text,
@@ -34,6 +33,7 @@ import {
 import { Drawer, DrawerOverlay, DrawerContent, DrawerHeader, DrawerBody } from "@chakra-ui/modal";
 import { PopoverArrow } from "@chakra-ui/popover";
 import { useEditor, EditorContent } from "@tiptap/react";
+import ThemedSelect from "@/components/common/themed-select";
 import { Extension } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import Heading from "@tiptap/extension-heading";
@@ -467,12 +467,25 @@ const Editor = forwardRef<EditorRef, EditorProps>(function Editor(props, ref) {
             >
               加粗
             </Button>
-            <Select
+            <ThemedSelect
               size="sm"
               w="7rem"
-              value={headingValue}
-              onChange={(e) => {
-                const lvl = Number(e.target.value);
+              menuMinW={128}
+              tabularNums
+              ariaLabel="段落与标题级别"
+              value={String(headingValue)}
+              isDisabled={disabled}
+              options={[
+                { value: "0", label: "普通文本" },
+                { value: "1", label: "H1" },
+                { value: "2", label: "H2" },
+                { value: "3", label: "H3" },
+                { value: "4", label: "H4" },
+                { value: "5", label: "H5" },
+                { value: "6", label: "H6" },
+              ]}
+              onChange={(next) => {
+                const lvl = Number(next);
                 if (!editor || disabled) return;
                 if (lvl === 0) {
                   editor.chain().focus().setParagraph().run();
@@ -480,16 +493,7 @@ const Editor = forwardRef<EditorRef, EditorProps>(function Editor(props, ref) {
                   editor.chain().focus().toggleHeading({ level: lvl as 1 | 2 | 3 | 4 | 5 | 6 }).run();
                 }
               }}
-              isDisabled={disabled}
-            >
-              <option value="0">普通文本</option>
-              <option value="1">H1</option>
-              <option value="2">H2</option>
-              <option value="3">H3</option>
-              <option value="4">H4</option>
-              <option value="5">H5</option>
-              <option value="6">H6</option>
-            </Select>
+            />
             <Popover
               isOpen={colorOpen}
               onOpen={() => {

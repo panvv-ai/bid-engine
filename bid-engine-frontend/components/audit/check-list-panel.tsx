@@ -21,7 +21,6 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
-  Select,
   Text,
   Textarea,
   useDisclosure,
@@ -29,6 +28,7 @@ import {
 } from "@chakra-ui/react";
 import { FiAlertCircle, FiFilter, FiPlus } from "react-icons/fi";
 import DeleteConfirmModal from "@/components/common/delete-confirm-modal";
+import ThemedSelect from "@/components/common/themed-select";
 import {
   ChecklistItem,
   DIMENSION_META,
@@ -357,17 +357,16 @@ export default function CheckListPanel({
                 <FormLabel fontSize="xs" color="neutral.500" mb={1}>
                   审核维度
                 </FormLabel>
-                <Select
+                <ThemedSelect
                   size="sm"
+                  ariaLabel="审核维度"
                   value={addDimension}
-                  onChange={(e) => setAddDimension(e.target.value)}
-                >
-                  {DIMENSION_ORDER.map((dim) => (
-                    <option key={dim} value={dim}>
-                      {DIMENSION_META[dim].label}
-                    </option>
-                  ))}
-                </Select>
+                  options={DIMENSION_ORDER.map((dim) => ({
+                    value: dim,
+                    label: DIMENSION_META[dim].label,
+                  }))}
+                  onChange={setAddDimension}
+                />
               </FormControl>
               <FormControl>
                 <FormLabel fontSize="xs" color="neutral.500" mb={1}>
@@ -396,17 +395,18 @@ export default function CheckListPanel({
                   <FormLabel fontSize="xs" color="neutral.500" mb={1}>
                     风险级别
                   </FormLabel>
-                  <Select
+                  <ThemedSelect
                     size="sm"
+                    ariaLabel="风险级别"
                     value={addSeverity}
-                    onChange={(e) => setAddSeverity(e.target.value)}
-                  >
-                    {Object.entries(SEVERITY_META).map(([key, meta]) => (
-                      <option key={key} value={key}>
-                        {meta.label}
-                      </option>
-                    ))}
-                  </Select>
+                    options={Object.entries(SEVERITY_META).map(
+                      ([key, meta]) => ({
+                        value: key,
+                        label: meta.label,
+                      }),
+                    )}
+                    onChange={setAddSeverity}
+                  />
                 </FormControl>
               </Flex>
               <FormControl>

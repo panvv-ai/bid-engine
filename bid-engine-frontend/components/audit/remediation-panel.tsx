@@ -17,10 +17,10 @@ import {
   DrawerHeader,
   DrawerOverlay,
   Flex,
-  Select,
   Text,
   useToast,
 } from "@chakra-ui/react";
+import ThemedSelect from "@/components/common/themed-select";
 import {
   REMEDIATION_META,
   Remediation,
@@ -200,21 +200,21 @@ export default function RemediationPanel({
                       </Text>
                     )}
                     <Flex mt={2.5} align="center" gap={2} flexWrap="wrap">
-                      <Select
+                      <ThemedSelect
                         size="sm"
                         w="130px"
+                        menuMinW={140}
+                        ariaLabel="整改状态"
                         value={r.status}
                         isDisabled={pendingId === r.id}
-                        onChange={(e) =>
-                          update(r.id, { status: e.target.value })
-                        }
-                      >
-                        {Object.entries(REMEDIATION_META).map(([key, meta]) => (
-                          <option key={key} value={key}>
-                            {meta.label}
-                          </option>
-                        ))}
-                      </Select>
+                        options={Object.entries(REMEDIATION_META).map(
+                          ([key, meta]) => ({
+                            value: key,
+                            label: meta.label,
+                          }),
+                        )}
+                        onChange={(next) => update(r.id, { status: next })}
+                      />
                       <Button
                         size="sm"
                         variant="outline"

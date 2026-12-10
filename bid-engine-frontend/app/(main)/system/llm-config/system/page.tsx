@@ -25,7 +25,6 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
-  Select,
   Skeleton,
   Stack,
   Tab,
@@ -38,6 +37,7 @@ import {
 import { FiEdit3, FiPlus, FiTrash2, FiZap } from "react-icons/fi";
 
 import EmptyState from "@/components/common/empty-state";
+import ThemedSelect from "@/components/common/themed-select";
 import { PageContent, PageViewport } from "@/components/layout/responsive-page";
 import { ModuleWorkbenchHeader } from "@/components/common/module-workbench.mjs";
 import {
@@ -500,22 +500,25 @@ export default function SystemLLMConfigPage() {
                 <HStack spacing={4} wrap="wrap">
                   <FormControl flex={1} minW="180px">
                     <FormLabel fontSize="sm">模型类型</FormLabel>
-                    <Select
+                    <ThemedSelect
+                      size="lg"
                       h={FIELD_H}
+                      ariaLabel="模型类型"
                       value={form.modelType}
-                      onChange={(event) =>
-                        handleModelTypeChange(
-                          normalizeModelType(event.target.value),
-                        )
+                      options={[
+                        {
+                          value: "chat",
+                          label: "对话模型（Chat / 后台任务）",
+                        },
+                        {
+                          value: "embedding",
+                          label: "向量模型（Embedding）",
+                        },
+                      ]}
+                      onChange={(next) =>
+                        handleModelTypeChange(normalizeModelType(next))
                       }
-                      _focusVisible={{
-                        borderColor: "primary.500",
-                        boxShadow: "0 0 0 2px var(--chakra-colors-primary-200)",
-                      }}
-                    >
-                      <option value="chat">对话模型（Chat / 后台任务）</option>
-                      <option value="embedding">向量模型（Embedding）</option>
-                    </Select>
+                    />
                   </FormControl>
                   <FormControl flex={1} minW="180px">
                     <FormLabel fontSize="sm">配置名称</FormLabel>

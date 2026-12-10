@@ -4,10 +4,10 @@ import React, { useEffect, useState } from "react";
 import {
   Box,
   Flex,
-  Select,
   NumberInput,
   NumberInputField,
   Icon,
+  Text,
 } from "@chakra-ui/react";
 import {
   Pagination,
@@ -18,11 +18,15 @@ import {
   PaginationPageGroup,
   PaginationSeparator,
 } from "@ajna/pagination";
-import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
-  TriangleDownIcon,
-} from "@chakra-ui/icons";
+import { ChevronLeftIcon, ChevronRightIcon } from "@chakra-ui/icons";
+import ThemedSelect from "@/components/common/themed-select";
+
+const PAGE_SIZE_OPTIONS = [
+  { value: "5", label: "5" },
+  { value: "10", label: "10" },
+  { value: "20", label: "20" },
+  { value: "50", label: "50" },
+];
 
 function TableFooter({
   hiddenTotal,
@@ -42,9 +46,9 @@ function TableFooter({
   const [inputError, setInputError] = useState(false);
   const [inputValue, setInputValue] = useState();
 
-  const handlePageSizeChange = (event) => {
-    const pageSize = Number(event.target.value);
-    setPageSize(pageSize);
+  const handlePageSizeChange = (nextValue) => {
+    const nextPageSize = Number(nextValue);
+    setPageSize(nextPageSize);
     setCurrentPage(1);
     setInputValue(1);
   };
@@ -86,24 +90,17 @@ function TableFooter({
         {!hiddenSelect && (
           <Flex alignItems="center" fontSize="sm" color="gray.600">
             每页
-            <Select
+            <ThemedSelect
+              size="sm"
+              w="76px"
               mx={2}
-              w="20"
-              h={8}
-              value={pageSize}
+              menuMinW={88}
+              tabularNums
+              ariaLabel="每页条数"
+              value={String(pageSize)}
+              options={PAGE_SIZE_OPTIONS}
               onChange={handlePageSizeChange}
-              fontSize="sm"
-              borderRadius="md"
-              borderColor="gray.200"
-              _hover={{ borderColor: "gray.300" }}
-              _focus={{ borderColor: "primary.500", boxShadow: "0 0 0 1px var(--chakra-colors-primary-500)" }}
-              icon={<TriangleDownIcon fontSize={10} color="gray.400" />}
-            >
-              <option value={5}>5</option>
-              <option value={10}>10</option>
-              <option value={20}>20</option>
-              <option value={50}>50</option>
-            </Select>
+            />
             条
           </Flex>
         )}

@@ -147,7 +147,7 @@ const QUICK_PROMPTS: Record<
     {
       label: "按蓝图创建标书项目",
       prompt:
-        "我已经核对完招标解析结果，请按当前标书蓝图帮我一键创建投标文件生成项目。",
+        "我已经核对完招标解析结果，请按当前标书蓝图帮我一键创建标书生成项目。",
       mode: "workspace_action",
     },
   ],

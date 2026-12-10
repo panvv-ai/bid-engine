@@ -25,12 +25,12 @@ export const NAVIGATION_LIST = [
     href: "/bid-analysis",
   },
   {
-    label: "投标文件生成",
+    label: "标书生成",
     icon: "nav-gen",
     href: "/file-gen",
   },
   {
-    label: "投标文件审核",
+    label: "标书审核",
     icon: "nav-audit",
     href: "/bid-audit",
   },

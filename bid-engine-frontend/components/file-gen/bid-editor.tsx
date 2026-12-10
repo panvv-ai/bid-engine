@@ -31,12 +31,12 @@ import {
   PopoverBody,
   PopoverContent,
   PopoverTrigger,
-  Select,
   Spinner,
   Text,
   Tooltip,
 } from "@chakra-ui/react";
 import { useEditor, EditorContent } from "@tiptap/react";
+import ThemedSelect from "@/components/common/themed-select";
 import { Fragment } from "@tiptap/pm/model";
 import StarterKit from "@tiptap/starter-kit";
 import Heading from "@tiptap/extension-heading";
@@ -1273,12 +1273,26 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
             <ToolbarDivider />
 
             {/* Group 6: Heading */}
-            <Select
+            <ThemedSelect
               size="sm"
-              w="6.5rem"
-              value={headingValue}
-              onChange={(e) => {
-                const lvl = Number(e.target.value);
+              w="6.75rem"
+              menuMinW={128}
+              tabularNums
+              ariaLabel="段落与标题级别"
+              leftIcon={<FiType size="13" />}
+              value={String(headingValue)}
+              isDisabled={disabled}
+              options={[
+                { value: "0", label: "正文" },
+                { value: "1", label: "标题 1" },
+                { value: "2", label: "标题 2" },
+                { value: "3", label: "标题 3" },
+                { value: "4", label: "标题 4" },
+                { value: "5", label: "标题 5" },
+                { value: "6", label: "标题 6" },
+              ]}
+              onChange={(next) => {
+                const lvl = Number(next);
                 if (!editor || disabled) return;
                 if (lvl === 0) editor.chain().focus().setParagraph().run();
                 else
@@ -1288,27 +1302,7 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
                     .toggleHeading({ level: lvl as any })
                     .run();
               }}
-              isDisabled={disabled}
-              bg="white"
-              borderColor="gray.200"
-              fontSize="sm"
-              icon={<FiType size="13" />}
-              sx={{
-                "&:hover": { borderColor: "gray.300" },
-                "&:focus-visible": {
-                  boxShadow: "0 0 0 2px var(--chakra-colors-primary-500)",
-                  outline: "none",
-                },
-              }}
-            >
-              <option value="0">正文</option>
-              <option value="1">标题 1</option>
-              <option value="2">标题 2</option>
-              <option value="3">标题 3</option>
-              <option value="4">标题 4</option>
-              <option value="5">标题 5</option>
-              <option value="6">标题 6</option>
-            </Select>
+            />
 
             <ToolbarDivider />
 

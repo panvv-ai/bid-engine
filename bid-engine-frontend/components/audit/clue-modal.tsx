@@ -22,12 +22,12 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
-  Select,
   Text,
   Textarea,
   useToast,
 } from "@chakra-ui/react";
 import { FiAlertCircle, FiCheckCircle, FiRefreshCw } from "react-icons/fi";
+import ThemedSelect from "@/components/common/themed-select";
 import {
   ChecklistItem,
   RecheckOptions,
@@ -361,22 +361,23 @@ export default function ClueModal({
                   <FormLabel fontSize="xs" fontWeight={600} color="neutral.600" mb={1}>
                     最终结论（可选改判）
                   </FormLabel>
-                  <Select
+                  <ThemedSelect
                     size="sm"
+                    accent="gold"
+                    ariaLabel="最终结论"
                     value={overrideStatus}
-                    onChange={(e) => setOverrideStatus(e.target.value)}
-                    borderRadius="8px"
-                    _focusVisible={{
-                      borderColor: "gold.400",
-                      boxShadow: "0 0 0 1px var(--chakra-colors-gold-400)",
-                    }}
-                  >
-                    <option value="">保持当前 AI 结论（{currentFinding.label}）</option>
-                    <option value="pass">改判为：通过</option>
-                    <option value="warning">改判为：需整改</option>
-                    <option value="error">改判为：高风险</option>
-                    <option value="na">改判为：不适用</option>
-                  </Select>
+                    options={[
+                      {
+                        value: "",
+                        label: `保持当前 AI 结论（${currentFinding.label}）`,
+                      },
+                      { value: "pass", label: "改判为：通过" },
+                      { value: "warning", label: "改判为：需整改" },
+                      { value: "error", label: "改判为：高风险" },
+                      { value: "na", label: "改判为：不适用" },
+                    ]}
+                    onChange={setOverrideStatus}
+                  />
                 </FormControl>
 
                 <FormControl>

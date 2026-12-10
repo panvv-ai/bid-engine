@@ -7,7 +7,6 @@ import {
   Input,
   InputGroup,
   InputRightElement,
-  Select,
   IconButton,
   Accordion,
   AccordionButton,
@@ -19,6 +18,7 @@ import {
   Text,
 } from "@chakra-ui/react";
 import { ViewIcon, ViewOffIcon } from "@chakra-ui/icons";
+import ThemedSelect from "@/components/common/themed-select";
 
 const ENDPOINT_OPTIONS = [
   { value: "/chat/completions", label: "Chat Completions" },
@@ -123,17 +123,13 @@ export default function ModelConfigForm({
             响应类型
           </FormLabel>
         )}
-        <Select
+        <ThemedSelect
           size="md"
+          ariaLabel="响应类型"
           value={values.endpoint_path || "/chat/completions"}
-          onChange={handleChange("endpoint_path")}
-        >
-          {ENDPOINT_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </Select>
+          options={ENDPOINT_OPTIONS}
+          onChange={(next) => onChange({ ...values, endpoint_path: next })}
+        />
       </FormControl>
 
       <Accordion allowToggle w="full">

@@ -3,6 +3,7 @@
 /* eslint-disable prefer-template */
 /* eslint-disable prettier/prettier */
 import React, { useEffect, useRef, useImperativeHandle, forwardRef, CSSProperties, useState, useCallback } from "react";
+import ThemedSelect from "@/components/common/themed-select";
 import ToolTip from "./ToolTip";
 
 // 画布上的单个文字对象
@@ -459,13 +460,13 @@ function initImageEditor(
   ) as HTMLInputElement | null;
   const rectShapeSelect = container.querySelector(
     '[data-role="rect-shape"]',
-  ) as HTMLSelectElement | null;
+  ) as HTMLInputElement | null;
   const rectDashSelect = container.querySelector(
     '[data-role="rect-dash"]',
-  ) as HTMLSelectElement | null;
+  ) as HTMLInputElement | null;
   const rectFillSelect = container.querySelector(
     '[data-role="rect-fill"]',
-  ) as HTMLSelectElement | null;
+  ) as HTMLInputElement | null;
   const mosaicBtn = container.querySelector(
     '[data-role="mosaic-btn"]',
   ) as HTMLButtonElement | null;
@@ -2248,6 +2249,9 @@ export const ImageEditor = forwardRef<ImageEditorHandle, ImageEditorProps>(
     const initialDataRef = useRef<ImageEditorExportData | null>(null);
 
     const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
+    const [rectShape, setRectShape] = useState("rect");
+    const [rectDash, setRectDash] = useState("solid");
+    const [rectFill, setRectFill] = useState("fill");
     const onImageLoadedCall = useCallback((size: { width: number; height: number }) => {
       setImageSize(size);
       if (onImageLoaded) {
@@ -2517,24 +2521,51 @@ export const ImageEditor = forwardRef<ImageEditorHandle, ImageEditorProps>(
                     </div>
                     <div className="reie-tool-popup-row">
                       <span className="reie-tool-popup-label">形状</span>
-                      <select data-role="rect-shape">
-                        <option value="rect">矩形</option>
-                        <option value="circle">圆形</option>
-                      </select>
+                      <input type="hidden" data-role="rect-shape" value={rectShape} />
+                      <ThemedSelect
+                        size="xs"
+                        w="96px"
+                        menuMinW={108}
+                        ariaLabel="图形形状"
+                        value={rectShape}
+                        options={[
+                          { value: "rect", label: "矩形" },
+                          { value: "circle", label: "圆形" },
+                        ]}
+                        onChange={setRectShape}
+                      />
                     </div>
                     <div className="reie-tool-popup-row">
                       <span className="reie-tool-popup-label">线型</span>
-                      <select data-role="rect-dash">
-                        <option value="solid">实线</option>
-                        <option value="dashed">虚线</option>
-                      </select>
+                      <input type="hidden" data-role="rect-dash" value={rectDash} />
+                      <ThemedSelect
+                        size="xs"
+                        w="96px"
+                        menuMinW={108}
+                        ariaLabel="边框线型"
+                        value={rectDash}
+                        options={[
+                          { value: "solid", label: "实线" },
+                          { value: "dashed", label: "虚线" },
+                        ]}
+                        onChange={setRectDash}
+                      />
                     </div>
                     <div className="reie-tool-popup-row">
                       <span className="reie-tool-popup-label">填充</span>
-                      <select data-role="rect-fill" defaultValue="fill">
-                        <option value="fill">实心</option>
-                        <option value="stroke">空心</option>
-                      </select>
+                      <input type="hidden" data-role="rect-fill" value={rectFill} />
+                      <ThemedSelect
+                        size="xs"
+                        w="96px"
+                        menuMinW={108}
+                        ariaLabel="填充方式"
+                        value={rectFill}
+                        options={[
+                          { value: "fill", label: "实心" },
+                          { value: "stroke", label: "空心" },
+                        ]}
+                        onChange={setRectFill}
+                      />
                     </div>
                   </div>
                 </div>

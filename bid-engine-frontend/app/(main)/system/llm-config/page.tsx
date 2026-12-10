@@ -40,6 +40,9 @@ import {
   PageContent,
   PageViewport,
 } from "@/components/layout/responsive-page";
+import { HOME_MODULE_LABELS } from "@/app/(main)/home-modules.mjs";
+
+const MODULE_DISPLAY_NAMES = HOME_MODULE_LABELS as Record<string, string>;
 
 type ConfirmState =
   | { type: "module"; key: string; name: string }
@@ -184,7 +187,14 @@ export default function LLMConfigPage() {
   );
 
   // --- state ---
-  const modulesList = useMemo(() => modulesData?.data || [], [modulesData]);
+  const modulesList = useMemo(
+    () =>
+      (modulesData?.data || []).map((item: { key: string; name: string }) => ({
+        ...item,
+        name: MODULE_DISPLAY_NAMES[item.key] || item.name,
+      })),
+    [modulesData],
+  );
   const [global, setGlobal] = useState({ ...EMPTY_FIELD });
   const [modules, setModules] = useState({});
   const [busy, setBusy] = useState<string | null>(null);

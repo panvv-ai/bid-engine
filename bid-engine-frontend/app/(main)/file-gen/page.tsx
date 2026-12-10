@@ -610,7 +610,7 @@ export default function FileGenPage() {
               loading={deleteImpactLoading}
               groups={[
                 {
-                  label: "关联的投标书审核项目",
+                  label: "关联的标书审核项目",
                   items: deleteImpactReviews,
                 },
               ]}

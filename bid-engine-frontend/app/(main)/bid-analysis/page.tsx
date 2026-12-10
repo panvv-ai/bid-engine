@@ -1075,11 +1075,11 @@ export default function AnalysisWorkbenchPage() {
                 loading={deleteImpactLoading}
                 groups={[
                   {
-                    label: "关联的投标文件生成项目",
+                    label: "关联的标书生成项目",
                     items: deleteImpact?.bid_gen_projects || [],
                   },
                   {
-                    label: "关联的投标书审核项目",
+                    label: "关联的标书审核项目",
                     items: deleteImpact?.bid_review_projects || [],
                   },
                 ]}

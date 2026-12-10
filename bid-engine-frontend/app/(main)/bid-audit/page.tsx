@@ -544,7 +544,7 @@ export default function BidAuditListPage() {
               loading={deleteImpactLoading}
               groups={[
                 {
-                  label: "关联的来源投标文件生成项目",
+                  label: "关联的来源标书生成项目",
                   items: deleteImpactGens,
                 },
               ]}

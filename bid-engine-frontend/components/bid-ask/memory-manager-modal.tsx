@@ -19,7 +19,6 @@ import {
   ModalFooter,
   ModalHeader,
   ModalOverlay,
-  Select,
   Skeleton,
   Stack,
   Text,
@@ -28,6 +27,7 @@ import {
   useToast,
 } from "@chakra-ui/react";
 import { FiPlus, FiTrash2 } from "react-icons/fi";
+import ThemedSelect from "@/components/common/themed-select";
 
 import {
   deleteAskMemory,
@@ -158,21 +158,21 @@ export function MemoryManagerModal({
               borderColor="workbench.line"
             >
               <Flex gap={2} direction={{ base: "column", sm: "row" }}>
-                <Select
-                  w={{ base: "full", sm: "136px" }}
-                  h="44px"
-                  bg="white"
+                <ThemedSelect
+                  size="lg"
+                  w={{ base: "full", sm: "140px" }}
+                  flexShrink={0}
+                  menuMinW={148}
+                  ariaLabel="规则分类"
                   value={category}
-                  onChange={(e) =>
-                    setCategory(e.target.value as AskMemoryItem["category"])
+                  options={CATEGORY_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: opt.label,
+                  }))}
+                  onChange={(next) =>
+                    setCategory(next as AskMemoryItem["category"])
                   }
-                >
-                  {CATEGORY_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </Select>
+                />
                 <Input
                   flex={1}
                   h="44px"
