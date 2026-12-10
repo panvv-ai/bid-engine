@@ -14,6 +14,7 @@ type Service interface {
 	Stats(c *gin.Context)
 	RecentWork(c *gin.Context)
 	Attention(c *gin.Context)
+	Telemetry(c *gin.Context)
 	LLMConfigStatus(c *gin.Context)
 }
 

@@ -7,7 +7,7 @@
  * motion: hover lift + press scale（≤200ms） · 无虚构指标 · 窄屏单列
  * Hallmark · pre-emit critique: P5 H4 E5 S5 R5 V4
  */
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Box,
   Button,
@@ -58,6 +58,17 @@ export default function IntelHallPage() {
   const { unread } = useIntelUnreadCount();
 
   const [favoriteBusyId, setFavoriteBusyId] = useState<number | null>(null);
+
+  // 承接首页驾驶舱深链（如 /intel?collect_within=1 查看今日新增采集）
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const within = new URLSearchParams(window.location.search).get(
+      "collect_within",
+    );
+    if (within && ["1", "3", "7", "30"].includes(within)) {
+      setFilterValue((prev) => ({ ...prev, collectWithin: within }));
+    }
+  }, []);
 
   // 所有筛选条件都自动生效：统一防抖 350ms，避免用户每敲一个字就打一次接口。
   const appliedFilters = useDebouncedValue(filterValue, 350);

@@ -211,6 +211,7 @@ func registerHome(e gin.IRouter) {
 	e.GET("/home/stats", auth, h.Stats)
 	e.GET("/home/recent-work", auth, h.RecentWork)
 	e.GET("/home/attention", auth, h.Attention)
+	e.GET("/home/telemetry", auth, h.Telemetry)
 	e.GET("/home/llm-config-status", auth, h.LLMConfigStatus)
 }
 

@@ -65,34 +65,37 @@ export default function AlertDrawer({
   isOpen,
   onClose,
   onChanged,
+  defaultUnreadOnly = false,
 }: {
   subscription: IntelSubscription | null;
   isOpen: boolean;
   onClose: () => void;
   /** 提醒状态变更后的回调：刷新订阅列表未读数与导航角标 */
   onChanged?: () => void;
+  /** 打开时是否默认勾选“只看未读”（首页点击未读提醒直达时启用） */
+  defaultUnreadOnly?: boolean;
 }) {
   const toast = useToast();
   const router = useRouter();
   const subId = subscription?.id ?? 0;
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [unreadOnly, setUnreadOnly] = useState(defaultUnreadOnly);
   const deleteDialog = useDisclosure();
   const [deleteTarget, setDeleteTarget] = useState<IntelAlert | null>(null);
 
   const { fetchAlerts } = useIntelAlerts();
   const { statusLoading, fetchStatus } = useIntelAlertStatus();
   const { deleteLoading, fetchDelete } = useIntelAlertDelete();
-  // 抽屉关闭时退回全局键，避免为一个没人看的订阅持续轮询
+  // 抽屉关闭或全部订阅模式下退回全局键；指定订阅时按该订阅轮询
   const { unread, refreshUnread } = useIntelUnreadCount(
     30000,
-    isOpen ? subId : undefined,
+    isOpen && subId > 0 ? subId : undefined,
   );
 
   const fetchPage = useCallback(
     async (pageNum: number) => {
       const res = await fetchAlerts({
         params: {
-          subscription_id: subId,
+          ...(subId > 0 ? { subscription_id: subId } : {}),
           unread_only: unreadOnly,
           pageNum,
           pageSize: PAGE_SIZE,
@@ -119,7 +122,7 @@ export default function AlertDrawer({
     fetcher: fetchPage,
     pageSize: PAGE_SIZE,
     resetDeps: [subId, unreadOnly],
-    enabled: isOpen && subId > 0,
+    enabled: isOpen,
   });
 
   /** 变更后同步抽屉头部的订阅未读与父级（订阅卡片 / 导航角标）。 */
@@ -174,9 +177,12 @@ export default function AlertDrawer({
 
   const markAllRead = useCallback(async () => {
     try {
-      // 只把这条订阅的提醒标记已读，不波及其他订阅
+      // 指定订阅时只标记该订阅已读；全部订阅模式下标记当前用户全部已读
       await fetchStatus({
-        data: { all: true, is_read: true, subscription_id: subId },
+        data:
+          subId > 0
+            ? { all: true, is_read: true, subscription_id: subId }
+            : { all: true, is_read: true },
       });
       // 全部已读影响整份列表，直接回第一页最稳妥
       loadFirstPage();
@@ -218,19 +224,22 @@ export default function AlertDrawer({
     }
   }, [deleteTarget, fetchDelete, setItems, syncCounters, toast, deleteDialog]);
 
+  const detailHref = useCallback(
+    (alert: IntelAlert) =>
+      subId > 0
+        ? `/intel/${alert.notice_id}?from=subscriptions&subscription=${subId}`
+        : `/intel/${alert.notice_id}?from=subscriptions`,
+    [subId],
+  );
+
   /** 打开情报详情：先标记已读，再带回来路与订阅 ID 跳转。 */
   const openNotice = useCallback(
     async (alert: IntelAlert) => {
       await markRead(alert);
-      router.push(
-        `/intel/${alert.notice_id}?from=subscriptions&subscription=${subId}`,
-      );
+      router.push(detailHref(alert));
     },
-    [markRead, router, subId],
+    [detailHref, markRead, router],
   );
-
-  const detailHref = (alert: IntelAlert) =>
-    `/intel/${alert.notice_id}?from=subscriptions&subscription=${subId}`;
 
   return (
     <>
@@ -266,7 +275,9 @@ export default function AlertDrawer({
                 color="workbench.text"
                 overflowWrap="anywhere"
               >
-                {subscription?.name || "未命名订阅"} · 命中提醒
+                {subscription
+                  ? `${subscription.name || "未命名订阅"} · 命中提醒`
+                  : "全部订阅 · 命中提醒"}
               </Text>
               <Text
                 mt={1}
@@ -401,6 +412,16 @@ export default function AlertDrawer({
                         >
                           {item.is_read ? "已读" : "未读"}
                         </Badge>
+                        {!subscription && item.subscription_name ? (
+                          <Badge
+                            bg="workbench.canvas"
+                            color="workbench.muted"
+                            border="1px solid"
+                            borderColor="workbench.line"
+                          >
+                            {item.subscription_name}
+                          </Badge>
+                        ) : null}
                         <Text
                           fontSize="xs"
                           color="workbench.muted"

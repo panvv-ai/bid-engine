@@ -192,9 +192,9 @@ func (s *svcImpl) UnreadAlertsFor(ctx context.Context, userID int64) (int64, err
 	return s.repo.CountUnreadAlerts(ctx, userID, 0)
 }
 
-// SubscriptionCountFor 首页卡片使用。
+// SubscriptionCountFor 首页卡片使用（仅统计启用中的订阅）。
 func (s *svcImpl) SubscriptionCountFor(ctx context.Context, userID int64) (int64, error) {
-	return s.repo.CountSubscriptions(ctx, userID)
+	return s.repo.CountEnabledSubscriptions(ctx, userID)
 }
 
 // CountTodayNew 首页卡片使用。

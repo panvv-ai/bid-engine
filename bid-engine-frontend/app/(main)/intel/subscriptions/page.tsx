@@ -62,15 +62,24 @@ export default function IntelSubscriptionsPage() {
     null,
   );
   const [activeSubId, setActiveSubId] = useState(0);
+  const [defaultUnreadOnly, setDefaultUnreadOnly] = useState(false);
   // 从情报详情返回时带 ?subscription=<id>，等订阅列表就绪后自动重开抽屉
   const [pendingSubId, setPendingSubId] = useState(0);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const id = Number(
-      new URLSearchParams(window.location.search).get("subscription"),
-    );
-    if (Number.isFinite(id) && id > 0) setPendingSubId(id);
+    const params = new URLSearchParams(window.location.search);
+    const id = Number(params.get("subscription"));
+    if (Number.isFinite(id) && id > 0) {
+      setPendingSubId(id);
+      return;
+    }
+    if (params.get("open_alerts") === "1") {
+      setActiveSubId(0);
+      setDefaultUnreadOnly(true);
+      alertDrawer.onOpen();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -89,6 +98,7 @@ export default function IntelSubscriptionsPage() {
     subscriptions.find((item) => item.id === activeSubId) ?? null;
 
   const openAlerts = (item: IntelSubscription) => {
+    setDefaultUnreadOnly(false);
     setActiveSubId(item.id);
     alertDrawer.onOpen();
   };
@@ -498,12 +508,14 @@ export default function IntelSubscriptionsPage() {
         />
 
         <AlertDrawer
-          key={activeSubId}
+          key={`${activeSubId}-${defaultUnreadOnly ? "unread" : "all"}`}
           subscription={activeSubscription}
+          defaultUnreadOnly={defaultUnreadOnly}
           isOpen={alertDrawer.isOpen}
           onClose={() => {
             alertDrawer.onClose();
             setActiveSubId(0);
+            setDefaultUnreadOnly(false);
           }}
           onChanged={handleAlertsChanged}
         />

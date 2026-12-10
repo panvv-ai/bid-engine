@@ -265,13 +265,14 @@ func (r *Repository) ListPendingTagNotices(ctx context.Context, limit int) ([]*m
 	return items, err
 }
 
-// CountTodayNew 统计今日新增公告数（按首次发现时间）。
+// CountTodayNew 统计今日新增公告数（按本地零点首次发现时间，且仅统计情报大厅可见的正常公告）。
 func (r *Repository) CountTodayNew(ctx context.Context) (int64, error) {
-	start := time.Now().Truncate(24 * time.Hour)
+	now := time.Now()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	var total int64
 	err := r.db.WithContext(ctx).
 		Model(&model.TenderIntelNotice{}).
-		Where("first_seen_at >= ?", start).
+		Where("status = ? AND first_seen_at >= ?", "normal", start).
 		Count(&total).Error
 	return total, err
 }

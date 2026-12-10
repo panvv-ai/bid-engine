@@ -13,7 +13,10 @@ import (
 	"bid-engine/pkg/handler/tenderintel"
 )
 
-const defaultListLimit = 6
+const (
+	defaultListLimit = 15
+	maxListLimit     = 30
+)
 
 func currentUserID(c *gin.Context) (int64, bool) {
 	userID := entity.GetUserIDFromCtx(c)
@@ -29,10 +32,18 @@ func parseLimit(c *gin.Context) int {
 	if err != nil || limit <= 0 {
 		return defaultListLimit
 	}
-	if limit > 12 {
-		return 12
+	if limit > maxListLimit {
+		return maxListLimit
 	}
 	return limit
+}
+
+func parseTrendDays(c *gin.Context) int {
+	days, err := strconv.Atoi(strings.TrimSpace(c.DefaultQuery("trend_days", "7")))
+	if err == nil && days == 30 {
+		return 30
+	}
+	return 7
 }
 
 func parsePeriod(c *gin.Context) (string, time.Time, time.Time, error) {
@@ -65,7 +76,7 @@ func (s *svcImpl) Stats(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
 		return
 	}
-	modules, err := s.repo.Stats(c.Request.Context(), userID, start, end)
+	modules, summary, err := s.repo.Stats(c.Request.Context(), userID, start, end)
 	if err != nil {
 		s.logger.Errorw("home stats failed", "userID", userID, "period", period, "err", err)
 		handler.SendNormalResp(c, entity.ErrCodeDBRead, "首页统计加载失败，请稍后重试", nil)
@@ -74,11 +85,12 @@ func (s *svcImpl) Stats(c *gin.Context) {
 	handler.SendOKResp(c, gin.H{
 		"period":       period,
 		"modules":      modules,
+		"summary":      summary,
 		"tender_intel": s.tenderIntelStats(c, userID),
 	})
 }
 
-// Stats 返回的 modules 中额外挂载招标情报站卡片数据（全平台共享情报 + 用户个人关注数）。
+// Stats 返回的 modules 中额外挂载招标情报站卡片数据（全平台共享情报 + 用户启用中订阅数）。
 func (s *svcImpl) tenderIntelStats(c *gin.Context, userID int64) gin.H {
 	intel := tenderintel.GetInstance()
 	ctx := c.Request.Context()
@@ -107,13 +119,18 @@ func (s *svcImpl) RecentWork(c *gin.Context) {
 	if !ok {
 		return
 	}
-	items, err := s.repo.RecentWork(c.Request.Context(), userID, parseLimit(c))
+	statusFilter := c.DefaultQuery("status", "all")
+	moduleFilter := c.DefaultQuery("module", "all")
+	result, err := s.repo.RecentWork(c.Request.Context(), userID, parseLimit(c), statusFilter, moduleFilter)
 	if err != nil {
-		s.logger.Errorw("home recent work failed", "userID", userID, "err", err)
-		handler.SendNormalResp(c, entity.ErrCodeDBRead, "最近工作加载失败，请稍后重试", nil)
+		s.logger.Errorw("home recent work failed", "userID", userID, "status", statusFilter, "module", moduleFilter, "err", err)
+		handler.SendNormalResp(c, entity.ErrCodeDBRead, "近期工作加载失败，请稍后重试", nil)
 		return
 	}
-	handler.SendOKResp(c, gin.H{"items": items})
+	handler.SendOKResp(c, gin.H{
+		"items":  result.Items,
+		"counts": result.Counts,
+	})
 }
 
 func (s *svcImpl) Attention(c *gin.Context) {
@@ -128,6 +145,26 @@ func (s *svcImpl) Attention(c *gin.Context) {
 		return
 	}
 	handler.SendOKResp(c, gin.H{"items": items})
+}
+
+func (s *svcImpl) Telemetry(c *gin.Context) {
+	userID, ok := currentUserID(c)
+	if !ok {
+		return
+	}
+	period, start, end, err := parsePeriod(c)
+	if err != nil {
+		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
+		return
+	}
+	trendDays := parseTrendDays(c)
+	data, err := s.repo.Telemetry(c.Request.Context(), userID, period, start, end, trendDays)
+	if err != nil {
+		s.logger.Errorw("home telemetry failed", "userID", userID, "period", period, "trendDays", trendDays, "err", err)
+		handler.SendNormalResp(c, entity.ErrCodeDBRead, "使用态势加载失败，请稍后重试", nil)
+		return
+	}
+	handler.SendOKResp(c, data)
 }
 
 func (s *svcImpl) LLMConfigStatus(c *gin.Context) {

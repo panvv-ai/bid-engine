@@ -181,12 +181,22 @@ func (r *Repository) CountUnreadAlertsBySubscription(ctx context.Context, userID
 	return out, nil
 }
 
-// CountSubscriptions 统计用户订阅数。
+// CountSubscriptions 统计用户全部订阅数。
 func (r *Repository) CountSubscriptions(ctx context.Context, userID int64) (int64, error) {
 	var total int64
 	err := r.db.WithContext(ctx).
 		Model(&model.TenderIntelSubscription{}).
 		Where("user_id = ?", userID).
+		Count(&total).Error
+	return total, err
+}
+
+// CountEnabledSubscriptions 统计用户启用中的订阅数（首页驾驶舱使用）。
+func (r *Repository) CountEnabledSubscriptions(ctx context.Context, userID int64) (int64, error) {
+	var total int64
+	err := r.db.WithContext(ctx).
+		Model(&model.TenderIntelSubscription{}).
+		Where("user_id = ? AND enabled = ?", userID, 1).
 		Count(&total).Error
 	return total, err
 }
