@@ -14,6 +14,7 @@ import (
 
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
+	"bid-engine/pkg/repo/agentclient"
 	bidgenRepo "bid-engine/pkg/repo/bidgen"
 	repoLLM "bid-engine/pkg/repo/llm"
 	"bid-engine/pkg/repo/taskqueue"
@@ -21,8 +22,7 @@ import (
 )
 
 const (
-	llmFeatureChapterWrite = "bid_gen_chapter_write"
-	genCancelKeyPrefix     = "cancel_gen:"
+	genCancelKeyPrefix = "cancel_gen:"
 
 	// 章节生成模式：write-撰写 / rewrite-重写 / expand-扩写 / condense-缩写
 	GenModeWrite    = "write"
@@ -36,6 +36,32 @@ const (
 type sseChapterStart struct {
 	OutlineID int64  `json:"outlineId"`
 	Title     string `json:"title"`
+}
+
+type sseChapterStage struct {
+	OutlineID int64  `json:"outlineId"`
+	Stage     string `json:"stage"`
+	Revision  int    `json:"revision,omitempty"`
+	Message   string `json:"message,omitempty"`
+}
+
+type sseChapterReset struct {
+	OutlineID int64  `json:"outlineId"`
+	Reason    string `json:"reason"`
+	Revision  int    `json:"revision,omitempty"`
+}
+
+type sseAgentTrace struct {
+	TaskID       int64           `json:"taskId"`
+	OutlineID    int64           `json:"outlineId"`
+	ChapterTitle string          `json:"chapterTitle"`
+	StepKey      string          `json:"stepKey"`
+	Node         string          `json:"node"`
+	ToolName     string          `json:"toolName,omitempty"`
+	Title        string          `json:"title"`
+	Status       string          `json:"status"`
+	Detail       json.RawMessage `json:"detail,omitempty"`
+	UpdatedAt    int64           `json:"updatedAt,omitempty"`
 }
 
 type sseDelta struct {
@@ -89,7 +115,7 @@ func (s *svcImpl) GenerateChapter(c *gin.Context) {
 	s.runGenerate(c, &req)
 }
 
-// runGenerate 校验请求并创建可恢复后台任务；LLM 调用由 BidGenGenerateTaskHandler 执行。
+// runGenerate 校验请求并创建可恢复后台任务；整篇编排与生成由 bid-agent LangGraph 父子图执行。
 func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 	userID := entity.GetUserIDFromCtx(c)
 	length := req.Length
@@ -108,7 +134,6 @@ func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 	default:
 		mode = GenModeWrite
 	}
-	// 重写/扩写/缩写仅支持单个章节
 	if mode != GenModeWrite && len(req.OutlineIDs) != 1 {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "重写/扩写/缩写仅支持单个章节"})
 		return
@@ -120,7 +145,6 @@ func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 
 	// 1. LLM 配置检查
 	if err := s.llm.LlmConfigAvailable(repoLLM.WithUserID(c.Request.Context(), userID), repoLLM.ModuleBidGeneration); err != nil {
-		// 只透传分类后的友好文案与错误码，原始错误细节进服务端日志
 		s.logger.Warnw("标书生成前置 LLM 配置检查失败", "userID", userID, "err", err)
 		code, msg := repoLLM.LLMErrorMeta(err)
 		c.JSON(http.StatusBadRequest, gin.H{"code": code, "msg": msg})
@@ -162,7 +186,6 @@ func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "正文结构异常，请重新加载并确认大纲"})
 		return
 	}
-	// 章节级写作（write）：选中父章节时连同其子章节一起写
 	targets := s.selectTargets(orderedOutline, req.OutlineIDs, mode == GenModeWrite)
 	if len(targets) == 0 {
 		if len(req.OutlineIDs) > 0 {
@@ -172,7 +195,6 @@ func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 		}
 		return
 	}
-	// 重写/扩写/缩写依赖现有正文：目标章节无正文时拒绝
 	if mode != GenModeWrite {
 		for _, t := range targets {
 			cc, err := s.repo.GetChapterContent(c, proj.ID, t.ID)
@@ -212,6 +234,13 @@ func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 		return
 	}
 
+	// 持久化任务级生成选项（暗标模式、自定义违禁词、精写 HITL 开关）
+	s.saveTaskGenOptions(c.Request.Context(), task.ID, taskGenOptions{
+		IsAnonymous:    req.IsAnonymous,
+		ForbiddenTerms: req.ForbiddenTerms,
+		EnableSpecHitl: req.EnableSpecHitl,
+	})
+
 	// 5. 使用确定性队列ID原子入队；对账器可安全重试该步骤。
 	queueID := fmt.Sprintf("bid_gen_generate_%d", task.ID)
 	if err := s.repo.UpdateTaskFields(c, task.ID, map[string]interface{}{"queue_task_id": queueID}); err != nil {
@@ -233,11 +262,236 @@ func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 	c.JSON(http.StatusOK, gin.H{"code": 200, "data": taskResponse(task)})
 }
 
+// ResumeGenerateSpec 提交单章 spec_gate 人工确认结果，非阻塞唤醒后台 Worker 续写同一 SSE 流。
+// POST /zb/file-gen/generate/resume
+func (s *svcImpl) ResumeGenerateSpec(c *gin.Context) {
+	var req entity.BidGenResumeSpecReq
+	if err := c.ShouldBindJSON(&req); err != nil || req.ProjectID <= 0 || req.TaskID <= 0 || req.OutlineID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "projectId、taskId 和 outlineId 不能为空"})
+		return
+	}
+	if len([]rune(req.ExtraInstruction)) > 2000 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "补充写作指令不能超过 2000 字"})
+		return
+	}
+	userID := entity.GetUserIDFromCtx(c)
+	task, err := s.repo.GetTaskForUser(c, userID, req.TaskID)
+	if err != nil || task == nil || task.ProjectID != req.ProjectID {
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "生成任务不存在"})
+		return
+	}
+	if task.Status != "awaiting_approval" {
+		c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "当前任务不在等待确认状态，请刷新查看最新进度"})
+		return
+	}
+
+	approved := true
+	if req.Approved != nil {
+		approved = *req.Approved
+	}
+	resumePayload := taskResumePayload{
+		OutlineID:           req.OutlineID,
+		ThreadID:            strings.TrimSpace(req.ThreadID),
+		Approved:            approved,
+		Points:              req.Points,
+		SelectedMaterialIDs: req.SelectedMaterialIDs,
+		ExtraInstruction:    strings.TrimSpace(req.ExtraInstruction),
+	}
+	if err := s.saveResumePayload(c.Request.Context(), task.ID, resumePayload); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "保存确认结果失败，请重试"})
+		return
+	}
+
+	queueID := fmt.Sprintf("bid_gen_resume_%d_%d", task.ID, time.Now().UnixNano())
+	updated, err := s.repo.UpdateTaskFieldsIfStatus(c, task.ID, []string{"awaiting_approval"}, map[string]interface{}{
+		"status":        "pending",
+		"queue_task_id": queueID,
+		"heartbeat_at":  nil,
+	})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "更新任务状态失败，请重试"})
+		return
+	}
+	if !updated {
+		c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "该章节确认已被提交，正在继续生成"})
+		return
+	}
+
+	s.clearPendingSpec(c.Request.Context(), task.ID)
+	_ = s.repo.UpdateProjectFields(c, task.ProjectID, map[string]interface{}{
+		"status": ProjectStatusGenerating, "stage": "generating", "last_error": "",
+	})
+
+	_, err = s.taskqueueRepo.Enqueue(c, "bid_gen_generate", GenerateTaskPayload{
+		BidTaskID: task.ID,
+		IsResume:  true,
+	}, taskqueue.EnqueueOpts{
+		TaskID: queueID, ProjectID: task.ProjectID, UserID: task.UserID,
+	})
+	if err != nil {
+		// 回滚回 awaiting_approval，允许用户再次提交
+		_, _ = s.repo.UpdateTaskFieldsIfStatus(c, task.ID, []string{"pending"}, map[string]interface{}{
+			"status": "awaiting_approval",
+		})
+		s.logger.Errorw("恢复写标任务入队失败", "project_id", task.ProjectID, "task_id", task.ID, "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "继续生成入队失败，请重试"})
+		return
+	}
+
+	_, _ = s.publishGenerationEvent(c, task.ID, "task_state", gin.H{
+		"taskId":           task.ID,
+		"status":           "running",
+		"currentOutlineId": req.OutlineID,
+		"progress":         task.Progress,
+		"current":          task.CompletedCount,
+		"total":            task.TotalCount,
+	})
+	c.JSON(http.StatusOK, gin.H{"code": 200, "msg": "已确认要点与素材，继续生成正文"})
+}
+
+// renderAndSaveAgentChapter 消费 bid-agent 的 chapter_final 事件：
+// 执行 renderChapter（Markdown + [[图:Mx]] → ProseMirror JSON）→ mergeChapter → SaveGeneratedChapter 单事务落库，
+// 并回写 BidGenMaterialRef、outline.material_ids 与 BidGenChapterSpec。
+func (s *svcImpl) renderAndSaveAgentChapter(
+	ctx context.Context,
+	proj *model.BidGenProject,
+	node *model.BidGenOutline,
+	ordered []*model.BidGenOutline,
+	allScoring []scoringRow,
+	targetWords int,
+	genMode string,
+	taskID int64,
+	completed, total int,
+	finalEvt agentclient.BidGenChapterFinalPayload,
+) (json.RawMessage, error) {
+	content := strings.TrimSpace(finalEvt.Content)
+	if content == "" {
+		return nil, permanentGeneration(fmt.Errorf("章节内容为空"))
+	}
+
+	ev := buildChapterEvidenceFromAgent(allScoring, finalEvt.ScoringRefs, finalEvt.Materials)
+	chapterNo := chapterOrdinal(ordered, node)
+
+	var existingImages []pmNode
+	if genMode != GenModeWrite {
+		if cc, err := s.repo.GetChapterContent(ctx, proj.ID, node.ID); err == nil && cc != nil && cc.ContentJSON != "" {
+			existingImages = extractImageNodes(cc.ContentJSON)
+		}
+	}
+
+	pendingRefs := make([]string, 0, len(ev.Materials))
+	for _, card := range ev.Materials {
+		if len(card.Images) > 0 {
+			pendingRefs = append(pendingRefs, card.Ref)
+		}
+	}
+
+	var chapterNodes []pmNode
+	var figures []chapterFigure
+	if genMode == GenModeWrite {
+		chapterNodes, figures = renderChapter(content, ev, chapterNo, pendingRefs)
+	} else {
+		// 重写/扩写/缩写支持新补检素材的 [[图:Mx]] 占位符，同时不丢失原有证明图片
+		chapterNodes, figures = renderChapter(content, ev, chapterNo, nil)
+		if len(figures) == 0 && len(existingImages) > 0 {
+			chapterNodes = append(chapterNodes, existingImages...)
+		}
+	}
+	if len(chapterNodes) == 0 {
+		chapterNodes = []pmNode{paragraphNode()}
+	}
+
+	segment := []pmNode{headingNode(int(node.Level), node.ID, node.Title)}
+	segment = append(segment, chapterNodes...)
+	segJSON, err := json.Marshal(segment)
+	if err != nil {
+		return nil, fmt.Errorf("序列化章节正文: %w", err)
+	}
+
+	cc := &model.BidGenChapterContent{
+		ProjectID:   proj.ID,
+		OutlineID:   node.ID,
+		ContentJSON: string(segJSON),
+		WordCount:   int32(len([]rune(content))),
+		Source:      "ai",
+		GenTaskID:   taskID,
+	}
+	doc, err := s.repo.GetDocContent(ctx, proj.ID)
+	if err != nil {
+		return nil, fmt.Errorf("加载主文档失败: %w", err)
+	}
+	if doc == nil || strings.TrimSpace(doc.DocJSON) == "" {
+		return nil, fmt.Errorf("主文档内容为空")
+	}
+	newDoc, err := mergeChapter(doc.DocJSON, segment)
+	if err != nil {
+		return nil, permanentGeneration(fmt.Errorf("正文结构异常，合并章节失败: %w", err))
+	}
+	if err := s.repo.SaveGeneratedChapter(ctx, cc, &model.BidGenDocContent{
+		ProjectID: proj.ID,
+		DocJSON:   newDoc,
+		DocHTML:   doc.DocHTML,
+	}, taskID, int32(completed), int32(progressPct(completed, total))); err != nil {
+		return nil, err
+	}
+
+	s.persistAgentChapterEvidence(ctx, proj, node, targetWords, finalEvt, ev, figures, taskID)
+	return segJSON, nil
+}
+
+// persistAgentChapterEvidence 尽力而为落库新写作规格、语义级评分覆盖与素材引用记录。
+func (s *svcImpl) persistAgentChapterEvidence(
+	ctx context.Context,
+	proj *model.BidGenProject,
+	node *model.BidGenOutline,
+	targetWords int,
+	finalEvt agentclient.BidGenChapterFinalPayload,
+	ev *chapterEvidence,
+	figures []chapterFigure,
+	taskID int64,
+) {
+	if err := s.saveAgentChapterSpec(
+		ctx, proj, node.ID, taskID, targetWords,
+		finalEvt.Spec, ev.Scoring, figures, finalEvt.Coverage, finalEvt.Model,
+	); err != nil {
+		s.logger.Warnw("保存章节写作规格失败", "project_id", proj.ID, "outline_id", node.ID, "err", err)
+	}
+
+	materialIDs := make([]int64, 0, len(ev.Materials))
+	seenID := make(map[int64]bool, len(ev.Materials))
+	for _, card := range ev.Materials {
+		if card.ID > 0 && !seenID[card.ID] {
+			seenID[card.ID] = true
+			materialIDs = append(materialIDs, card.ID)
+		}
+	}
+	if len(materialIDs) > 0 {
+		if encoded, err := json.Marshal(materialIDs); err == nil {
+			if err := s.repo.UpdateOutlineNode(ctx, node.ID, map[string]interface{}{"material_ids": string(encoded)}); err != nil {
+				s.logger.Warnw("回写章节素材引用失败", "project_id", proj.ID, "outline_id", node.ID, "err", err)
+			}
+		}
+	}
+
+	if len(ev.Materials) > 0 {
+		refs := materialRefRecords(proj, node.ID, ev.Materials, figures)
+		if len(refs) == 0 {
+			return
+		}
+		if db := s.repo.DB(); db != nil {
+			if err := db.WithContext(ctx).Table(model.TableNameBidGenMaterialRef).
+				Where("project_id = ? AND outline_id = ?", proj.ID, node.ID).
+				Delete(&model.BidGenMaterialRef{}).Error; err != nil {
+				s.logger.Warnw("清理旧素材引用失败", "project_id", proj.ID, "outline_id", node.ID, "err", err)
+			}
+		}
+		if err := s.repo.BatchCreateMaterialRefs(ctx, refs); err != nil {
+			s.logger.Warnw("写入素材引用失败", "project_id", proj.ID, "outline_id", node.ID, "err", err)
+		}
+	}
+}
+
 // selectTargets 选择待生成章节：整篇= pending/failed；指定=按传入 ID（无论状态，支持强制重生成）。
-// includeDescendants=true 时，指定父章节连带其子章节：章节级写作的单元是一棵子树，
-// 避免只写父章节、留下未写的子章节。连带范围按父章节自身状态区分：
-//   - 父章节已完成（菜单为“重新生成”）→ 整棵子树强制重写；
-//   - 父章节未完成（菜单为“生成本章”）→ 只补齐未完成的子章节，保留已完成内容。
 func (s *svcImpl) selectTargets(nodes []*model.BidGenOutline, ids []int64, includeDescendants bool) []*model.BidGenOutline {
 	selected := make(map[int64]struct{}, len(ids))
 	for _, id := range ids {
@@ -255,7 +509,6 @@ func (s *svcImpl) selectTargets(nodes []*model.BidGenOutline, ids []int64, inclu
 		}
 		return targets
 	}
-	// 重新生成（选中节点已完成）→ 子树整体重写；否则只补齐未完成节点
 	forceSubtree := false
 	if includeDescendants {
 		for _, n := range nodes {
@@ -266,7 +519,6 @@ func (s *svcImpl) selectTargets(nodes []*model.BidGenOutline, ids []int64, inclu
 		}
 	}
 	var targets []*model.BidGenOutline
-	// inBranch：已进入选中子树（含被跳过的已完成节点，保证能继续向下遍历）
 	inBranch := make(map[int64]struct{}, len(ids))
 	for _, n := range nodes {
 		if biddoc.IsDocumentRoot(n) {
@@ -275,7 +527,6 @@ func (s *svcImpl) selectTargets(nodes []*model.BidGenOutline, ids []int64, inclu
 		_, picked := selected[n.ID]
 		_, inSelectedBranch := inBranch[n.ParentID]
 		if !picked && includeDescendants && inSelectedBranch {
-			// 树序保证父节点先于子节点：父节点命中即整棵子树进入范围
 			picked = forceSubtree || n.GenStatus != OutlineGenSucceeded
 		}
 		if picked {
@@ -305,236 +556,9 @@ func collectSubtreeIDs(nodes []*model.BidGenOutline, rootID int64) []int64 {
 	return ids
 }
 
-// generateChapter 生成单个章节（写作规格 → 证据包 → 流式撰写 → 图表装配 → 落库）。
-// mode 支持 write/rewrite/expand/condense；rewrite/expand/condense 复用已有写作规格，
-// 并把现有正文与现有图片一并保留。
-func (s *svcImpl) generateChapter(ctx context.Context, proj *model.BidGenProject, node *model.BidGenOutline, ordered []*model.BidGenOutline, wordTargets map[int64]int, globalCtx, length, mode, instruction string, taskID int64, completed, total int) (json.RawMessage, error) {
-	children := directChildTitles(ordered, node.ID)
-
-	existingContent := ""
-	existingImages := []pmNode{}
-	if mode != GenModeWrite {
-		if cc, err := s.repo.GetChapterContent(ctx, proj.ID, node.ID); err == nil && cc != nil && cc.ContentJSON != "" {
-			existingContent = extractChapterBodyText(cc.ContentJSON)
-			existingImages = extractImageNodes(cc.ContentJSON)
-		}
-	}
-
-	// 1. 写作规格 + 证据包
-	var spec *chapterSpec
-	var evidence *chapterEvidence
-	if mode == GenModeWrite {
-		targetWords := wordTargets[node.ID]
-		if targetWords <= 0 {
-			targetWords = minChapterWords
-		}
-		// 先组装候选证据（含素材候选），再由规格决定引用哪些素材与评分项
-		evidence = s.buildChapterEvidence(ctx, proj, node, ordered, nil)
-		spec = s.generateChapterSpec(ctx, proj, node, children, targetWords, globalCtx, evidence)
-		if spec != nil {
-			evidence = s.buildChapterEvidence(ctx, proj, node, ordered, spec)
-		}
-	} else {
-		spec = s.loadChapterSpec(ctx, proj.ID, node.ID)
-		if spec != nil && spec.TargetWords <= 0 {
-			spec.TargetWords = wordTargets[node.ID]
-		}
-		evidence = s.buildChapterEvidence(ctx, proj, node, ordered, spec)
-	}
-
-	system, prompt := s.buildChapterPrompt(chapterPromptInput{
-		proj: proj, node: node, globalCtx: globalCtx, evidence: evidence, spec: spec,
-		length: length, mode: mode, existing: existingContent, instruction: instruction, children: children,
-	})
-	temperature := float64Ptr(0.7)
-	if mode == GenModeRewrite || mode == GenModeCondense {
-		temperature = float64Ptr(0.4)
-	}
-	maxTokens := chapterMaxTokens(ctx, length, specTargetWordsForTokenBudget(spec))
-	req := &repoLLM.ChatRequest{
-		System:         system,
-		Prompt:         prompt,
-		Temperature:    temperature,
-		MaxTokens:      &maxTokens,
-		ResponseFormat: map[string]string{"type": "text"},
-	}
-	deltaC, errC := s.llm.ChatOnceStreamByFeature(ctx, llmFeatureChapterWrite, req)
-
-	var buf strings.Builder
-	var pending strings.Builder
-	lastSend := time.Now()
-	flush := func() {
-		if pending.Len() == 0 {
-			return
-		}
-		delta := pending.String()
-		pending.Reset()
-		if err := s.publishGenerationDelta(ctx, taskID, node.ID, node.Title, delta, buf.String()); err != nil {
-			s.logger.Warnw("发布章节生成增量失败", "task_id", taskID, "outline_id", node.ID, "err", err)
-		}
-		lastSend = time.Now()
-	}
-
-	streamErr := error(nil)
-	for deltaC != nil || errC != nil {
-		select {
-		case d, ok := <-deltaC:
-			if !ok {
-				deltaC = nil
-				continue
-			}
-			buf.WriteString(d.ContentDelta)
-			pending.WriteString(d.ContentDelta)
-			if time.Since(lastSend) >= 100*time.Millisecond {
-				flush()
-			}
-		case err, ok := <-errC:
-			if !ok {
-				errC = nil
-				continue
-			}
-			streamErr = err
-			deltaC = nil
-			errC = nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	if streamErr != nil {
-		return nil, fmt.Errorf("LLM 生成失败: %w", streamErr)
-	}
-	flush()
-
-	content := buf.String()
-	if strings.TrimSpace(content) == "" {
-		return nil, permanentGeneration(fmt.Errorf("章节内容为空"))
-	}
-
-	// 2. 转换 + 图表装配
-	chapterNo := chapterOrdinal(ordered, node)
-	var chapterNodes []pmNode
-	var figures []chapterFigure
-	if mode == GenModeWrite {
-		pendingRefs := []string{}
-		if spec != nil {
-			pendingRefs = spec.MaterialRefs
-		}
-		chapterNodes, figures = renderChapter(content, evidence, chapterNo, pendingRefs)
-	} else {
-		chapterNodes = textToPMJSON(content)
-		// 重写/扩写/缩写不得丢失原有证明材料图片
-		chapterNodes = append(chapterNodes, existingImages...)
-	}
-	if len(chapterNodes) == 0 {
-		chapterNodes = []pmNode{paragraphNode()}
-	}
-
-	// 完整章节片段（标题 + 内容）
-	segment := []pmNode{headingNode(int(node.Level), node.ID, node.Title)}
-	segment = append(segment, chapterNodes...)
-	segJSON, err := json.Marshal(segment)
-	if err != nil {
-		return nil, fmt.Errorf("序列化章节正文: %w", err)
-	}
-
-	// 落库：chapter_content + doc_content + outline/task 状态单事务提交。
-	cc := &model.BidGenChapterContent{
-		ProjectID:   proj.ID,
-		OutlineID:   node.ID,
-		ContentJSON: string(segJSON),
-		WordCount:   int32(len([]rune(content))),
-		Source:      "ai",
-		GenTaskID:   taskID,
-	}
-	doc, err := s.repo.GetDocContent(ctx, proj.ID)
-	if err != nil {
-		return nil, fmt.Errorf("加载主文档失败: %w", err)
-	}
-	if doc == nil || strings.TrimSpace(doc.DocJSON) == "" {
-		return nil, fmt.Errorf("主文档内容为空")
-	}
-	newDoc, err := mergeChapter(doc.DocJSON, segment)
-	if err != nil {
-		return nil, permanentGeneration(fmt.Errorf("正文结构异常，合并章节失败: %w", err))
-	}
-	if err := s.repo.SaveGeneratedChapter(ctx, cc, &model.BidGenDocContent{
-		ProjectID: proj.ID,
-		DocJSON:   newDoc,
-		DocHTML:   doc.DocHTML,
-	}, taskID, int32(completed), int32(progressPct(completed, total))); err != nil {
-		return nil, err
-	}
-
-	// 3. 写作规格、素材引用与评分覆盖回写
-	s.persistChapterEvidence(ctx, proj, node, spec, evidence, figures, content, taskID)
-	return segJSON, nil
-}
-
-// persistChapterEvidence 落库写作规格、素材引用与评分项覆盖结果。
-// 全部为“尽力而为”：失败只记日志，不影响已生成的正文。
-func (s *svcImpl) persistChapterEvidence(ctx context.Context, proj *model.BidGenProject, node *model.BidGenOutline, spec *chapterSpec, evidence *chapterEvidence, figures []chapterFigure, content string, taskID int64) {
-	if spec != nil {
-		spec.Figures = figures
-		var coverage []byte
-		if len(spec.Scoring) > 0 {
-			if encoded, err := json.Marshal(evaluateScoringCoverage(content, spec.Scoring)); err == nil {
-				coverage = encoded
-			}
-		}
-		if err := s.saveChapterSpec(ctx, proj, node.ID, taskID, spec, coverage); err != nil {
-			s.logger.Warnw("保存章节写作规格失败", "project_id", proj.ID, "outline_id", node.ID, "err", err)
-		}
-	}
-
-	// outline.material_ids 真正落库，供前端与后续重写复用
-	if spec != nil && len(spec.MaterialIDs) > 0 {
-		if encoded, err := json.Marshal(spec.MaterialIDs); err == nil {
-			if err := s.repo.UpdateOutlineNode(ctx, node.ID, map[string]interface{}{"material_ids": string(encoded)}); err != nil {
-				s.logger.Warnw("回写章节素材引用失败", "project_id", proj.ID, "outline_id", node.ID, "err", err)
-			}
-		}
-	}
-
-	// 素材引用记录：只记录“规格选定”或“实际插入图片”的素材，先清后写避免堆积
-	if evidence != nil && len(evidence.Materials) > 0 {
-		selected := make(map[int64]bool)
-		if spec != nil {
-			for _, ref := range spec.MaterialRefs {
-				if card, ok := evidence.material(ref); ok {
-					selected[card.ID] = true
-				}
-			}
-		}
-		for _, figure := range figures {
-			selected[figure.MaterialID] = true
-		}
-		usedCards := make([]materialCard, 0, len(selected))
-		for _, card := range evidence.Materials {
-			if selected[card.ID] {
-				usedCards = append(usedCards, card)
-			}
-		}
-		refs := materialRefRecords(proj, node.ID, usedCards, figures)
-		if len(refs) == 0 {
-			return
-		}
-		db := s.repo.DB()
-		if db != nil {
-			if err := db.WithContext(ctx).Table(model.TableNameBidGenMaterialRef).
-				Where("project_id = ? AND outline_id = ?", proj.ID, node.ID).
-				Delete(&model.BidGenMaterialRef{}).Error; err != nil {
-				s.logger.Warnw("清理旧素材引用失败", "project_id", proj.ID, "outline_id", node.ID, "err", err)
-			}
-		}
-		if err := s.repo.BatchCreateMaterialRefs(ctx, refs); err != nil {
-			s.logger.Warnw("写入素材引用失败", "project_id", proj.ID, "outline_id", node.ID, "err", err)
-		}
-	}
-}
-
-// directChildTitles 返回直接子章节标题（用于“只写概述”的判定与提示）。
+// directChildTitles 返回直接子章节标题（用于“只写概述”的判定与提示）；始终返回非 nil 切片，避免 JSON 序列化为 null。
 func directChildTitles(ordered []*model.BidGenOutline, outlineID int64) []string {
-	var titles []string
+	titles := make([]string, 0)
 	for _, node := range ordered {
 		if node.ParentID == outlineID {
 			titles = append(titles, node.Title)
@@ -543,12 +567,66 @@ func directChildTitles(ordered []*model.BidGenOutline, outlineID int64) []string
 	return titles
 }
 
-// specTargetWordsForTokenBudget 规格为空（规格生成降级）时返回 0，由档位默认值兜底。
-func specTargetWordsForTokenBudget(spec *chapterSpec) int {
-	if spec == nil {
-		return 0
+// GetAgentTraces 查询标书项目的 Agent 写作思考与工具调用轨迹（支持按 task_id / outline_id 过滤）。
+// GET /zb/file-gen/project/traces?project_id=19[&task_id=28][&outline_id=377]
+func (s *svcImpl) GetAgentTraces(c *gin.Context) {
+	projectID := parseInt64(c.Query("project_id"))
+	if projectID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "project_id 不能为空"})
+		return
 	}
-	return spec.TargetWords
+	userID := entity.GetUserIDFromCtx(c)
+	proj, err := s.repo.GetProjectForUser(c.Request.Context(), userID, projectID)
+	if err != nil || proj == nil {
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "项目不存在"})
+		return
+	}
+	taskID := parseInt64(c.Query("task_id"))
+	outlineID := parseInt64(c.Query("outline_id"))
+	activeTask, _ := s.repo.GetRunningTask(c.Request.Context(), projectID)
+	var activeTaskID int64
+	if activeTask != nil {
+		activeTaskID = activeTask.ID
+		if taskID <= 0 {
+			taskID = activeTask.ID
+		}
+	}
+	rows, err := s.repo.ListAgentTraces(c.Request.Context(), projectID, taskID, outlineID, 600)
+	if err != nil {
+		s.logger.Warnw("查询标书 Agent 轨迹失败", "project_id", projectID, "err", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "加载写作思考过程失败"})
+		return
+	}
+	items := make([]sseAgentTrace, 0, len(rows))
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		var detail json.RawMessage
+		if strings.TrimSpace(r.DetailJSON) != "" && json.Valid([]byte(r.DetailJSON)) {
+			detail = json.RawMessage(r.DetailJSON)
+		} else {
+			detail = json.RawMessage(`{}`)
+		}
+		statusVal := r.Status
+		// 历史任务已结束（非当前活动任务）却残留 running 的轨迹，兜底归一化为 error，避免前端误渲染为“仍在写作”
+		if statusVal == "running" && (activeTaskID <= 0 || r.TaskID != activeTaskID) {
+			statusVal = "error"
+		}
+		items = append(items, sseAgentTrace{
+			TaskID:       r.TaskID,
+			OutlineID:    r.OutlineID,
+			ChapterTitle: r.ChapterTitle,
+			StepKey:      r.StepKey,
+			Node:         r.Node,
+			ToolName:     r.ToolName,
+			Title:        r.Title,
+			Status:       statusVal,
+			Detail:       detail,
+			UpdatedAt:    r.UpdatedAt.Unix(),
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 200, "data": gin.H{"items": items}})
 }
 
 // chapterOrdinal 返回章节所属一级章节的序号（1 起），用于“图 X-Y”“表 X-Y”编号。
@@ -606,7 +684,7 @@ func (s *svcImpl) resetGeneratingOutlines(ctx context.Context, projectID int64) 
 	}
 }
 
-// CancelGenerate 取消生成
+// CancelGenerate 取消生成（支持 pending / running / awaiting_approval）
 func (s *svcImpl) CancelGenerate(c *gin.Context) {
 	var req entity.BidGenCancelReq
 	if err := c.ShouldBindJSON(&req); err != nil || req.ProjectID <= 0 || req.TaskID <= 0 {
@@ -627,8 +705,9 @@ func (s *svcImpl) CancelGenerate(c *gin.Context) {
 		c.JSON(200, gin.H{"code": 200, "msg": "任务正在停止"})
 		return
 	}
+	prevStatus := task.Status
 	now := time.Now()
-	updated, err := s.repo.UpdateTaskFieldsIfStatus(c, task.ID, []string{"pending", "running"}, map[string]interface{}{
+	updated, err := s.repo.UpdateTaskFieldsIfStatus(c, task.ID, []string{"pending", "running", "awaiting_approval"}, map[string]interface{}{
 		"status": "cancelling", "cancel_requested_at": now,
 	})
 	if err != nil {
@@ -641,15 +720,15 @@ func (s *svcImpl) CancelGenerate(c *gin.Context) {
 	}
 	if err := s.redisSvc.Client().Set(c.Request.Context(), generationCancelKey(task.ProjectID, task.ID), "1", 24*time.Hour).Err(); err != nil {
 		_, _ = s.repo.UpdateTaskFieldsIfStatus(c, task.ID, []string{"cancelling"}, map[string]interface{}{
-			"status": task.Status, "cancel_requested_at": nil,
+			"status": prevStatus, "cancel_requested_at": nil,
 		})
 		c.JSON(500, gin.H{"code": 500, "msg": "请求取消失败，请重试"})
 		return
 	}
 	_ = s.redisSvc.Client().Publish(c, generationCancelChannel(task.ID), "cancel").Err()
 	_, _ = s.publishGenerationEvent(c, task.ID, "task_state", gin.H{"taskId": task.ID, "status": "cancelling"})
-	queueWasPending := task.Status == "pending"
-	if task.QueueTaskID != nil && *task.QueueTaskID != "" {
+	queueWasPending := prevStatus == "pending" || prevStatus == "awaiting_approval"
+	if prevStatus != "awaiting_approval" && task.QueueTaskID != nil && *task.QueueTaskID != "" {
 		if queueMeta, queueErr := s.taskqueueRepo.GetTask(c, *task.QueueTaskID); queueErr == nil && queueMeta != nil {
 			queueWasPending = queueMeta.Status == taskqueue.TaskStatusPending
 		}
@@ -660,7 +739,7 @@ func (s *svcImpl) CancelGenerate(c *gin.Context) {
 		}
 		s.finishCancelledGeneration(task.ProjectID, task.ID, int(task.CompletedCount))
 		_, _ = s.publishGenerationEvent(c, task.ID, "cancelled", gin.H{"taskId": task.ID})
-		c.JSON(200, gin.H{"code": 200, "msg": "已取消排队任务"})
+		c.JSON(200, gin.H{"code": 200, "msg": "已取消生成任务"})
 		return
 	}
 	c.JSON(200, gin.H{"code": 200, "msg": "已请求取消"})
@@ -714,7 +793,10 @@ func (s *svcImpl) finishCancelledGeneration(projectID, taskID int64, completed i
 	}); err != nil {
 		s.logger.Errorw("保存生成取消终态失败", "project_id", projectID, "task_id", taskID, "err", err)
 	}
+	_ = s.repo.FinalizeRunningAgentTraces(ctx, taskID, "cancelled")
 	s.clearGenerationPartial(ctx, taskID)
+	s.clearPendingSpec(ctx, taskID)
+	s.clearResumePayload(ctx, taskID)
 	s.deleteGenerationKey(generationCancelKey(projectID, taskID))
 }
 
@@ -732,7 +814,10 @@ func (s *svcImpl) failGenerationTask(ctx context.Context, task *model.BidGenTask
 	}); err != nil {
 		s.logger.Errorw("保存生成失败终态失败", "project_id", task.ProjectID, "task_id", task.ID, "err", err)
 	}
+	_ = s.repo.FinalizeRunningAgentTraces(ctx, task.ID, "error")
 	s.clearGenerationPartial(ctx, task.ID)
+	s.clearPendingSpec(ctx, task.ID)
+	s.clearResumePayload(ctx, task.ID)
 }
 
 func generationCompletion(nodes []*model.BidGenOutline) (completed, total, pct int) {
@@ -746,42 +831,6 @@ func generationCompletion(nodes []*model.BidGenOutline) (completed, total, pct i
 		}
 	}
 	return completed, total, progressPct(completed, total)
-}
-
-// chapterMaxTokens 单章输出上限：按篇幅档位取值，并保证至少能写出本章目标字数
-// （中文约 2 token/字），再受模型上下文窗口约束。
-func chapterMaxTokens(ctx context.Context, length string, targetWords int) int {
-	limit := map[string]int{
-		LengthConcise:  4096,
-		LengthStandard: 8192,
-		LengthDetailed: 16384,
-	}[length]
-	if limit == 0 {
-		limit = 8192
-	}
-	if targetWords > 0 {
-		if needed := targetWords * 2; needed > limit {
-			limit = needed
-		}
-	}
-	contextLimit := 0
-	if cfg := repoLLM.ResolveConfig(ctx, llmFeatureChapterWrite); cfg != nil {
-		if cfg.DefaultMaxTokens > 0 && cfg.DefaultMaxTokens < limit {
-			// 仅在用户显式压低模型输出上限时收缩，且不低于目标字数所需预算
-			floor := targetWords * 2
-			if cfg.DefaultMaxTokens > floor {
-				limit = cfg.DefaultMaxTokens
-			}
-		}
-		contextLimit = cfg.ContextWindowTokens - 4096
-	}
-	if contextLimit > 0 && contextLimit < limit {
-		limit = contextLimit
-	}
-	if limit < 512 {
-		return 512
-	}
-	return limit
 }
 
 func progressPct(current, total int) int {

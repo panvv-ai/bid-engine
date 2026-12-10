@@ -174,7 +174,7 @@ func (s *svcImpl) DeleteProjectCascadeWithCleanupForUser(ctx context.Context, us
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND user_id=?", id, userID).First(&project).Error; err != nil {
 			return err
 		}
-		if err := tx.Where("project_id=? AND status IN ?", id, []string{"pending", "running", "cancelling"}).
+		if err := tx.Where("project_id=? AND status IN ?", id, []string{"pending", "running", "awaiting_approval", "cancelling"}).
 			Find(&activeTasks).Error; err != nil {
 			return fmt.Errorf("查询运行中生成任务: %w", err)
 		}
@@ -190,6 +190,7 @@ func (s *svcImpl) DeleteProjectCascadeWithCleanupForUser(ctx context.Context, us
 			{"生成任务", &model.BidGenTask{}},
 			{"素材引用", &model.BidGenMaterialRef{}},
 			{"导出记录", &model.BidGenExportRecord{}},
+			{"推理轨迹", &model.BidGenAgentTrace{}},
 			{"大纲", &model.BidGenOutline{}},
 		}
 		for _, deletion := range deletions {
@@ -525,6 +526,29 @@ func (s *svcImpl) GetRunningTask(ctx context.Context, projectID int64) (*model.B
 	return t.WithContext(ctx).
 		Where(t.ProjectID.Eq(projectID), t.Status.In("pending", "running", "awaiting_approval", "cancelling")).
 		Order(t.ID.Desc()).First()
+}
+
+func (s *svcImpl) GetActiveTasksByProjectIDs(ctx context.Context, projectIDs []int64) (map[int64]*model.BidGenTask, error) {
+	result := make(map[int64]*model.BidGenTask)
+	if len(projectIDs) == 0 {
+		return result, nil
+	}
+	var tasks []*model.BidGenTask
+	if err := s.db.WithContext(ctx).
+		Where("project_id IN ? AND status IN ?", projectIDs, []string{"pending", "running", "awaiting_approval", "cancelling"}).
+		Order("id DESC").
+		Find(&tasks).Error; err != nil {
+		return nil, err
+	}
+	for _, task := range tasks {
+		if task == nil {
+			continue
+		}
+		if _, exists := result[task.ProjectID]; !exists {
+			result[task.ProjectID] = task
+		}
+	}
+	return result, nil
 }
 
 func (s *svcImpl) CreateGenerationTask(ctx context.Context, userID int64, task *model.BidGenTask) error {
@@ -882,4 +906,59 @@ func normalizeApplyNodes(validIDs map[int64]bool, nodes []entity.BidGenApplyOutl
 		normalized = append(normalized, it)
 	}
 	return normalized, nil
+}
+
+// ===== bid_gen_agent_trace =====
+
+func (s *svcImpl) UpsertAgentTrace(ctx context.Context, trace *model.BidGenAgentTrace) error {
+	if trace == nil || trace.ProjectID <= 0 || trace.TaskID <= 0 {
+		return nil
+	}
+	if strings.TrimSpace(trace.StepKey) == "" {
+		return s.db.WithContext(ctx).Create(trace).Error
+	}
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "task_id"}, {Name: "step_key"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"chapter_title", "node", "tool_name", "title", "status", "detail_json", "updated_at",
+		}),
+	}).Create(trace).Error
+}
+
+func (s *svcImpl) ListAgentTraces(ctx context.Context, projectID, taskID, outlineID int64, limit int) ([]*model.BidGenAgentTrace, error) {
+	if projectID <= 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	q := s.db.WithContext(ctx).Model(&model.BidGenAgentTrace{}).Where("project_id = ?", projectID)
+	if taskID > 0 {
+		q = q.Where("task_id = ?", taskID)
+	}
+	if outlineID > 0 {
+		q = q.Where("outline_id = ?", outlineID)
+	}
+	var rows []*model.BidGenAgentTrace
+	if err := q.Order("id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (s *svcImpl) FinalizeRunningAgentTraces(ctx context.Context, taskID int64, finalStatus string) error {
+	if taskID <= 0 {
+		return nil
+	}
+	statusVal := strings.TrimSpace(finalStatus)
+	if statusVal == "" {
+		statusVal = "error"
+	}
+	return s.db.WithContext(ctx).
+		Model(&model.BidGenAgentTrace{}).
+		Where("task_id = ? AND status = ?", taskID, "running").
+		Updates(map[string]interface{}{
+			"status":     statusVal,
+			"updated_at": time.Now(),
+		}).Error
 }

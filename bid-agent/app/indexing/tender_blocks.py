@@ -193,6 +193,7 @@ async def hybrid_search_tender_blocks(
     embedding_cfg: Optional[EmbeddingConfig] = None,
     chapter_title: Optional[str] = None,
     block_type: Optional[str] = None,
+    importance: Optional[str] = None,
     top_k: int = 8,
 ) -> list[TenderBlockSearchHit]:
     """对 idx_tender_blocks 执行 Dense + pg_trgm RRF 混合检索。"""
@@ -210,6 +211,9 @@ async def hybrid_search_tender_blocks(
     if chapter_title and chapter_title.strip():
         filter_clauses.append("chapter_title ILIKE %s")
         filter_params.append(f"%{chapter_title.strip()}%")
+    if importance and importance.strip().lower() in ("critical", "high", "medium", "low"):
+        filter_clauses.append("LOWER(importance) = %s")
+        filter_params.append(importance.strip().lower())
 
     base_where = " AND ".join(filter_clauses)
 

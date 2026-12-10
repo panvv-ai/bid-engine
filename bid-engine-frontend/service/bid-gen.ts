@@ -275,8 +275,111 @@ export type GenerationPhase =
   | "idle"
   | "queued"
   | "running"
+  | "awaiting_approval"
   | "reconnecting"
   | "stopping";
+
+export type ChapterStageEvent = {
+  outlineId: number;
+  stage:
+    | "planning"
+    | "retrieving"
+    | "awaiting_approval"
+    | "writing"
+    | "reviewing"
+    | "revising"
+    | string;
+  revision?: number;
+  message?: string;
+};
+
+export type ChapterResetEvent = {
+  outlineId: number;
+  reason?: string;
+  revision?: number;
+};
+
+export type AgentTraceMaterialSummary = {
+  ref?: string;
+  material_id?: number;
+  material_type?: string;
+  name?: string;
+  valid_to?: string | null;
+  contract_amount?: number | null;
+  has_images?: boolean;
+};
+
+export type AgentTraceClauseSummary = {
+  ref?: string;
+  chapter_title?: string;
+  page_no?: number;
+  importance?: string;
+  snippet?: string;
+};
+
+export type AgentTraceItem = {
+  taskId?: number;
+  outlineId: number;
+  chapterTitle: string;
+  stepKey: string;
+  node: string;
+  toolName?: string;
+  title: string;
+  status: "running" | "done" | "warning" | "error" | string;
+  detail?: Record<string, any>;
+  updatedAt?: number;
+};
+
+export type SpecApprovalPoint = {
+  title: string;
+  detail: string;
+  evidence_refs?: string[];
+};
+
+export type SpecApprovalMaterial = {
+  ref: string;
+  material_id: number;
+  material_type: string;
+  name: string;
+  description?: string;
+  valid_to?: string | null;
+  contract_amount?: number | null;
+  has_images?: boolean;
+  image_count?: number;
+};
+
+export type SpecApprovalScoringRow = {
+  ref: string;
+  item: string;
+  score?: string;
+  standard?: string;
+};
+
+export type SpecApprovalEvent = {
+  taskId: number;
+  outlineId: number;
+  title: string;
+  threadId: string;
+  spec: {
+    target_words?: number;
+    points: SpecApprovalPoint[];
+    tables?: { title: string; columns?: string[] }[];
+    scoring_refs?: string[];
+  };
+  materials: SpecApprovalMaterial[];
+  scoringRows?: SpecApprovalScoringRow[];
+};
+
+export type ResumeGenerationSpecReq = {
+  projectId: number;
+  taskId: number;
+  outlineId: number;
+  threadId?: string;
+  approved?: boolean;
+  points?: SpecApprovalPoint[];
+  selectedMaterialIds?: number[];
+  extraInstruction?: string;
+};
 
 export type GenerationTask = {
   id: number;
@@ -299,6 +402,10 @@ export type GenStreamHandlers = {
   onTaskState?: (data: any) => void;
   onSnapshot?: (data: any) => void;
   onChapterStart?: (data: { outlineId: number; title: string }) => void;
+  onChapterStage?: (data: ChapterStageEvent) => void;
+  onChapterReset?: (data: ChapterResetEvent) => void;
+  onSpecApprovalRequired?: (data: SpecApprovalEvent) => void;
+  onAgentTrace?: (data: AgentTraceItem) => void;
   onDelta?: (data: { outlineId: number; text: string }) => void;
   onChapterDone?: (data: { outlineId: number; json: any[] }) => void;
   onChapterError?: (data: { outlineId: number; msg: string }) => void;
@@ -316,6 +423,9 @@ export async function startGenerate(
     length?: string;
     mode?: GenMode;
     instruction?: string;
+    isAnonymous?: boolean;
+    forbiddenTerms?: string[];
+    enableSpecHitl?: boolean;
   },
 ): Promise<GenerationTask> {
   const res = await fetch(url, {
@@ -369,6 +479,12 @@ export function subscribeGenerate(
   listen("task_state", (data) => handlers.onTaskState?.(data));
   listen("snapshot", (data) => handlers.onSnapshot?.(data));
   listen("chapter_start", (data) => handlers.onChapterStart?.(data));
+  listen("chapter_stage", (data) => handlers.onChapterStage?.(data));
+  listen("chapter_reset", (data) => handlers.onChapterReset?.(data));
+  listen("spec_approval_required", (data) =>
+    handlers.onSpecApprovalRequired?.(data),
+  );
+  listen("agent_trace", (data) => handlers.onAgentTrace?.(data));
   listen("delta", (data) => handlers.onDelta?.(data));
   listen("chapter_done", (data) => handlers.onChapterDone?.(data));
   listen("chapter_error", (data) => handlers.onChapterError?.(data));
@@ -393,6 +509,47 @@ export function subscribeGenerate(
     closed = true;
     source.close();
   };
+}
+
+export async function resumeGenerationSpec(
+  body: ResumeGenerationSpecReq,
+): Promise<void> {
+  const res = await fetch("/api/zb/file-gen/generate/resume", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let payload: any = null;
+  try {
+    payload = await res.json();
+  } catch {
+    throw new Error("服务器返回了无效的确认响应");
+  }
+  if (!res.ok || payload?.code !== 200) {
+    throw new Error(payload?.msg || `提交确认失败（${res.status}）`);
+  }
+}
+
+export async function fetchBidGenTraces(
+  projectId: number,
+  taskId?: number,
+  outlineId?: number,
+): Promise<AgentTraceItem[]> {
+  const qs = new URLSearchParams({ project_id: String(projectId) });
+  if (taskId && taskId > 0) qs.set("task_id", String(taskId));
+  if (outlineId && outlineId > 0) qs.set("outline_id", String(outlineId));
+  const res = await fetch(`/api/zb/file-gen/project/traces?${qs.toString()}`, {
+    method: "GET",
+    credentials: "include",
+  });
+  if (!res.ok) return [];
+  try {
+    const payload = await res.json();
+    const items = payload?.data?.items;
+    return Array.isArray(items) ? (items as AgentTraceItem[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 // ===== AI 重写选中片段（SSE，终态审阅场景，独立于全文生成）=====

@@ -65,6 +65,11 @@ type Props = {
   onChapterAiAction?: (outlineId: number, mode: GenMode) => void;
   /** 人工标记章节写作完成/取消完成（completed=true 置为已完成，false 回退待生成） */
   onToggleComplete?: (outlineId: number, completed: boolean) => void;
+  /** 实时章节执行阶段（规划中 / 检索素材中 / 质量核验中 / 第 N 轮修订中 / 待确认） */
+  chapterStages?: Record<
+    number,
+    { stage: string; revision?: number; message?: string }
+  >;
 };
 
 // 树形缩进常量：8px/级；chevron 槽 12px + gap 4px = 标题文字相对行容器左偏移 16px。
@@ -226,6 +231,62 @@ function OutlineTitle({
   );
 }
 
+function formatChapterStageBadge(info?: {
+  stage: string;
+  revision?: number;
+  message?: string;
+}): { label: string; bg: string; color: string; tip: string } | null {
+  if (!info?.stage) return null;
+  switch (info.stage) {
+    case "planning":
+      return {
+        label: "规划中",
+        bg: "primary.50",
+        color: "primary.600",
+        tip: info.message || "正在规划章节要点与评分项",
+      };
+    case "retrieving":
+      return {
+        label: "检索素材",
+        bg: "primary.50",
+        color: "primary.600",
+        tip: info.message || "正在检索企业素材与招标条款",
+      };
+    case "awaiting_approval":
+      return {
+        label: "待确认",
+        bg: "gold.100",
+        color: "primary.700",
+        tip: info.message || "等待确认本章要点与拟引用素材",
+      };
+    case "writing":
+      return {
+        label: "撰写中",
+        bg: "gold.50",
+        color: "gold.700",
+        tip: info.message || "正在流式撰写正文",
+      };
+    case "reviewing":
+      return {
+        label: "质量核验",
+        bg: "primary.50",
+        color: "primary.700",
+        tip: info.message || "正在执行规则与语义质量核验",
+      };
+    case "revising": {
+      const round = Number(info.revision || 1) + 1;
+      return {
+        label: `第${round}轮修订`,
+        bg: "warning.50",
+        color: "warning.700",
+        tip: info.message || `第 ${round} 轮定向修订中`,
+      };
+    }
+    default:
+      return null;
+  }
+}
+
 export default function OutlineNav({
   nodes,
   activeId,
@@ -240,6 +301,7 @@ export default function OutlineNav({
   searchable,
   onChapterAiAction,
   onToggleComplete,
+  chapterStages,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -380,6 +442,10 @@ export default function OutlineNav({
         const isDone = n.genStatus === "succeeded";
         const completeLabel = `${isDone ? "取消已完成" : "设为已完成"}${subtreeSuffix}`;
         const generateLabel = `${isDone ? "重新生成" : "生成本章"}${subtreeSuffix}`;
+        const stageBadge =
+          !isBlueprint && n.genStatus === "generating"
+            ? formatChapterStageBadge(chapterStages?.[n.id])
+            : null;
         return (
           <Box key={n.id} w="100%">
             <Box position="relative">
@@ -570,6 +636,23 @@ export default function OutlineNav({
                   borderLeft="1px solid"
                   borderColor="gray.100"
                 >
+                  {stageBadge && (
+                    <Tooltip label={stageBadge.tip} hasArrow placement="top">
+                      <Box
+                        px={1.5}
+                        py="1px"
+                        borderRadius="full"
+                        bg={stageBadge.bg}
+                        color={stageBadge.color}
+                        fontSize="10px"
+                        fontWeight="600"
+                        whiteSpace="nowrap"
+                        flexShrink={0}
+                      >
+                        {stageBadge.label}
+                      </Box>
+                    </Tooltip>
+                  )}
                   <Tooltip label={marker.label}>
                     <Box
                       w="2"

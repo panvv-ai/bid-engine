@@ -89,6 +89,8 @@ type Service interface {
 	GetTaskByID(ctx context.Context, id int64) (*model.BidGenTask, error)
 	GetTaskForUser(ctx context.Context, userID, id int64) (*model.BidGenTask, error)
 	GetRunningTask(ctx context.Context, projectID int64) (*model.BidGenTask, error)
+	// GetActiveTasksByProjectIDs 批量查询多个项目的活动生成任务（pending/running/awaiting_approval/cancelling）
+	GetActiveTasksByProjectIDs(ctx context.Context, projectIDs []int64) (map[int64]*model.BidGenTask, error)
 	CreateGenerationTask(ctx context.Context, userID int64, task *model.BidGenTask) error
 	ClaimGenerationTask(ctx context.Context, taskID int64) (*model.BidGenTask, bool, error)
 	ListActiveGenerationTasks(ctx context.Context) ([]*model.BidGenTask, error)
@@ -106,6 +108,12 @@ type Service interface {
 	AddExportRecord(ctx context.Context, r *model.BidGenExportRecord) error
 	GetExportRecordsByProject(ctx context.Context, projectID int64) ([]*model.BidGenExportRecord, error)
 	DeleteExportRecordsByProject(ctx context.Context, projectID int64) error
+
+	// ===== bid_gen_agent_trace =====
+	UpsertAgentTrace(ctx context.Context, trace *model.BidGenAgentTrace) error
+	ListAgentTraces(ctx context.Context, projectID, taskID, outlineID int64, limit int) ([]*model.BidGenAgentTrace, error)
+	// FinalizeRunningAgentTraces 将指定任务下仍处于 running 的轨迹统一收敛为终态（done/error/cancelled）
+	FinalizeRunningAgentTraces(ctx context.Context, taskID int64, finalStatus string) error
 }
 
 var (

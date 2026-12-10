@@ -404,3 +404,33 @@ async def list_user_materials_by_type(
             await cur.execute(sql, params)
             rows = await cur.fetchall()
     return [_row_to_dict(r) for r in rows]
+
+
+async def get_materials_by_ids(
+    pool: AsyncConnectionPool,
+    *,
+    user_id: int,
+    material_ids: Sequence[int],
+    valid_only: bool = False,
+) -> list[dict[str, Any]]:
+    """按 user_id + material_id 列表批量查询素材元数据（供 spec_gate 人工增选素材补全用）。"""
+    clean_ids = [int(mid) for mid in material_ids if int(mid) > 0]
+    if not clean_ids:
+        return []
+    where_clauses = ["user_id = %s", "material_id = ANY(%s)"]
+    params: list[Any] = [user_id, clean_ids]
+    if valid_only:
+        where_clauses.append("(valid_to IS NULL OR valid_to >= CURRENT_DATE)")
+    sql = f"""
+        SELECT material_type, material_id, name, description, ocr_text,
+               structured_json, valid_to, contract_amount, labels,
+               has_images, image_meta
+        FROM idx_company_materials
+        WHERE {" AND ".join(where_clauses)}
+        ORDER BY material_id ASC
+    """
+    async with pool.connection() as conn:
+        async with conn.cursor() as cur:
+            await cur.execute(sql, params)
+            rows = await cur.fetchall()
+    return [_row_to_dict(r) for r in rows]

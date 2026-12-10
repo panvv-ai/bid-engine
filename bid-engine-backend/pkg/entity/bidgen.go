@@ -77,11 +77,26 @@ type BidGenApplyOutlineReq struct {
 
 // BidGenGenerateReq 生成请求（整篇/章节共用）
 type BidGenGenerateReq struct {
-	ProjectID   int64   `json:"projectId" binding:"required"`
-	OutlineIDs  []int64 `json:"outlineIds"`  // 指定章节生成；为空=整篇
-	Length      string  `json:"length"`      // concise-精简 / standard-标准 / detailed-详细
-	Mode        string  `json:"mode"`        // write-撰写 / rewrite-重写 / expand-扩写 / condense-缩写（默认 write）
-	Instruction string  `json:"instruction"` // 可选补充要求（仅 rewrite/expand/condense 生效）
+	ProjectID      int64    `json:"projectId" binding:"required"`
+	OutlineIDs     []int64  `json:"outlineIds"`               // 指定章节生成；为空=整篇
+	Length         string   `json:"length"`                   // concise-精简 / standard-标准 / detailed-详细
+	Mode           string   `json:"mode"`                     // write-撰写 / rewrite-重写 / expand-扩写 / condense-缩写（默认 write）
+	Instruction    string   `json:"instruction"`              // 可选补充要求（支持各模式透传）
+	IsAnonymous    *bool    `json:"isAnonymous,omitempty"`    // 暗标模式开关（nil 时后端按招标条款自动识别）
+	ForbiddenTerms []string `json:"forbiddenTerms,omitempty"` // 暗标模式下额外补充的违禁词
+	EnableSpecHitl bool     `json:"enableSpecHitl,omitempty"` // 是否开启单章精写要点与素材确认（HITL）
+}
+
+// BidGenResumeSpecReq 恢复单章 spec_gate 人工确认请求
+type BidGenResumeSpecReq struct {
+	ProjectID           int64            `json:"projectId" binding:"required"`
+	TaskID              int64            `json:"taskId" binding:"required"`
+	OutlineID           int64            `json:"outlineId" binding:"required"`
+	ThreadID            string           `json:"threadId,omitempty"`
+	Approved            *bool            `json:"approved,omitempty"`
+	Points              []map[string]any `json:"points,omitempty"`
+	SelectedMaterialIDs []int64          `json:"selectedMaterialIds,omitempty"`
+	ExtraInstruction    string           `json:"extraInstruction,omitempty"`
 }
 
 // BidGenCancelReq 取消生成
@@ -163,9 +178,11 @@ type BidGenProjectDetailResp struct {
 	DocJSON          string              `json:"docJson"`
 	DocHTML          string              `json:"docHtml"`
 	Outline          []BidGenOutlineResp `json:"outline"`
-	RunningTask      *BidGenTaskResp     `json:"runningTask,omitempty"`
-	Cover            *BidGenCoverResp    `json:"cover,omitempty"`
-	LastError        string              `json:"lastError"`
+	RunningTask        *BidGenTaskResp     `json:"runningTask,omitempty"`
+	Cover              *BidGenCoverResp    `json:"cover,omitempty"`
+	SuggestedAnonymous bool                `json:"suggestedAnonymous"`
+	CompanyName        string              `json:"companyName,omitempty"`
+	LastError          string              `json:"lastError"`
 	CreatedTime      int64               `json:"createdTime"`
 	UpdatedTime      int64               `json:"updatedTime"`
 }

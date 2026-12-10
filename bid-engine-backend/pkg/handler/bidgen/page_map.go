@@ -225,3 +225,13 @@ func findTitlePage(normalizedPages []string, title string, fromPage int) int {
 	}
 	return 0
 }
+
+// normalizeForMatch 去掉空白与常见标点，降低导出页码标题匹配噪声。
+func normalizeForMatch(value string) string {
+	replacer := strings.NewReplacer(
+		" ", "", "\n", "", "\t", "", "　", "",
+		"（", "", "）", "", "(", "", ")", "",
+		"、", "", "，", "", "。", "", "：", "", ":", "", "；", "", ";", "",
+	)
+	return replacer.Replace(strings.TrimSpace(value))
+}

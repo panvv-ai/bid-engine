@@ -401,6 +401,8 @@ func registerBidGen(e gin.IRouter) {
 	e.POST("/zb/file-gen/generate/full", auth, g.GenerateFull)
 	e.POST("/zb/file-gen/generate/chapter", auth, g.GenerateChapter)
 	e.GET("/zb/file-gen/generate/events", auth, g.SubscribeGenerateEvents)
+	e.POST("/zb/file-gen/generate/resume", auth, g.ResumeGenerateSpec)
+	e.GET("/zb/file-gen/project/traces", auth, g.GetAgentTraces)
 	e.POST("/zb/file-gen/generate/cancel", auth, g.CancelGenerate)
 	e.POST("/zb/file-gen/rewrite", auth, g.Rewrite) // AI 重写选中片段（SSE，无落库）
 

@@ -8,6 +8,7 @@ import (
 
 	"bid-engine/lib/common/logtool"
 	bidanalysisv3 "bid-engine/pkg/handler/bidanalysisv3"
+	"bid-engine/pkg/repo/agentclient"
 	bidgenRepo "bid-engine/pkg/repo/bidgen"
 	"bid-engine/pkg/repo/docling"
 	repoLLM "bid-engine/pkg/repo/llm"
@@ -46,6 +47,8 @@ type Service interface {
 	GenerateFull(c *gin.Context)
 	GenerateChapter(c *gin.Context)
 	SubscribeGenerateEvents(c *gin.Context)
+	ResumeGenerateSpec(c *gin.Context)
+	GetAgentTraces(c *gin.Context)
 	CancelGenerate(c *gin.Context)
 	Rewrite(c *gin.Context) // AI 重写选中片段（终态审阅场景，无落库）
 
@@ -75,6 +78,7 @@ func GetInstance() Service {
 			redisSvc:      redis.GetInstance(),
 			taskqueueRepo: taskqueue.NewRepo(redis.GetInstance()),
 			quotaResolver: configGenerationQuotaResolver{},
+			agent:         agentclient.GetInstance(),
 		}
 	})
 	return instance
@@ -92,4 +96,5 @@ type svcImpl struct {
 	redisSvc      redis.Service
 	taskqueueRepo *taskqueue.Repo
 	quotaResolver GenerationQuotaResolver
+	agent         agentclient.Client
 }

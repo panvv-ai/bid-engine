@@ -37,6 +37,8 @@ import OutlineSidebar from "@/components/file-gen/outline-sidebar";
 import OutlineReviewGate from "@/components/file-gen/outline-review-gate";
 import FloatingPanel from "@/components/file-gen/floating-panel";
 import ChapterAiModal from "@/components/file-gen/chapter-ai-modal";
+import SpecApprovalBar from "@/components/file-gen/spec-approval-bar";
+import AgentTracePanel from "@/components/file-gen/agent-trace-panel";
 import {
   useBidGenDetail,
   useBidGenSaveDoc,
@@ -53,10 +55,15 @@ import {
   useBidGenExportPageMap,
   startGenerate,
   subscribeGenerate,
+  resumeGenerationSpec,
+  fetchBidGenTraces,
   streamRewrite,
+  type AgentTraceItem,
   type GenerationPhase,
   type GenerationTask,
   type GenMode,
+  type SpecApprovalEvent,
+  type SpecApprovalPoint,
 } from "@/service/bid-gen";
 import { useReviewCreateFromGen } from "@/service/audit";
 import { reorderOutline } from "@/components/file-gen/outline-tree-utils";
@@ -119,8 +126,22 @@ export default function FileGenDetailPage() {
     outlineId: number;
     title: string;
   } | null>(null);
+  const [chapterStages, setChapterStages] = useState<
+    Record<number, { stage: string; revision?: number; message?: string }>
+  >({});
+  const [pendingSpec, setPendingSpec] = useState<SpecApprovalEvent | null>(
+    null,
+  );
+  const [agentTraces, setAgentTraces] = useState<AgentTraceItem[]>([]);
+  const [traceExpanded, setTraceExpanded] = useState(false);
+  const [resumingSpec, setResumingSpec] = useState(false);
+  const [resumeSpecError, setResumeSpecError] = useState<string | null>(null);
   const [progress, setProgress] = useState({ current: 0, total: 0, pct: 0 });
   const [length, setLength] = useState("standard");
+  const [enableSpecHitl, setEnableSpecHitl] = useState(false);
+  const [isAnonymous, setIsAnonymous] = useState(false);
+  const [extraForbiddenTerms, setExtraForbiddenTerms] = useState("");
+  const manualAnonymousRef = useRef(false);
   // 导出中标记按格式区分：DOCX / PDF 各自渲染 loading，避免点 DOCX 时 PDF 按钮转圈
   const [exportingType, setExportingType] = useState<"docx" | "pdf" | null>(
     null,
@@ -152,7 +173,50 @@ export default function FileGenDetailPage() {
 
   const project = detailData;
   const generating =
-    generationPhase !== "idle" || project?.status === "generating";
+    generationPhase !== "idle" ||
+    project?.status === "generating" ||
+    Boolean(project?.runningTask?.id);
+
+  // 招标解析自动识别到暗标条款时，默认勾选暗标模式（用户手动切换后尊重用户选择）
+  useEffect(() => {
+    if (!project || manualAnonymousRef.current) return;
+    if (typeof project.suggestedAnonymous === "boolean") {
+      setIsAnonymous(project.suggestedAnonymous);
+    }
+  }, [project]);
+
+  // 合并单条或批量 Agent 轨迹（同 taskId + stepKey 原地更新 running -> done）
+  const upsertAgentTrace = useCallback((incoming: AgentTraceItem) => {
+    if (!incoming?.stepKey) return;
+    setAgentTraces((prev) => {
+      const idx = prev.findIndex(
+        (item) =>
+          item.stepKey === incoming.stepKey &&
+          (item.taskId || 0) === (incoming.taskId || 0),
+      );
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...incoming };
+        return next;
+      }
+      return [...prev, incoming];
+    });
+  }, []);
+
+  // 页面加载或刷新时拉取持久化的 Agent 写作思考与取证轨迹（生成结束后也可随时展开回看）
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    void (async () => {
+      const rows = await fetchBidGenTraces(id);
+      if (!cancelled && rows.length > 0) {
+        setAgentTraces(rows);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
 
   // 进入详情页时自动折叠左侧栏，为编辑工作区留出空间；离开时恢复进入前状态。
   useEffect(() => {
@@ -263,12 +327,18 @@ export default function FileGenDetailPage() {
       partialTextRef.current.clear();
       pendingChapterNodesRef.current.clear();
       setStreamInfo(null);
+      setChapterStages({});
+      setPendingSpec(null);
+      setResumeSpecError(null);
       setPreviewDegraded(false);
       try {
         await fetchDetail();
       } catch {
         // 终态以服务端为准；下次详情轮询仍会恢复。
       }
+      void fetchBidGenTraces(id).then((rows) => {
+        if (rows.length > 0) setAgentTraces(rows);
+      });
       setDocEpoch((value) => value + 1);
       setDirty(false);
       setGenerationPhase("idle");
@@ -326,9 +396,11 @@ export default function FileGenDetailPage() {
       setGenerationPhase(
         task.status === "pending"
           ? "queued"
-          : task.status === "cancelling"
-            ? "stopping"
-            : "running",
+          : task.status === "awaiting_approval"
+            ? "awaiting_approval"
+            : task.status === "cancelling"
+              ? "stopping"
+              : "running",
       );
       setProgress({
         current: Number(task.completedCount || 0),
@@ -338,17 +410,28 @@ export default function FileGenDetailPage() {
       ensurePanelVisible();
       setPanelMode("pinned");
       setPanelCompact(false);
+      void fetchBidGenTraces(id, task.id).then((rows) => {
+        if (rows.length > 0) setAgentTraces(rows);
+      });
 
       streamCloseRef.current = subscribeGenerate(id, task.id, {
         onConnection: (state) => {
           setGenerationPhase((current) => {
-            if (current === "stopping" || current === "queued") return current;
+            if (
+              current === "stopping" ||
+              current === "queued" ||
+              current === "awaiting_approval"
+            ) {
+              return current;
+            }
             return state === "open" ? "running" : "reconnecting";
           });
         },
         onTaskState: (data) => {
           const status = String(data?.status || "");
           if (status === "pending") setGenerationPhase("queued");
+          else if (status === "awaiting_approval")
+            setGenerationPhase("awaiting_approval");
           else if (status === "cancelling") setGenerationPhase("stopping");
           else if (status === "running") setGenerationPhase("running");
           const current = Number(data?.current ?? data?.completedCount ?? 0);
@@ -359,9 +442,26 @@ export default function FileGenDetailPage() {
         onSnapshot: (data) => {
           const outlineId = Number(data?.currentOutlineId || 0);
           const partialText = String(data?.partialText || "");
+          if (data?.pendingSpec && Number(data.pendingSpec.outlineId) > 0) {
+            setPendingSpec(data.pendingSpec as SpecApprovalEvent);
+            setResumeSpecError(null);
+            setGenerationPhase("awaiting_approval");
+          }
+          if (outlineId > 0 && data?.stage) {
+            setChapterStages((prev) => ({
+              ...prev,
+              [outlineId]: {
+                stage: String(data.stage),
+                revision: Number(data.revision || 0),
+                message: String(data.stageMessage || ""),
+              },
+            }));
+          }
           if (outlineId > 0) {
             setGenerationPhase((current) =>
-              current === "stopping" ? current : "running",
+              current === "stopping" || current === "awaiting_approval"
+                ? current
+                : "running",
             );
             setStreamInfo({
               outlineId,
@@ -382,8 +482,6 @@ export default function FileGenDetailPage() {
               setDocEpoch((value) => value + 1);
               return;
             }
-            // 详情拉取未成功（含并发复用失败）：继续使用当前编辑器内容，
-            // 后续详情轮询仍会对账。
             editorRehydratingRef.current = false;
             editorReadyRef.current = true;
             if (outlineId > 0 && partialText) {
@@ -394,8 +492,51 @@ export default function FileGenDetailPage() {
         onChapterStart: (data) => {
           partialTextRef.current.set(data.outlineId, "");
           setStreamInfo({ outlineId: data.outlineId, title: data.title });
+          setPendingSpec(null);
+          setResumeSpecError(null);
           markOutlineStatus(data.outlineId, "generating");
           setGenerationPhase("running");
+        },
+        onChapterStage: (data) => {
+          if (!data?.outlineId) return;
+          setChapterStages((prev) => ({
+            ...prev,
+            [data.outlineId]: {
+              stage: data.stage,
+              revision: data.revision,
+              message: data.message,
+            },
+          }));
+          if (data.stage === "awaiting_approval") {
+            setGenerationPhase("awaiting_approval");
+          }
+        },
+        onChapterReset: (data) => {
+          if (!data?.outlineId) return;
+          partialTextRef.current.set(data.outlineId, "");
+          applyPartialText(data.outlineId, "");
+        },
+        onSpecApprovalRequired: (data) => {
+          if (!data?.outlineId) return;
+          setPendingSpec(data);
+          setResumeSpecError(null);
+          setGenerationPhase("awaiting_approval");
+          setStreamInfo({
+            outlineId: data.outlineId,
+            title: data.title || "当前章节",
+          });
+          setChapterStages((prev) => ({
+            ...prev,
+            [data.outlineId]: {
+              stage: "awaiting_approval",
+              revision: 0,
+              message: "等待确认本章写作要点与拟引用素材",
+            },
+          }));
+          editorRef.current?.findHeadingAndScroll(data.outlineId);
+        },
+        onAgentTrace: (trace) => {
+          upsertAgentTrace(trace);
         },
         onDelta: (data) => {
           const accumulated =
@@ -406,6 +547,15 @@ export default function FileGenDetailPage() {
         },
         onChapterDone: (data) => {
           partialTextRef.current.delete(data.outlineId);
+          setChapterStages((prev) => {
+            if (!prev[data.outlineId]) return prev;
+            const next = { ...prev };
+            delete next[data.outlineId];
+            return next;
+          });
+          setPendingSpec((prev) =>
+            prev?.outlineId === data.outlineId ? null : prev,
+          );
           const content =
             Array.isArray(data.json) && data.json.length > 1
               ? data.json.slice(1)
@@ -434,6 +584,12 @@ export default function FileGenDetailPage() {
         },
         onChapterError: (data) => {
           partialTextRef.current.delete(data.outlineId);
+          setChapterStages((prev) => {
+            if (!prev[data.outlineId]) return prev;
+            const next = { ...prev };
+            delete next[data.outlineId];
+            return next;
+          });
           markOutlineStatus(data.outlineId, "failed");
           toast({
             title: data.msg || "章节生成失败",
@@ -456,6 +612,7 @@ export default function FileGenDetailPage() {
       localOutline,
       markOutlineStatus,
       toast,
+      upsertAgentTrace,
     ],
   );
 
@@ -479,12 +636,27 @@ export default function FileGenDetailPage() {
       setGenerationPhase("queued");
       setProgress({ current: 0, total: 0, pct: 0 });
       const genLength = lengthOverride || length;
+      const forbiddenList = isAnonymous
+        ? extraForbiddenTerms
+            .split(/[,，、\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
       try {
         const task = await startGenerate(
           outlineIds
             ? "/api/zb/file-gen/generate/chapter"
             : "/api/zb/file-gen/generate/full",
-          { projectId: id, outlineIds, length: genLength, mode, instruction },
+          {
+            projectId: id,
+            outlineIds,
+            length: genLength,
+            mode,
+            instruction,
+            isAnonymous,
+            forbiddenTerms: forbiddenList,
+            enableSpecHitl,
+          },
         );
         connectGenerationTask(task);
         void fetchDetail();
@@ -515,10 +687,55 @@ export default function FileGenDetailPage() {
       saveNow,
       toast,
       length,
+      isAnonymous,
+      extraForbiddenTerms,
+      enableSpecHitl,
       id,
       connectGenerationTask,
       fetchDetail,
     ],
+  );
+
+  // 单章精写 spec_gate 人工确认提交：唤醒后台 Worker 沿用同一 SSE 流继续生成
+  const handleConfirmSpec = useCallback(
+    async (payload: {
+      points: SpecApprovalPoint[];
+      selectedMaterialIds: number[];
+      extraInstruction: string;
+    }) => {
+      if (!pendingSpec || resumingSpec) return;
+      const targetTaskId = pendingSpec.taskId || activeTaskIdRef.current;
+      if (!targetTaskId) return;
+      setResumingSpec(true);
+      setResumeSpecError(null);
+      try {
+        await resumeGenerationSpec({
+          projectId: id,
+          taskId: targetTaskId,
+          outlineId: pendingSpec.outlineId,
+          threadId: pendingSpec.threadId,
+          approved: true,
+          points: payload.points,
+          selectedMaterialIds: payload.selectedMaterialIds,
+          extraInstruction: payload.extraInstruction || undefined,
+        });
+        setPendingSpec(null);
+        setGenerationPhase("running");
+        setChapterStages((prev) => ({
+          ...prev,
+          [pendingSpec.outlineId]: {
+            stage: "writing",
+            revision: 0,
+            message: "已确认要点与素材，正在撰写正文",
+          },
+        }));
+      } catch (err: any) {
+        setResumeSpecError(err?.message || "提交确认失败，请重试");
+      } finally {
+        setResumingSpec(false);
+      }
+    },
+    [id, pendingSpec, resumingSpec],
   );
 
   // 大纲导航章节菜单回调：write 直接生成；rewrite/expand/condense 打开弹层
@@ -585,11 +802,10 @@ export default function FileGenDetailPage() {
     }
   }, [activeTaskId, fetchCancel, generationPhase, id, toast]);
 
-  // 页面刷新或重新进入详情时，根据数据库活动任务自动恢复订阅。
+  // 页面刷新或重新进入详情时，根据数据库活动任务自动恢复订阅与锁定态。
   useEffect(() => {
     const runningTask = project?.runningTask as GenerationTask | undefined;
     if (
-      project?.status === "generating" &&
       runningTask?.id &&
       runningTask.id !== terminalTaskRef.current &&
       runningTask.id !== activeTaskId
@@ -1303,6 +1519,7 @@ export default function FileGenDetailPage() {
                 activeId={activeOutlineId}
                 readOnly={generating}
                 searchable
+                chapterStages={chapterStages}
                 onChapterAiAction={handleChapterAiAction}
                 onMove={
                   project?.createType === "blank" ? moveOutline : undefined
@@ -1388,13 +1605,42 @@ export default function FileGenDetailPage() {
           )}
 
           {/* 中间编辑器 */}
-          <Box
+          <Flex
             ref={editorAreaRef}
+            direction="column"
             flex="1"
             minW={{ base: "100%", md: "560px" }}
+            minH={0}
             position="relative"
           >
-            <BidEditor
+            <AgentTracePanel
+              traces={agentTraces}
+              generating={generating}
+              projectStatus={project?.status}
+              lastError={project?.lastError}
+              completedChapterCount={
+                contentOutline.filter((n) => n.genStatus === "succeeded").length
+              }
+              totalChapterCount={contentOutline.length}
+              onResumeFromBreakpoint={() => handleGenerate()}
+              expanded={traceExpanded}
+              onToggleExpand={() => setTraceExpanded((v) => !v)}
+              activeOutlineId={streamInfo?.outlineId || activeOutlineId}
+              onJumpChapter={(oid) => {
+                setActiveOutlineId(oid);
+                editorRef.current?.findHeadingAndScroll(oid);
+              }}
+            />
+            {pendingSpec && (
+              <SpecApprovalBar
+                specEvent={pendingSpec}
+                submitting={resumingSpec}
+                errorMsg={resumeSpecError}
+                onConfirm={handleConfirmSpec}
+              />
+            )}
+            <Box flex="1" minH={0} position="relative">
+              <BidEditor
               ref={editorRef}
               contentKey={`bidgen-${id}-${docEpoch}`}
               contentJSON={docJSONObj || undefined}
@@ -1440,7 +1686,8 @@ export default function FileGenDetailPage() {
               onDirty={(d) => setDirty(d)}
               onOutlineSync={syncOutlineFromEditor}
             />
-          </Box>
+            </Box>
+          </Flex>
         </Flex>
 
         {/* 右侧浮动面板（置于滚动容器外，横向滚动时保持悬浮可见） */}
@@ -1471,16 +1718,63 @@ export default function FileGenDetailPage() {
               right={0}
               w="4px"
               h="full"
-              bg="primary.500"
-              opacity={isHovering ? 0.18 : 0.06}
+              bg={generating ? "gold.500" : "primary.500"}
+              opacity={isHovering ? 0.24 : generating ? 0.35 : 0.06}
               transition="opacity 0.25s ease, width 0.25s ease, box-shadow 0.25s ease"
               _hover={{
                 width: "8px",
-                opacity: 0.25,
+                opacity: 0.32,
                 boxShadow: "0 0 12px rgba(30,58,95,0.15)",
               }}
               borderRadius="2xl 0 0 2xl"
             />
+            {/* 写作中折叠状态提示标签 — 悬停或点击即可唤出功能面板 */}
+            {generating && !isHovering && (
+              <Flex
+                as="button"
+                type="button"
+                aria-label="展开生成进度面板"
+                position="absolute"
+                top="12px"
+                right="6px"
+                direction="column"
+                align="center"
+                gap={1}
+                px={1.5}
+                py={2}
+                bg="workbench.paper"
+                border="1px solid"
+                borderColor="gold.300"
+                borderRadius="xl"
+                boxShadow="md"
+                cursor="pointer"
+                onClick={() => {
+                  setPanelCompact(false);
+                  setPanelMode("pinned");
+                }}
+                _hover={{ bg: "gold.50", borderColor: "gold.400" }}
+                _focusVisible={{
+                  boxShadow: "0 0 0 2px var(--chakra-colors-primary-400)",
+                  outline: "none",
+                }}
+              >
+                <Box
+                  w="2"
+                  h="2"
+                  borderRadius="full"
+                  bg="gold.500"
+                  animation="pulse 1.2s infinite"
+                />
+                <Text
+                  fontSize="10px"
+                  fontWeight="700"
+                  color="primary.700"
+                  lineHeight="1"
+                >
+                  {progress.pct}%
+                </Text>
+              </Flex>
+            )}
           </Box>
         )}
         {/* 浮动面板本体 */}
@@ -1488,8 +1782,7 @@ export default function FileGenDetailPage() {
           {(panelMode === "pinned" ||
             panelMode === "floating" ||
             isHovering ||
-            panelCompact ||
-            generating) && (
+            panelCompact) && (
             <motion.div
               key="floating-panel"
               drag
@@ -1506,7 +1799,7 @@ export default function FileGenDetailPage() {
               }}
               style={{
                 position: "absolute",
-                top: 16,
+                top: 12,
                 right: 16,
                 zIndex: 10,
                 pointerEvents: "auto",
@@ -1517,14 +1810,14 @@ export default function FileGenDetailPage() {
               }}
               onMouseLeave={() => {
                 // floating mode: collapse after 200ms delay (skip in compact mode)
-                if (!generating && panelMode === "floating" && !panelCompact) {
+                if (panelMode === "floating" && !panelCompact) {
                   hoverTimerRef.current = setTimeout(() => {
                     setPanelMode("collapsed");
                     setIsHovering(false);
                   }, 200);
                 }
                 // collapsed mode (hover-reveal): re-hide after delay
-                if (!generating && panelMode === "collapsed") {
+                if (panelMode === "collapsed") {
                   hoverTimerRef.current = setTimeout(
                     () => setIsHovering(false),
                     200,
@@ -1538,8 +1831,27 @@ export default function FileGenDetailPage() {
                 previewDegraded={previewDegraded}
                 progress={progress}
                 streamTitle={streamInfo?.title}
+                streamStageText={
+                  streamInfo?.outlineId
+                    ? chapterStages[streamInfo.outlineId]?.message
+                    : undefined
+                }
+                traceCount={agentTraces.length}
+                traceExpanded={traceExpanded}
+                onToggleTracePanel={() => setTraceExpanded((v) => !v)}
                 length={length}
                 onLengthChange={setLength}
+                enableSpecHitl={enableSpecHitl}
+                onEnableSpecHitlChange={setEnableSpecHitl}
+                isAnonymous={isAnonymous}
+                suggestedAnonymous={project?.suggestedAnonymous}
+                companyName={project?.companyName}
+                onIsAnonymousChange={(v) => {
+                  manualAnonymousRef.current = true;
+                  setIsAnonymous(v);
+                }}
+                extraForbiddenTerms={extraForbiddenTerms}
+                onExtraForbiddenTermsChange={setExtraForbiddenTerms}
                 onGenerateAll={() => handleGenerate()}
                 onCancel={handleCancel}
                 onExportDocx={exportDocx}
@@ -1560,6 +1872,7 @@ export default function FileGenDetailPage() {
                   setPanelMode((m) => (m === "pinned" ? "floating" : "pinned"))
                 }
                 onCollapse={() => {
+                  setPanelCompact(false);
                   setPanelMode("collapsed");
                   setIsHovering(false);
                 }}
@@ -1569,8 +1882,13 @@ export default function FileGenDetailPage() {
                   setPanelCompact((c) => !c);
                 }}
                 dragControls={dragControls}
-                canCollapse={panelMode !== "pinned" && !panelCompact}
+                canCollapse={!panelCompact}
                 activeChapter={activeChapter}
+                projectStatus={project?.status}
+                completedChapterCount={
+                  contentOutline.filter((n) => n.genStatus === "succeeded").length
+                }
+                totalChapterCount={contentOutline.length}
                 activeChapterHasChildren={activeChapterHasChildren}
                 onChapterAiAction={handlePanelChapterAction}
               />

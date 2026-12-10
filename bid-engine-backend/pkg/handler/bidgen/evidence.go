@@ -4,26 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 
-	"github.com/gin-gonic/gin"
+	"gorm.io/gorm/clause"
 
 	"bid-engine/pkg/db/model"
-	"bid-engine/pkg/repo/material"
-	"bid-engine/pkg/service/biddoc"
+	"bid-engine/pkg/repo/agentclient"
 )
 
-// ── 证据包：写作时允许引用的全部事实来源 ────────────────────────
-//
-// 改造前每章都会收到“全部 active 招标事实”，既不精准又稀释注意力；
-// 现在按章节组装证据包，并用 C/F/S/M 编号让模型可引用、服务端可校验。
-
-type evidenceClause struct {
-	Ref     string
-	Title   string
-	Content string
-}
+// scoringFieldKey 招标解析产出的评分标准固定字段
+const scoringFieldKey = "scoring_criteria_table"
 
 type evidenceFact struct {
 	Ref   string
@@ -49,7 +39,7 @@ type materialImage struct {
 	Desc      string
 }
 
-// materialCard 素材卡片：写作时真正注入的内容，而不只是素材名称
+// materialCard 渲染章节图片与业绩表所需的素材卡片（由 bid-agent pgvector 检索结果转换）
 type materialCard struct {
 	Ref    string
 	ID     int64
@@ -62,28 +52,14 @@ type materialCard struct {
 	Images []materialImage
 }
 
-// chapterEvidence 单章证据包
+// chapterEvidence 供 renderChapter 渲染 [[图:Mx]] / [[表:评分]] / [[表:业绩]] 使用的轻结构
 type chapterEvidence struct {
-	Clauses   []evidenceClause
-	Facts     []evidenceFact
-	Scoring   []scoringRow
-	Materials []materialCard
-	AllTitles []string
-
-	clauseBy   map[string]evidenceClause
-	scoringBy  map[string]scoringRow
+	Scoring    []scoringRow
+	Materials  []materialCard
 	materialBy map[string]materialCard
 }
 
 func (e *chapterEvidence) reindex() {
-	e.clauseBy = make(map[string]evidenceClause, len(e.Clauses))
-	for _, item := range e.Clauses {
-		e.clauseBy[item.Ref] = item
-	}
-	e.scoringBy = make(map[string]scoringRow, len(e.Scoring))
-	for _, item := range e.Scoring {
-		e.scoringBy[item.Ref] = item
-	}
 	e.materialBy = make(map[string]materialCard, len(e.Materials))
 	for _, item := range e.Materials {
 		e.materialBy[item.Ref] = item
@@ -98,132 +74,7 @@ func (e *chapterEvidence) material(ref string) (materialCard, bool) {
 	return card, ok
 }
 
-func (e *chapterEvidence) scoringRows(refs []string) []scoringRow {
-	if e == nil {
-		return nil
-	}
-	if len(refs) == 0 {
-		return e.Scoring
-	}
-	result := make([]scoringRow, 0, len(refs))
-	for _, ref := range refs {
-		if row, ok := e.scoringBy[ref]; ok {
-			result = append(result, row)
-		}
-	}
-	return result
-}
-
-// render 生成写入 prompt 的证据清单文本。
-func (e *chapterEvidence) render() string {
-	if e == nil {
-		return ""
-	}
-	var sections []string
-
-	if len(e.Clauses) > 0 {
-		lines := make([]string, 0, len(e.Clauses))
-		for _, clause := range e.Clauses {
-			lines = append(lines, fmt.Sprintf("[%s] %s：%s", clause.Ref, clause.Title, clause.Content))
-		}
-		sections = append(sections, "【招标要求证据】\n"+strings.Join(lines, "\n"))
-	}
-	if len(e.Facts) > 0 {
-		lines := make([]string, 0, len(e.Facts))
-		for _, fact := range e.Facts {
-			lines = append(lines, fmt.Sprintf("[%s] %s：%s", fact.Ref, fact.Name, fact.Value))
-		}
-		sections = append(sections, "【招标关键事实】\n"+strings.Join(lines, "\n"))
-	}
-	if len(e.Scoring) > 0 {
-		lines := make([]string, 0, len(e.Scoring))
-		for _, row := range e.Scoring {
-			parts := []string{fmt.Sprintf("[%s] 评分项：%s", row.Ref, row.Item)}
-			if row.Score != "" {
-				parts = append(parts, "分值："+row.Score)
-			}
-			if row.Standard != "" {
-				parts = append(parts, "评分标准："+row.Standard)
-			}
-			if row.Response != "" {
-				parts = append(parts, "响应要求："+row.Response)
-			}
-			lines = append(lines, strings.Join(parts, "；"))
-		}
-		sections = append(sections, "【评分标准表条目】\n"+strings.Join(lines, "\n"))
-	}
-	if len(e.Materials) > 0 {
-		lines := make([]string, 0, len(e.Materials))
-		for _, card := range e.Materials {
-			lines = append(lines, renderMaterialCard(card))
-		}
-		sections = append(sections, "【企业素材卡片】\n"+strings.Join(lines, "\n"))
-	}
-	return strings.Join(sections, "\n\n")
-}
-
-func renderMaterialCard(card materialCard) string {
-	parts := []string{fmt.Sprintf("[%s]（%s）%s", card.Ref, materialTypeLabel(card.Type), card.Name)}
-	if card.Desc != "" {
-		parts = append(parts, "描述："+card.Desc)
-	}
-	if len(card.Labels) > 0 {
-		parts = append(parts, "标签："+strings.Join(card.Labels, "、"))
-	}
-	if len(card.Fields) > 0 {
-		keys := make([]string, 0, len(card.Fields))
-		for key := range card.Fields {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		fieldParts := make([]string, 0, len(keys))
-		for _, key := range keys {
-			if value := strings.TrimSpace(card.Fields[key]); value != "" {
-				fieldParts = append(fieldParts, key+"="+value)
-			}
-		}
-		if len(fieldParts) > 0 {
-			parts = append(parts, "结构化信息："+strings.Join(fieldParts, "；"))
-		}
-	}
-	if card.OCR != "" {
-		parts = append(parts, "原文摘录："+card.OCR)
-	}
-	if len(card.Images) > 0 {
-		captions := make([]string, 0, len(card.Images))
-		for _, image := range card.Images {
-			caption := strings.TrimSpace(image.Name)
-			if caption == "" {
-				caption = strings.TrimSpace(image.Desc)
-			}
-			if caption == "" {
-				caption = "证明材料图片"
-			}
-			captions = append(captions, caption)
-		}
-		parts = append(parts, fmt.Sprintf("可用图片 %d 张（%s）；需要在正文中展示时，另起一行输出占位标记 [[图:%s]]",
-			len(card.Images), strings.Join(captions, "、"), card.Ref))
-	}
-	return "· " + strings.Join(parts, " | ")
-}
-
-func materialTypeLabel(materialType string) string {
-	switch materialType {
-	case "qualification":
-		return "资质"
-	case "performance":
-		return "业绩"
-	case "template":
-		return "模板"
-	default:
-		return materialType
-	}
-}
-
-// ── 证据组装 ────────────────────────────────────────────────────
-
-// bidFactWhitelist 进入正文写作的招标事实白名单：只保留写作真正需要、
-// 且必须全篇口径一致的关键事实，避免把全部字段广播到每一章。
+// bidFactWhitelist 进入正文写作的招标事实白名单（全篇全局事实 F1..Fn）
 var bidFactWhitelist = map[string]bool{
 	"project_name":         true,
 	"project_number":       true,
@@ -237,211 +88,38 @@ var bidFactWhitelist = map[string]bool{
 	"procurement_method":   true,
 }
 
-// buildChapterEvidence 组装单章证据包。
-func (s *svcImpl) buildChapterEvidence(ctx context.Context, proj *model.BidGenProject, node *model.BidGenOutline, ordered []*model.BidGenOutline, spec *chapterSpec) *chapterEvidence {
-	ev := &chapterEvidence{}
-
-	// 全篇章节标题：让模型知道别处已经写了什么，避免跨章重复
-	for _, item := range ordered {
-		if biddoc.IsDocumentRoot(item) {
-			continue
-		}
-		ev.AllTitles = append(ev.AllTitles, fmt.Sprintf("%s %s", levelPrefix(item.Level), item.Title))
+// loadGlobalFacts 读取项目全局基础事实（F1..Fn），透传给 bid-agent 父图。
+func (s *svcImpl) loadGlobalFacts(ctx context.Context, proj *model.BidGenProject) []evidenceFact {
+	snapshot := s.projectSnapshot(ctx, proj)
+	if snapshot == nil {
+		return nil
 	}
-
-	// 1. 关联条款：优先用大纲的 clause_ids，为空则按标题关键词召回
-	clauses := s.chapterClauses(ctx, proj, node)
-	for i, clause := range clauses {
-		if clause == nil {
+	fieldByID := make(map[int64]*model.BidAnalysisV3Field, len(snapshot.Fields))
+	for _, field := range snapshot.Fields {
+		fieldByID[field.ID] = field
+	}
+	facts := make([]evidenceFact, 0, len(bidFactWhitelist))
+	seenKey := make(map[string]bool, len(bidFactWhitelist))
+	for _, value := range snapshot.FieldValues {
+		if value.ValueStatus != "active" && value.ValueStatus != "suggestion" {
 			continue
 		}
-		ev.Clauses = append(ev.Clauses, evidenceClause{
-			Ref:     fmt.Sprintf("C%d", i+1),
-			Title:   strings.TrimSpace(clause.Title),
-			Content: truncateRunes(strings.TrimSpace(clause.Content), 600),
+		field := fieldByID[value.FieldID]
+		if field == nil || !bidFactWhitelist[field.FieldKey] || seenKey[field.FieldKey] {
+			continue
+		}
+		text := truncateRunes(strings.TrimSpace(value.DisplayValue), 300)
+		if text == "" {
+			continue
+		}
+		seenKey[field.FieldKey] = true
+		facts = append(facts, evidenceFact{
+			Ref:   fmt.Sprintf("F%d", len(facts)+1),
+			Name:  strings.TrimSpace(field.DisplayName),
+			Value: text,
 		})
 	}
-
-	// 2. 关键事实（白名单）
-	snapshot := s.projectSnapshot(ctx, proj)
-	if snapshot != nil {
-		fieldByID := make(map[int64]*model.BidAnalysisV3Field, len(snapshot.Fields))
-		for _, field := range snapshot.Fields {
-			fieldByID[field.ID] = field
-		}
-		for _, value := range snapshot.FieldValues {
-			if value.ValueStatus != "active" && value.ValueStatus != "suggestion" {
-				continue
-			}
-			field := fieldByID[value.FieldID]
-			if field == nil || !bidFactWhitelist[field.FieldKey] {
-				continue
-			}
-			text := truncateRunes(strings.TrimSpace(value.DisplayValue), 300)
-			if text == "" {
-				continue
-			}
-			ev.Facts = append(ev.Facts, evidenceFact{
-				Ref:   fmt.Sprintf("F%d", len(ev.Facts)+1),
-				Name:  strings.TrimSpace(field.DisplayName),
-				Value: text,
-			})
-		}
-	}
-
-	// 3. 评分标准表条目：规格已分配评分项时只带分配到的条目；
-	//    未分配（或尚无规格）时带全表，保证模型仍能逐条响应。
-	allScoring := s.loadScoringRows(ctx, proj)
-	if len(allScoring) > 0 {
-		if spec != nil && len(spec.ScoringRefs) > 0 {
-			ev.Scoring = filterScoringRows(allScoring, spec.ScoringRefs)
-		} else {
-			ev.Scoring = allScoring
-		}
-	}
-
-	// 4. 素材卡片
-	ev.Materials = s.chapterMaterialCards(ctx, proj, node, spec)
-	ev.reindex()
-
-	// 回填规格中素材引用对应的真实素材 ID（供写回 outline.material_ids）
-	if spec != nil {
-		for _, ref := range spec.MaterialRefs {
-			if card, ok := ev.material(ref); ok && !containsInt64(spec.MaterialIDs, card.ID) {
-				spec.MaterialIDs = append(spec.MaterialIDs, card.ID)
-			}
-		}
-	}
-	return ev
-}
-
-func filterScoringRows(all []scoringRow, refs []string) []scoringRow {
-	selected := make(map[string]bool, len(refs))
-	for _, ref := range refs {
-		selected[ref] = true
-	}
-	result := make([]scoringRow, 0, len(refs))
-	for _, row := range all {
-		if selected[row.Ref] {
-			result = append(result, row)
-		}
-	}
-	return result
-}
-
-func levelPrefix(level int32) string {
-	switch level {
-	case 1:
-		return "一级"
-	case 2:
-		return "二级"
-	case 3:
-		return "三级"
-	default:
-		return "四级"
-	}
-}
-
-func containsInt64(values []int64, target int64) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
-}
-
-// chapterClauses 章节关联条款：clause_ids 优先，缺失时按标题关键词召回。
-func (s *svcImpl) chapterClauses(ctx context.Context, proj *model.BidGenProject, node *model.BidGenOutline) []*model.BidAnalysisV3Clause {
-	var pool []*model.BidAnalysisV3Clause
-	if proj.TenderProjectID > 0 {
-		if clauses, err := s.analysisSvc.Clauses(ctx, proj.TenderProjectID); err == nil {
-			pool = clauses
-		}
-	}
-	if len(pool) == 0 {
-		if snapshot := s.projectSnapshot(ctx, proj); snapshot != nil {
-			pool = snapshot.Clauses
-		}
-	}
-	if len(pool) == 0 {
-		return nil
-	}
-
-	var clauseIDs []int64
-	if node.ClauseIds != "" {
-		_ = json.Unmarshal([]byte(node.ClauseIds), &clauseIDs)
-	}
-	if len(clauseIDs) > 0 {
-		byID := make(map[int64]*model.BidAnalysisV3Clause, len(pool))
-		for _, clause := range pool {
-			byID[clause.ID] = clause
-		}
-		result := make([]*model.BidAnalysisV3Clause, 0, len(clauseIDs))
-		for _, id := range clauseIDs {
-			if clause := byID[id]; clause != nil {
-				result = append(result, clause)
-			}
-		}
-		if len(result) > 0 {
-			return limitClauses(result, 6)
-		}
-	}
-
-	keywords := chapterKeywords(node.Title)
-	if len(keywords) == 0 {
-		return nil
-	}
-	type scored struct {
-		clause *model.BidAnalysisV3Clause
-		score  int
-	}
-	candidates := make([]scored, 0, len(pool))
-	for _, clause := range pool {
-		if clause == nil {
-			continue
-		}
-		haystack := clause.Title + clause.Content
-		score := 0
-		for _, keyword := range keywords {
-			if strings.Contains(haystack, keyword) {
-				score++
-			}
-		}
-		if score == 0 {
-			continue
-		}
-		switch clause.Importance {
-		case "critical":
-			score += 3
-		case "high":
-			score += 2
-		case "medium":
-			score++
-		}
-		candidates = append(candidates, scored{clause: clause, score: score})
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].score != candidates[j].score {
-			return candidates[i].score > candidates[j].score
-		}
-		return candidates[i].clause.ID < candidates[j].clause.ID
-	})
-	result := make([]*model.BidAnalysisV3Clause, 0, len(candidates))
-	for _, item := range candidates {
-		result = append(result, item.clause)
-		if len(result) >= 6 {
-			break
-		}
-	}
-	return result
-}
-
-func limitClauses(clauses []*model.BidAnalysisV3Clause, limit int) []*model.BidAnalysisV3Clause {
-	if len(clauses) > limit {
-		return clauses[:limit]
-	}
-	return clauses
+	return facts
 }
 
 // projectSnapshot 读取项目来源快照；失败时返回 nil 并降级。
@@ -456,7 +134,7 @@ func (s *svcImpl) projectSnapshot(ctx context.Context, proj *model.BidGenProject
 	return snapshot
 }
 
-// loadScoringRows 读取招标解析产出的“评分标准与评分办法”结构化表格。
+// loadScoringRows 读取招标解析产出的“评分标准与评分办法”结构化全量表格（S1..Sn）。
 func (s *svcImpl) loadScoringRows(ctx context.Context, proj *model.BidGenProject) []scoringRow {
 	if proj == nil || proj.TenderProjectID <= 0 {
 		return nil
@@ -487,8 +165,6 @@ func (s *svcImpl) loadScoringRows(ctx context.Context, proj *model.BidGenProject
 		return nil
 	}
 
-	// 优先使用模型整理的 Markdown 表格：它按评标口径归纳过，文本干净且列名明确；
-	// 源表解析结果（normalized_value_json）常因 OCR 出现单元格截断与列错位，仅作兜底。
 	rows := parsePipeTable(row.DisplayValue)
 	if len(rows) < 2 {
 		rows = rowsFromNormalizedJSON(row.NormalizedValueJSON)
@@ -572,146 +248,175 @@ func mapScoringRows(rows [][]string) []scoringRow {
 	return result
 }
 
-// ── 素材卡片 ────────────────────────────────────────────────────
-
-// chapterMaterialCards 本章候选素材卡片。
-// 顺序必须稳定：先按章节标题关键词召回（写作规格生成时模型看到的编号），
-// 再追加“规格已选中但未召回”的素材，保证两次组装之间 M1..Mn 与真实素材一一对应。
-func (s *svcImpl) chapterMaterialCards(ctx context.Context, proj *model.BidGenProject, node *model.BidGenOutline, spec *chapterSpec) []materialCard {
-	ac := newGinCtx(ctx, proj.UserID)
-	seen := make(map[int64]bool)
-	var cards []materialCard
-
-	add := func(id int64) {
-		if id <= 0 || seen[id] || len(cards) >= 10 {
-			return
-		}
-		seen[id] = true
-		card := s.loadMaterialCard(ac, proj.UserID, id)
-		if card == nil {
-			return
-		}
-		cards = append(cards, *card)
+// detectProjectAnonymousHint 自动探测招标解析条款/事实中是否包含“暗标”要求。
+func (s *svcImpl) detectProjectAnonymousHint(ctx context.Context, proj *model.BidGenProject) bool {
+	if proj == nil {
+		return false
 	}
-
-	keywords := chapterKeywords(node.Title)
-	if len(keywords) > 0 {
-		searchTerm := strings.Join(keywords, " ")
-		for _, materialType := range []string{"qualification", "performance"} {
-			results, _, err := s.mat.ListMaterials(ctx, material.ListParam{
-				Type: materialType, Keyword: searchTerm, PageNum: 1, PageSize: 4, AuthUserID: proj.UserID,
-			})
-			if err != nil {
+	snapshot := s.projectSnapshot(ctx, proj)
+	if snapshot != nil {
+		for _, cl := range snapshot.Clauses {
+			if cl == nil {
 				continue
 			}
-			for _, item := range results {
-				if item == nil {
-					continue
-				}
-				add(item.ID)
+			if containsAnonymousSignal(cl.Title) || containsAnonymousSignal(cl.Content) {
+				return true
 			}
 		}
-	}
-
-	// 规格已选中但关键词未召回到的素材，追加在候选之后（编号稳定）
-	for _, id := range specMaterialIDList(spec) {
-		add(id)
-	}
-
-	for i := range cards {
-		cards[i].Ref = fmt.Sprintf("M%d", i+1)
-	}
-	return cards
-}
-
-func specMaterialIDList(spec *chapterSpec) []int64 {
-	if spec == nil {
-		return nil
-	}
-	return spec.MaterialIDs
-}
-
-// loadMaterialCard 聚合单个素材的卡片内容：标题 + 描述 + OCR 结构化信息 + 图片。
-func (s *svcImpl) loadMaterialCard(ac *gin.Context, userID, materialID int64) *materialCard {
-	summary, err := s.mat.LookupMaterialForUser(ac.Request.Context(), userID, materialID)
-	if err != nil || summary == nil {
-		return nil
-	}
-	card := &materialCard{
-		ID:   summary.ID,
-		Type: summary.Type,
-		Name: strings.TrimSpace(summary.Name),
-		Desc: truncateRunes(strings.TrimSpace(summary.Description), 300),
-	}
-	if card.Name == "" {
-		return nil
-	}
-
-	if ocrResults, ocrErr := s.mat.GetOcrResultByMaterialID(ac, materialID); ocrErr == nil {
-		for _, result := range ocrResults {
-			if result == nil {
+		for _, fv := range snapshot.FieldValues {
+			if fv == nil {
 				continue
 			}
-			if card.Fields == nil && strings.TrimSpace(result.StructuredFields) != "" {
-				fields := map[string]any{}
-				if json.Unmarshal([]byte(result.StructuredFields), &fields) == nil {
-					card.Fields = flattenMaterialFields(fields)
-				}
-			}
-			if len(card.Labels) == 0 && strings.TrimSpace(result.Labels) != "" {
-				for _, label := range strings.Split(result.Labels, ",") {
-					if trimmed := strings.TrimSpace(label); trimmed != "" {
-						card.Labels = append(card.Labels, trimmed)
-					}
-				}
-			}
-			if card.OCR == "" && strings.TrimSpace(result.OcrRawText) != "" {
-				card.OCR = truncateRunes(compactWhitespace(result.OcrRawText), 400)
+			if containsAnonymousSignal(fv.DisplayValue) {
+				return true
 			}
 		}
 	}
+	if proj.TenderProjectID > 0 {
+		if clauses, err := s.analysisSvc.Clauses(ctx, proj.TenderProjectID); err == nil {
+			for _, cl := range clauses {
+				if cl != nil && (containsAnonymousSignal(cl.Title) || containsAnonymousSignal(cl.Content)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
 
-	if images, imageErr := s.mat.ListMaterialImages(ac, materialID); imageErr == nil {
-		for _, image := range images {
-			if image == nil || strings.TrimSpace(image.ObjectKey) == "" {
+func containsAnonymousSignal(text string) bool {
+	if text == "" {
+		return false
+	}
+	if strings.Contains(text, "非暗标") || strings.Contains(text, "不采用暗标") || strings.Contains(text, "不适用暗标") {
+		return false
+	}
+	return strings.Contains(text, "暗标") || strings.Contains(text, "技术暗标") || strings.Contains(text, "盲评")
+}
+
+// resolveAnonymousAndForbiddenTerms 解析最终暗标开关与企业违禁词列表。
+func (s *svcImpl) resolveAnonymousAndForbiddenTerms(
+	ctx context.Context,
+	proj *model.BidGenProject,
+	explicitAnonymous *bool,
+	extraTerms []string,
+) (bool, []string) {
+	isAnonymous := false
+	if explicitAnonymous != nil {
+		isAnonymous = *explicitAnonymous
+	} else {
+		isAnonymous = s.detectProjectAnonymousHint(ctx, proj)
+	}
+	if !isAnonymous {
+		return false, nil
+	}
+
+	seen := make(map[string]bool)
+	var terms []string
+	addTerm := func(raw string) {
+		t := strings.TrimSpace(raw)
+		if len([]rune(t)) < 2 {
+			return
+		}
+		lower := strings.ToLower(t)
+		if seen[lower] {
+			return
+		}
+		seen[lower] = true
+		terms = append(terms, t)
+	}
+
+	if proj != nil && proj.UserCompanyID > 0 {
+		ac := newGinCtx(ctx, proj.UserID)
+		if companyName, err := s.mat.GetCompanyName(ac, proj.UserCompanyID); err == nil {
+			name := strings.TrimSpace(companyName)
+			if name != "" {
+				addTerm(name)
+				for _, derived := range deriveCompanyShortNames(name) {
+					addTerm(derived)
+				}
+			}
+		}
+	}
+	for _, extra := range extraTerms {
+		addTerm(extra)
+	}
+	return true, terms
+}
+
+// deriveCompanyShortNames 从企业全称推导常见简称/字号，提升暗标违禁词拦截覆盖率。
+func deriveCompanyShortNames(fullName string) []string {
+	cleaned := strings.TrimSpace(fullName)
+	if len([]rune(cleaned)) < 4 {
+		return nil
+	}
+	suffixes := []string{
+		"股份有限公司",
+		"有限责任公司",
+		"集团有限公司",
+		"科技有限公司",
+		"信息技术有限公司",
+		"信息科技有限公司",
+		"工程有限公司",
+		"有限公司",
+		"集团",
+	}
+	var out []string
+	for _, suf := range suffixes {
+		if strings.HasSuffix(cleaned, suf) {
+			trimmed := strings.TrimSpace(strings.TrimSuffix(cleaned, suf))
+			if len([]rune(trimmed)) >= 2 {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
+}
+
+// buildChapterEvidenceFromAgent 将 bid-agent 返回的素材与评分行映射为 renderChapter 所需的 chapterEvidence。
+func buildChapterEvidenceFromAgent(
+	allScoring []scoringRow,
+	scoringRefs []string,
+	agentMaterials []agentclient.BidGenMaterialCard,
+) *chapterEvidence {
+	ev := &chapterEvidence{}
+	if len(scoringRefs) > 0 {
+		refSet := make(map[string]bool, len(scoringRefs))
+		for _, r := range scoringRefs {
+			refSet[strings.ToUpper(strings.TrimSpace(r))] = true
+		}
+		for _, row := range allScoring {
+			if refSet[strings.ToUpper(row.Ref)] {
+				ev.Scoring = append(ev.Scoring, row)
+			}
+		}
+	}
+	for _, m := range agentMaterials {
+		card := materialCard{
+			Ref:    strings.ToUpper(strings.TrimSpace(m.Ref)),
+			ID:     m.MaterialID,
+			Type:   m.MaterialType,
+			Name:   strings.TrimSpace(m.Name),
+			Desc:   strings.TrimSpace(m.Description),
+			Fields: flattenAgentMaterialFields(m.StructuredJSON),
+			Labels: m.Labels,
+			OCR:    m.OCRText,
+		}
+		for _, img := range m.ImageMeta {
+			if strings.TrimSpace(img.ObjectKey) == "" {
 				continue
 			}
 			card.Images = append(card.Images, materialImage{
-				ID:        image.ID,
-				ObjectKey: strings.TrimSpace(image.ObjectKey),
-				Name:      strings.TrimSpace(image.Name),
-				Desc:      truncateRunes(strings.TrimSpace(image.Description), 120),
+				ID:        img.ImageID,
+				ObjectKey: strings.TrimSpace(img.ObjectKey),
+				Name:      strings.TrimSpace(img.Name),
+				Desc:      strings.TrimSpace(img.Description),
 			})
-			if len(card.Images) >= 4 {
-				break
-			}
 		}
+		ev.Materials = append(ev.Materials, card)
 	}
-	return card
-}
-
-// flattenMaterialFields 把 OCR 结构化字段压平为“可读键 → 文本值”，仅保留有值的标量。
-func flattenMaterialFields(fields map[string]any) map[string]string {
-	result := make(map[string]string)
-	for key, raw := range fields {
-		if raw == nil {
-			continue
-		}
-		switch typed := raw.(type) {
-		case string:
-			if value := strings.TrimSpace(typed); value != "" {
-				result[materialFieldLabel(key)] = truncateRunes(value, 200)
-			}
-		case float64:
-			result[materialFieldLabel(key)] = strings.TrimSpace(fmt.Sprintf("%v", typed))
-		case bool:
-			result[materialFieldLabel(key)] = fmt.Sprintf("%v", typed)
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
+	ev.reindex()
+	return ev
 }
 
 var materialFieldLabels = map[string]string{
@@ -729,41 +434,107 @@ var materialFieldLabels = map[string]string{
 	"summary":           "项目概况",
 }
 
-func materialFieldLabel(key string) string {
-	if label, ok := materialFieldLabels[key]; ok {
-		return label
-	}
-	return key
-}
-
-func compactWhitespace(value string) string {
-	return strings.Join(strings.Fields(value), " ")
-}
-
-// chapterKeywords 从标题提取检索关键词（去掉章节编号噪声后按词切分）。
-func chapterKeywords(title string) []string {
-	cleaned := strings.TrimSpace(title)
-	replacer := strings.NewReplacer(
-		"第", " ", "章", " ", "节", " ",
-		"（", " ", "）", " ", "(", " ", ")", " ",
-		"、", " ", "，", " ", ",", " ", "：", " ", ":", " ",
-	)
-	cleaned = replacer.Replace(cleaned)
-	parts := strings.Fields(cleaned)
-	keywords := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if len([]rune(part)) < 2 {
-			continue
-		}
-		keywords = append(keywords, part)
-	}
-	if len(keywords) == 0 {
+func flattenAgentMaterialFields(fields map[string]any) map[string]string {
+	if len(fields) == 0 {
 		return nil
 	}
-	if len(keywords) > 4 {
-		keywords = keywords[:4]
+	result := make(map[string]string, len(fields))
+	for key, raw := range fields {
+		if raw == nil {
+			continue
+		}
+		label := key
+		if mapped, ok := materialFieldLabels[key]; ok {
+			label = mapped
+		}
+		switch typed := raw.(type) {
+		case string:
+			if value := strings.TrimSpace(typed); value != "" {
+				result[label] = truncateRunes(value, 200)
+			}
+		case float64:
+			result[label] = strings.TrimSpace(fmt.Sprintf("%v", typed))
+		case bool:
+			result[label] = fmt.Sprintf("%v", typed)
+		}
 	}
-	return keywords
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+// saveAgentChapterSpec 将 bid-agent 产出的新写作规格与语义级覆盖明细持久化到 bid_gen_chapter_spec。
+func (s *svcImpl) saveAgentChapterSpec(
+	ctx context.Context,
+	proj *model.BidGenProject,
+	outlineID, taskID int64,
+	targetWords int,
+	specMap map[string]any,
+	scoringRows []scoringRow,
+	figures []chapterFigure,
+	coverage []map[string]any,
+	modelName string,
+) error {
+	db := s.repo.DB()
+	if db == nil || proj == nil {
+		return nil
+	}
+	pointsJSON := marshalJSONFallback(specMap["points"], "[]")
+	tablesJSON := marshalJSONFallback(specMap["tables"], "[]")
+	scoringJSON := marshalJSONFallback(scoringRows, "[]")
+	figuresJSON := marshalJSONFallback(figures, "[]")
+	evidenceJSON := marshalJSONFallback(map[string]any{
+		"scoring_refs":  specMap["scoring_refs"],
+		"material_refs": specMap["material_refs"],
+		"material_ids":  specMap["material_ids"],
+	}, "{}")
+	coverageJSON := marshalJSONFallback(coverage, "[]")
+
+	record := &model.BidGenChapterSpec{
+		ProjectID:    proj.ID,
+		OutlineID:    outlineID,
+		GenTaskID:    taskID,
+		TargetWords:  int32(targetWords),
+		PointsJSON:   pointsJSON,
+		EvidenceJSON: evidenceJSON,
+		TablesJSON:   tablesJSON,
+		FiguresJSON:  figuresJSON,
+		ScoringJSON:  scoringJSON,
+		CoverageJSON: coverageJSON,
+		Model:        modelName,
+	}
+	return db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "project_id"}, {Name: "outline_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"gen_task_id", "target_words", "points_json", "evidence_json",
+			"tables_json", "figures_json", "scoring_json", "coverage_json", "model", "updated_at",
+		}),
+	}).Create(record).Error
+}
+
+func marshalJSONFallback(value any, fallback string) string {
+	if value == nil {
+		return fallback
+	}
+	b, err := json.Marshal(value)
+	if err != nil || len(b) == 0 || string(b) == "null" {
+		return fallback
+	}
+	return string(b)
+}
+
+func levelPrefix(level int32) string {
+	switch level {
+	case 1:
+		return "一级"
+	case 2:
+		return "二级"
+	case 3:
+		return "三级"
+	default:
+		return "四级"
+	}
 }
 
 func truncateRunes(value string, limit int) string {

@@ -80,6 +80,8 @@ export interface BidGenProjectDetail {
   docHtml: string;
   outline: BidGenOutlineNode[];
   runningTask?: BidGenTaskResp;
+  suggestedAnonymous?: boolean;
+  companyName?: string;
   lastError: string;
   createdTime: number;
   updatedTime: number;

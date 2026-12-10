@@ -408,6 +408,7 @@ func (s *svcImpl) PageListProject(c *gin.Context) {
 		projIDs = append(projIDs, p.ID)
 	}
 	countMap, _ := s.repo.CountOutlineByProjectIDs(c, projIDs)
+	activeTaskMap, _ := s.repo.GetActiveTasksByProjectIDs(c, projIDs)
 	for _, p := range records {
 		item := entity.BidGenProjectItemResp{
 			ID:              p.ID,
@@ -421,6 +422,15 @@ func (s *svcImpl) PageListProject(c *gin.Context) {
 			ReviewProjectID: p.ReviewProjectID,
 			CreatedTime:     p.CreatedAt.Unix(),
 			UpdatedTime:     p.UpdatedAt.Unix(),
+		}
+		// 以真实活动任务为准：只要仍有进行中/等待确认/取消中的写标任务，列表卡片必须呈现 generating 状态，避免误标为失败或草稿
+		if activeTask := activeTaskMap[p.ID]; activeTask != nil {
+			item.Status = ProjectStatusGenerating
+			if activeTask.Status == "awaiting_approval" {
+				item.Stage = "awaiting_approval"
+			} else if item.Stage == "" {
+				item.Stage = "generating"
+			}
 		}
 		if v, ok := countMap[p.ID]; ok {
 			item.OutlineCount = v[0]
@@ -481,13 +491,19 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 			BidderName:    cover.BidderName,
 			Date:          cover.Date,
 		}
+		resp.CompanyName = cover.BidderName
 	}
+	resp.SuggestedAnonymous = s.detectProjectAnonymousHint(c.Request.Context(), proj)
 
-	// 进行中任务
-	if proj.Status == ProjectStatusGenerating {
-		if task, err := s.repo.GetRunningTask(c, pid); err == nil && task != nil {
-			value := taskResponse(task)
-			resp.RunningTask = &value
+	// 进行中任务（无条件按真实活动任务校准状态，避免页面重进时因项目状态短暂滞后导致编辑器解锁）
+	if task, err := s.repo.GetRunningTask(c, pid); err == nil && task != nil {
+		value := taskResponse(task)
+		resp.RunningTask = &value
+		resp.Status = ProjectStatusGenerating
+		if task.Status == "awaiting_approval" {
+			resp.Stage = "awaiting_approval"
+		} else if resp.Stage == "" {
+			resp.Stage = "generating"
 		}
 	}
 	c.JSON(200, gin.H{"code": 200, "data": resp})

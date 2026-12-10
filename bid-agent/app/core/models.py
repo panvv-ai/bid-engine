@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class LLMConfig(BaseModel):
@@ -221,6 +221,100 @@ class AskMemoryUpsertRequest(BaseModel):
     key: Optional[str] = None
     category: Literal["redline", "industry", "preference", "company_profile"] = "redline"
     content: str = Field(min_length=1, max_length=500)
+
+
+# ================================================================
+# Stage 3: 写标模块（bidgen）父子图契约模型
+# ================================================================
+
+
+class BidGenGlobalFactInput(BaseModel):
+    ref: str
+    name: str
+    value: str
+
+
+class BidGenScoringRowInput(BaseModel):
+    ref: str
+    index: str = ""
+    item: str
+    score: str = ""
+    standard: str = ""
+    response: str = ""
+
+
+class BidGenOutlineNodeInput(BaseModel):
+    id: int = Field(gt=0)
+    parent_id: int = 0
+    level: int = 1
+    title: str
+    target_words: int = 600
+    children: list[str] = Field(default_factory=list)
+    clause_ids: list[int] = Field(default_factory=list)
+    existing_content: str = ""
+    is_required_file: bool = False
+
+    @field_validator("children", "clause_ids", mode="before")
+    @classmethod
+    def _coerce_none_list(cls, v: Any) -> Any:
+        return [] if v is None else v
+
+
+class BidGenClaimRecordInput(BaseModel):
+    outline_id: int = 0
+    chapter_title: str = ""
+    category: Literal["schedule", "team", "tech_stack", "sla", "price_term", "other"] = "other"
+    statement: str
+
+
+class BidGenRunRequest(BaseModel):
+    project_id: int = Field(gt=0)
+    task_id: int = Field(gt=0)
+    tender_project_id: int = 0
+    project_name: str = ""
+    global_context: str = ""
+    length_tier: Literal["concise", "standard", "detailed"] = "standard"
+    gen_mode: Literal["write", "rewrite", "expand", "condense"] = "write"
+    instruction: str = ""
+    is_anonymous: bool = False
+    company_forbidden_terms: list[str] = Field(default_factory=list)
+    global_facts: list[BidGenGlobalFactInput] = Field(default_factory=list)
+    all_scoring_rows: list[BidGenScoringRowInput] = Field(default_factory=list)
+    target_outlines: list[BidGenOutlineNodeInput] = Field(default_factory=list)
+    all_titles: list[str] = Field(default_factory=list)
+    enable_spec_hitl: bool = False
+    initial_claims: list[BidGenClaimRecordInput] = Field(default_factory=list)
+    reuse_claims_from_project: bool = False
+    writer_llm_config: LLMConfig
+    planner_critic_llm_config: Optional[LLMConfig] = None
+    embedding_config: Optional[EmbeddingConfig] = None
+
+    @field_validator(
+        "company_forbidden_terms",
+        "global_facts",
+        "all_scoring_rows",
+        "target_outlines",
+        "all_titles",
+        "initial_claims",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_none_lists(cls, v: Any) -> Any:
+        return [] if v is None else v
+
+
+class BidGenResumeRequest(BaseModel):
+    project_id: int = Field(gt=0)
+    task_id: int = Field(gt=0)
+    outline_id: int = Field(gt=0)
+    thread_id: Optional[str] = None
+    approved: bool = True
+    points: Optional[list[dict[str, Any]]] = None
+    selected_material_ids: Optional[list[int]] = None
+    extra_instruction: str = ""
+    writer_llm_config: LLMConfig
+    planner_critic_llm_config: Optional[LLMConfig] = None
+    embedding_config: Optional[EmbeddingConfig] = None
 
 
 class AskSessionRef(BaseModel):

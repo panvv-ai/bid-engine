@@ -1749,4 +1749,24 @@ CREATE TABLE IF NOT EXISTS `bid_ask_session` (
   UNIQUE KEY `uk_bid_ask_session_id` (`session_id`),
   KEY `idx_bid_ask_user_scope_updated` (`user_id`, `scope_type`, `scope_id`, `update_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='评标/问标多轮会话目录表';
+-- bid_gen_agent_trace DDL
+CREATE TABLE IF NOT EXISTS `bid_gen_agent_trace` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `project_id` bigint NOT NULL COMMENT '所属标书生成项目ID',
+  `task_id` bigint NOT NULL COMMENT '所属生成任务ID',
+  `outline_id` bigint NOT NULL DEFAULT '0' COMMENT '对应大纲节点ID',
+  `chapter_title` varchar(255) NOT NULL DEFAULT '' COMMENT '章节标题',
+  `step_key` varchar(128) NOT NULL DEFAULT '' COMMENT '步骤唯一键（用于同任务内 running->done 原地更新）',
+  `node` varchar(64) NOT NULL DEFAULT '' COMMENT 'LangGraph 节点名',
+  `tool_name` varchar(64) NOT NULL DEFAULT '' COMMENT '工具名',
+  `title` varchar(255) NOT NULL DEFAULT '' COMMENT '步骤标题',
+  `status` varchar(32) NOT NULL DEFAULT 'running' COMMENT '状态：running / done / warning / error',
+  `detail_json` longtext COMMENT '结构化推理/工具参数/命中素材/质检明细JSON',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_bgat_task_step` (`task_id`, `step_key`),
+  KEY `idx_bgat_project_outline` (`project_id`, `outline_id`, `id`),
+  KEY `idx_bgat_task_id` (`task_id`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='标书生成 Agent 推理与工具调用轨迹';
 SET FOREIGN_KEY_CHECKS = 1;
