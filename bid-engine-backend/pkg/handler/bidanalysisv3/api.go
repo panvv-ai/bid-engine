@@ -446,20 +446,34 @@ func (s *Service) loadProjectDetail(ctx context.Context, p *model.BidAnalysisV3P
 			return nil, err
 		}
 		resolvedMap := map[int32]bool{}
+		resolvedKeys := map[string]bool{}
 		var riskRows []*model.BidAnalysisV3SummaryRiskResolution
 		if err := s.repo.DB().WithContext(ctx).Where("run_id=?", p.CurrentRunID).Find(&riskRows).Error; err != nil {
 			return nil, err
 		}
 		for _, row := range riskRows {
-			if row.Resolved {
+			if !row.Resolved {
+				continue
+			}
+			if row.RiskKey != "" {
+				resolvedKeys[row.RiskKey] = true
+			} else {
 				resolvedMap[row.RiskIndex] = true
 			}
 		}
 		risks := make([]gin.H, 0, len(payload.Risks))
 		for i, item := range payload.Risks {
-			risks = append(risks, gin.H{"index": i, "text": item.Text, "kind": item.Kind, "label": item.Label, "resolved": resolvedMap[int32(i)]})
+			resolved := resolvedMap[int32(i)]
+			if item.Key != "" {
+				resolved = resolvedKeys[item.Key]
+			}
+			risks = append(risks, summaryRiskResponse(i, item, resolved))
 		}
-		summaryData = gin.H{"id": summary.ID, "summary": gin.H{"overview": payload.Overview, "key_points": payload.KeyPoints, "risks": risks}}
+		summaryBody := gin.H{"overview": payload.Overview, "key_points": payload.KeyPoints, "risks": risks}
+		if payload.Insight != nil {
+			summaryBody["insight"] = payload.Insight
+		}
+		summaryData = gin.H{"id": summary.ID, "summary": summaryBody}
 	}
 	var warningRows []warningGroupRow
 	if p.CurrentRunID > 0 {
@@ -972,7 +986,7 @@ func writeControlRequestError(c *gin.Context, err error) {
 func stageDisplayName(stage string) string {
 	labels := map[string]string{
 		"document_preprocessing": "文档预处理", "document_parsing": "全文解析", "document_summary": "文档摘要",
-		"chapter_identifying": "章节识别", "chapter_fact_extracting": "事实提取", "content_consolidating": "内容归并",
+		"chapter_identifying": "章节识别", "chapter_fact_extracting": "事实提取", "content_consolidating": "风险整编",
 	}
 	return labels[stage]
 }
@@ -1011,7 +1025,7 @@ func userFacingStageError(stage, raw string) string {
 		"document_summary":        "文档摘要未能生成，可重试或跳过并保留告警。",
 		"chapter_identifying":     "未能建立连续、可信的章节结构，请从当前阶段重试或重新解析全文。",
 		"chapter_fact_extracting": "部分章节的字段与条款提取未能完成，可重试、跳过并保留告警，或重新解析全文。",
-		"content_consolidating":   "字段与条款的归并未能完成，可重试、跳过并保留告警，或重新解析全文。",
+		"content_consolidating":   "风险与待确认事项整编未能完成，可重试、跳过并保留告警，或重新解析全文。",
 	}
 	if message := messages[stage]; message != "" {
 		return message
@@ -1129,6 +1143,39 @@ func (s *Service) UpdateFieldValue(c *gin.Context) {
 
 type resolveSummaryRiskReq struct {
 	Resolved bool `json:"resolved"`
+	// Key 新解析的风险项稳定键；传入时按键标记，忽略路径中的序号。
+	Key string `json:"key"`
+}
+
+// summaryRiskResponse 组装风险/待确认事项的接口输出（旧数据仅含 index/text/kind/label）。
+func summaryRiskResponse(index int, item summaryRiskItem, resolved bool) gin.H {
+	row := gin.H{"index": index, "text": item.Text, "kind": item.Kind, "label": item.Label, "resolved": resolved}
+	if item.Key == "" {
+		return row
+	}
+	evidence := item.Evidence
+	if evidence == nil {
+		evidence = []summaryEvidence{}
+	}
+	clauseIDs := item.ClauseIDs
+	if clauseIDs == nil {
+		clauseIDs = []int64{}
+	}
+	fieldKeys := item.FieldKeys
+	if fieldKeys == nil {
+		fieldKeys = []string{}
+	}
+	row["key"] = item.Key
+	row["title"] = item.Title
+	row["impact"] = item.Impact
+	row["action"] = item.Action
+	row["clarify_question"] = item.ClarifyQuestion
+	row["severity"] = item.Severity
+	row["source"] = item.Source
+	row["clause_ids"] = clauseIDs
+	row["field_keys"] = fieldKeys
+	row["evidence"] = evidence
+	return row
 }
 
 func (s *Service) ResolveSummaryRisk(c *gin.Context) {
@@ -1166,9 +1213,28 @@ func (s *Service) ResolveSummaryRisk(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "摘要数据解析失败"})
 		return
 	}
-	if riskIndex >= len(payload.Risks) {
+	if riskIndex >= len(payload.Risks) && strings.TrimSpace(req.Key) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "风险项序号超出范围"})
 		return
+	}
+	// 稳定键优先：新解析的条目按内容哈希标记，重跑整编后顺序变化也不会错位。
+	riskKey := strings.TrimSpace(req.Key)
+	if riskKey == "" && payload.Risks[riskIndex].Key != "" {
+		riskKey = payload.Risks[riskIndex].Key
+	}
+	if riskKey != "" {
+		found := false
+		for _, item := range payload.Risks {
+			if item.Key == riskKey {
+				found = true
+				break
+			}
+		}
+		if !found {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "风险项不存在或已更新，请刷新后重试"})
+			return
+		}
+		riskIndex = 0
 	}
 	var resolvedAt *time.Time
 	var resolvedBy *int64
@@ -1181,12 +1247,13 @@ func (s *Service) ResolveSummaryRisk(c *gin.Context) {
 		ProjectID:  projectID,
 		RunID:      p.CurrentRunID,
 		RiskIndex:  int32(riskIndex),
+		RiskKey:    riskKey,
 		Resolved:   req.Resolved,
 		ResolvedAt: resolvedAt,
 		ResolvedBy: resolvedBy,
 	}
 	if err := s.repo.DB().WithContext(c).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "run_id"}, {Name: "risk_index"}},
+		Columns:   []clause.Column{{Name: "run_id"}, {Name: "risk_key"}, {Name: "risk_index"}},
 		DoUpdates: clause.AssignmentColumns([]string{"resolved", "resolved_at", "resolved_by", "updated_at"}),
 	}).Create(row).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "保存风险状态失败"})

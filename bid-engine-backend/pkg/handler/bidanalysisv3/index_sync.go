@@ -249,6 +249,19 @@ func (s *Service) SyncProjectTenderBlocks(
 						if t, ok := v["text"].(string); ok {
 							riskText = strings.TrimSpace(t)
 						}
+						// 整编后的条目带标题、影响与建议，一并入索引便于问标检索。
+						parts := []string{}
+						for _, key := range []string{"title", "impact", "action", "clarify_question"} {
+							if extra, ok := v[key].(string); ok && strings.TrimSpace(extra) != "" {
+								parts = append(parts, strings.TrimSpace(extra))
+							}
+						}
+						if len(parts) > 0 && riskText != "" {
+							riskText = parts[0] + "\n" + riskText
+							if len(parts) > 1 {
+								riskText += "\n" + strings.Join(parts[1:], "\n")
+							}
+						}
 					}
 					if riskText == "" {
 						continue

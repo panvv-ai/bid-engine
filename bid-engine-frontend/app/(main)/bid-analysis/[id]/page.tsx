@@ -397,13 +397,13 @@ export default function AnalysisVerificationPage() {
     }
   }, [id, mutate, refresh, toast]);
   const handleResolveRisk = useCallback(
-    async (index: number, resolved: boolean, kind = "unknown") => {
+    async (index: number, resolved: boolean, kind = "unknown", key = "") => {
       setResolvingRiskIndex(index);
       try {
         await mutate({
           url: `/zb/v3/projects/${id}/summary-risks/${index}`,
           method: "PATCH",
-          data: { resolved },
+          data: key ? { resolved, key } : { resolved },
         });
         await refresh();
         toast({
@@ -411,7 +411,9 @@ export default function AnalysisVerificationPage() {
           title: resolved
             ? kind === "risk"
               ? "已标记为已知悉"
-              : "已标记为解决"
+              : key
+                ? "已标记为已澄清"
+                : "已标记为解决"
             : "已撤销标记",
         });
       } catch (error: any) {
@@ -859,6 +861,24 @@ export default function AnalysisVerificationPage() {
                 followingKey={followingKey}
                 onRemoveFollow={handleRemoveFollow}
                 onJumpClause={handleJumpToClause}
+                onOpenEvidence={(label, evidenceItems) => {
+                  setSelectedClauseId(0);
+                  showEvidence(
+                    label,
+                    evidenceItems.map((item, index) => ({
+                      id: -(index + 1),
+                      source_kind: item.block_id > 0 ? "text_block" : "source_table",
+                      block_id: item.block_id,
+                      source_table_id: 0,
+                      page_no: item.page_no,
+                      quote: item.quote || "",
+                      bbox_left: item.bbox_left || 0,
+                      bbox_top: item.bbox_top || 0,
+                      bbox_width: item.bbox_width || 0,
+                      bbox_height: item.bbox_height || 0,
+                    })),
+                  );
+                }}
               />
             </MotionBox>
           </TabPanel>

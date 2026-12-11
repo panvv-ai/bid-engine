@@ -455,11 +455,15 @@ func AddWarningTx(tx *gorm.DB, warning *model.BidAnalysisV3Warning) error {
 	if strings.TrimSpace(warning.GroupKey) == "" {
 		warning.GroupKey = "code:" + warning.Code
 	}
+	// 诊断类代码统一降为 diagnostic：系统已安全兜底，不作为用户待办计数。
+	if strings.TrimSpace(warning.Severity) != "" || IsDiagnosticWarningCode(warning.Code) {
+		warning.Severity = NormalizeWarningSeverity(warning.Code, warning.Severity)
+	}
 	var existing model.BidAnalysisV3Warning
 	err := tx.Where("run_id = ? AND group_key = ?", warning.RunID, warning.GroupKey).First(&existing).Error
 	if err == nil {
 		// 同一根因告警幂等合并：不新增行，只累计 occurrences 并刷新样例消息/详情。
-		oldCounted := existing.Severity != "info"
+		oldCounted := IsCountedSeverity(existing.Severity)
 		newSeverity := strings.TrimSpace(warning.Severity)
 		if newSeverity == "" {
 			newSeverity = existing.Severity
@@ -467,7 +471,7 @@ func AddWarningTx(tx *gorm.DB, warning *model.BidAnalysisV3Warning) error {
 		if newSeverity == "" {
 			newSeverity = "warning"
 		}
-		newCounted := newSeverity != "info"
+		newCounted := IsCountedSeverity(newSeverity)
 		merged := mergeWarningDetail(existing.DetailJSON, warning.DetailJSON, warning.Message)
 		updates := map[string]any{
 			"message":     warning.Message,
@@ -503,7 +507,7 @@ func AddWarningTx(tx *gorm.DB, warning *model.BidAnalysisV3Warning) error {
 	if err := tx.Create(warning).Error; err != nil {
 		return err
 	}
-	if warning.Severity != "info" {
+	if IsCountedSeverity(warning.Severity) {
 		return bumpWarningCounts(tx, warning.ProjectID, warning.RunID, 1)
 	}
 	return nil
@@ -521,12 +525,12 @@ func bumpWarningCounts(tx *gorm.DB, projectID, runID int64, delta int) error {
 		UpdateColumn("warning_count", expr).Error
 }
 
-// countUnresolvedAlerts 统计运行内未解决的非提示级告警数量。
-// 提示级（info）告警不计入“未解决告警”，避免把系统提示当成用户待办。
+// countUnresolvedAlerts 统计运行内未解决的用户级告警数量。
+// 提示级（info）与诊断级（diagnostic）不计入“未解决告警”，避免把系统提示当成用户待办。
 func countUnresolvedAlerts(tx *gorm.DB, runID int64) (int64, error) {
 	var count int64
 	err := tx.Model(&model.BidAnalysisV3Warning{}).
-		Where("run_id = ? AND resolved = 0 AND severity <> 'info'", runID).
+		Where("run_id = ? AND resolved = 0 AND severity NOT IN ?", runID, uncountedSeverities).
 		Count(&count).Error
 	return count, err
 }
@@ -886,7 +890,7 @@ func (r *Repository) ResolveWarnings(ctx context.Context, projectID, runID int64
 		}
 		if resolvedCount > 0 {
 			var nonInfo int64
-			if err := build().Where("severity <> 'info'").Count(&nonInfo).Error; err != nil {
+			if err := build().Where("severity NOT IN ?", uncountedSeverities).Count(&nonInfo).Error; err != nil {
 				return err
 			}
 			if err := build().Update("resolved", true).Error; err != nil {

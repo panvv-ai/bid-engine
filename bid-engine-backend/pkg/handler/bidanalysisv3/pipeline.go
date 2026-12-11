@@ -286,7 +286,7 @@ func (s *Service) RunPipelineFrom(ctx context.Context, projectID, runID, userID 
 	}
 	if startIndex <= repov3.StageIndex("content_consolidating") {
 		if err = s.runControlledStage(ctx, runID, "content_consolidating", func(stageCtx context.Context) error {
-			return s.finalizeConsolidation(stageCtx, projectID, runID)
+			return s.finalizeConsolidation(stageCtx, projectID, runID, userID)
 		}); err != nil {
 			return fail("content_consolidating", err)
 		}
@@ -605,6 +605,10 @@ func (s *Service) extractAllChapters(ctx context.Context, projectID, runID, user
 		partial++
 	}
 	if err := s.persistConsolidatedFacts(ctx, projectID, runID, userID); err != nil {
+		return err
+	}
+	// 条款整编（去重合并、剔除与字段同名项、统一分级）放在 AI 解读之前，减少解读调用量。
+	if err := s.curateClauses(ctx, projectID, runID, userID); err != nil {
 		return err
 	}
 	if err := s.generateAiInterpretations(ctx, projectID, runID, userID); err != nil {

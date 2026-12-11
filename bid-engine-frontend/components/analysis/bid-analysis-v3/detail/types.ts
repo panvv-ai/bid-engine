@@ -81,18 +81,48 @@ export type Chapter = {
   clauses: Clause[];
 };
 
+export type SummaryEvidence = {
+  block_id: number;
+  page_no: number;
+  quote?: string;
+  bbox_left?: number;
+  bbox_top?: number;
+  bbox_width?: number;
+  bbox_height?: number;
+};
+
 export type SummaryRiskItem = {
   index: number;
   text: string;
   kind?: "risk" | "confirm" | "unknown";
   label?: string;
   resolved: boolean;
+  /** 以下字段仅在洞察整编后的新解析中出现 */
+  key?: string;
+  title?: string;
+  impact?: string;
+  action?: string;
+  clarify_question?: string;
+  severity?: "must" | "watch";
+  source?: "rule" | "clause" | "verified" | "summary";
+  clause_ids?: number[];
+  field_keys?: string[];
+  evidence?: SummaryEvidence[];
+};
+
+export type SummaryInsightMeta = {
+  mode: "agent" | "fallback";
+  candidate_count: number;
+  dropped_count: number;
+  verified_count: number;
+  generated_at: number;
 };
 
 export type Summary = {
   overview?: string;
   key_points?: string[];
   risks?: SummaryRiskItem[];
+  insight?: SummaryInsightMeta;
 };
 
 export type FollowItem = {
@@ -116,7 +146,9 @@ export type WarningGroup = {
   group_key: string;
   code: string;
   stage: string;
-  severity: "critical" | "warning" | "info" | string;
+  severity: "critical" | "warning" | "info" | "diagnostic" | string;
+  /** user=用户待办；notice=信息提示；diagnostic=系统诊断（已自动处理） */
+  audience?: "user" | "notice" | "diagnostic";
   count: number;
   occurrences: number;
   sample_message: string;

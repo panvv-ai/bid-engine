@@ -96,7 +96,7 @@ export const STAGES = [
   { key: "document_summary", label: "文档摘要", start: 40, end: 45 },
   { key: "chapter_identifying", label: "章节识别", start: 45, end: 55 },
   { key: "chapter_fact_extracting", label: "事实提取", start: 55, end: 90 },
-  { key: "content_consolidating", label: "内容归并", start: 90, end: 100 },
+  { key: "content_consolidating", label: "风险整编", start: 90, end: 100 },
 ] as const;
 
 // 旧版本存量项目的阶段名展示兜底，避免已完成项目进度条显示异常。

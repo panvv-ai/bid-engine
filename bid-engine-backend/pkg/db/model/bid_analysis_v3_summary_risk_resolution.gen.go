@@ -16,6 +16,7 @@ type BidAnalysisV3SummaryRiskResolution struct {
 	ProjectID  int64      `gorm:"column:project_id;not null" json:"project_id"`                           // 招标解析项目ID
 	RunID      int64      `gorm:"column:run_id;not null" json:"run_id"`                                   // 解析运行ID
 	RiskIndex  int32      `gorm:"column:risk_index;not null" json:"risk_index"`                           // 风险项在摘要risks数组中的序号
+	RiskKey    string     `gorm:"column:risk_key;not null" json:"risk_key"`                               // 风险项稳定键（内容哈希，新解析使用；旧数据为空按序号匹配）
 	Resolved   bool       `gorm:"column:resolved;not null" json:"resolved"`                               // 是否已解决
 	ResolvedAt *time.Time `gorm:"column:resolved_at" json:"resolved_at"`                                  // 解决时间
 	ResolvedBy *int64     `gorm:"column:resolved_by" json:"resolved_by"`                                  // 解决用户ID

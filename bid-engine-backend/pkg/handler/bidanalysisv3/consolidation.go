@@ -104,7 +104,7 @@ func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID
 		return err
 	}
 	sources := newEvidenceSourceIndex(blocks, tables)
-	allowedDynamic := topDynamicFields(dynamicScore, 8)
+	allowedDynamic := s.selectDynamicFields(repollm.WithUserID(ctx, userID), projectID, runID, groups, dynamicScore)
 	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 重跑时先把本次要替换的旧 AI 活跃值转为历史；人工值始终保留。
 		if err := tx.Model(&model.BidAnalysisV3FieldValue{}).Where("project_id=? AND origin='ai' AND value_status='active'", projectID).Update("value_status", "historical").Error; err != nil {
@@ -205,13 +205,12 @@ func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID
 		if err := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", Code: "dynamic_fields_below_target", Severity: warningSeverityFor("dynamic_fields_below_target", nil), Message: fmt.Sprintf("全项目仅提炼到 %d 个有原文证据的动态字段，低于 3 个目标；系统未为凑数编造", len(allowedDynamic))}); err != nil {
 			return err
 		}
-		hadIssues = true
+		// 动态字段数量是文档特征，不代表阶段异常：仅记诊断，不把阶段置为 partial。
 	}
-	if len(dynamicScore) > 8 {
-		if err := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", Code: "dynamic_fields_ranked", Severity: warningSeverityFor("dynamic_fields_ranked", nil), Message: fmt.Sprintf("发现 %d 个动态字段，按证据与置信度保留前 8 个", len(dynamicScore))}); err != nil {
+	if len(dynamicScore) > dynamicFieldLimit {
+		if err := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", Code: "dynamic_fields_ranked", Severity: warningSeverityFor("dynamic_fields_ranked", nil), Message: fmt.Sprintf("发现 %d 个动态字段，按投标决策价值保留 %d 个", len(dynamicScore), len(allowedDynamic))}); err != nil {
 			return err
 		}
-		hadIssues = true
 	}
 	stageStatus := repov3.StageSucceeded
 	if hadIssues {
@@ -220,13 +219,10 @@ func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID
 	return s.repo.SetStage(ctx, projectID, runID, "chapter_fact_extracting", stageStatus, 1, 1, 0, "")
 }
 
-func (s *Service) finalizeConsolidation(ctx context.Context, projectID, runID int64) error {
-	if err := s.repo.SetStage(ctx, projectID, runID, "content_consolidating", repov3.StageRunning, 1, 0, 0, ""); err != nil {
-		return err
-	}
-	// 事实提取阶段已经完成候选归并、字段值落库和 AI 解读。
-	// 内容合并阶段仅负责最终整理，不调用 LLM。
-	return s.repo.SetStage(ctx, projectID, runID, "content_consolidating", repov3.StageSucceeded, 1, 1, 0, "")
+// finalizeConsolidation 内容整编阶段：字段、条款与 AI 解读已在事实提取阶段落库，
+// 本阶段只做洞察整编（风险 / 待确认事项精选与核实），见 insight.go。
+func (s *Service) finalizeConsolidation(ctx context.Context, projectID, runID, userID int64) error {
+	return s.runInsightCuration(ctx, projectID, runID, userID)
 }
 
 func (s *Service) resolveCandidateConflicts(ctx context.Context, projectID, runID int64, groups map[string]*candidateGroup) (map[string]*candidateGroup, error) {
@@ -460,6 +456,29 @@ type summaryRiskItem struct {
 	Text  string `json:"text"`
 	Kind  string `json:"kind"`
 	Label string `json:"label"`
+	// 以下字段由“洞察整编”阶段（content_consolidating）写入；摘要阶段的草稿风险不携带。
+	Key             string            `json:"key,omitempty"`              // 稳定键（内容哈希），用于标记处理状态
+	Title           string            `json:"title,omitempty"`            // 短标题
+	Impact          string            `json:"impact,omitempty"`           // 对投标的影响
+	Action          string            `json:"action,omitempty"`           // 建议动作
+	ClarifyQuestion string            `json:"clarify_question,omitempty"` // 待确认：可直接写入澄清函的问题
+	Severity        string            `json:"severity,omitempty"`         // must=必看；watch=关注
+	Source          string            `json:"source,omitempty"`           // rule/clause/verified/summary
+	ClauseIDs       []int64           `json:"clause_ids,omitempty"`
+	FieldKeys       []string          `json:"field_keys,omitempty"`
+	Evidence        []summaryEvidence `json:"evidence,omitempty"`
+}
+
+// summaryEvidence 风险/待确认事项的原文证据（块 ID 与页码均由服务端校验后写入）。
+type summaryEvidence struct {
+	BlockID int64  `json:"block_id"`
+	PageNo  int32  `json:"page_no"`
+	Quote   string `json:"quote,omitempty"`
+	// 归一化区域坐标（来自原文块），供前端原文定位高亮；表格证据为 0。
+	BboxLeft   float64 `json:"bbox_left,omitempty"`
+	BboxTop    float64 `json:"bbox_top,omitempty"`
+	BboxWidth  float64 `json:"bbox_width,omitempty"`
+	BboxHeight float64 `json:"bbox_height,omitempty"`
 }
 
 // summaryRiskItems 兼容新老两种 summary_json 形态：
@@ -492,7 +511,9 @@ func (r *summaryRiskItems) UnmarshalJSON(data []byte) error {
 		if item.Kind != "risk" && item.Kind != "confirm" {
 			item.Kind = "unknown"
 		}
-		items = append(items, summaryRiskItem{Text: text, Kind: item.Kind, Label: strings.TrimSpace(item.Label)})
+		item.Text = text
+		item.Label = strings.TrimSpace(item.Label)
+		items = append(items, item)
 	}
 	*r = items
 	return nil
@@ -502,6 +523,19 @@ type postprocessSummary struct {
 	Overview  string           `json:"overview"`
 	KeyPoints []string         `json:"key_points"`
 	Risks     summaryRiskItems `json:"risks"`
+	// DraftRisks 摘要阶段产出的原始风险/待确认假设；洞察整编完成后 Risks 被替换为精选结果，
+	// 原始假设保留在此，保证重跑整编阶段时输入一致（幂等）。
+	DraftRisks summaryRiskItems `json:"draft_risks,omitempty"`
+	// Insight 洞察整编元信息：mode=agent（LangGraph 核实）/fallback（规则兜底）。
+	Insight *summaryInsightMeta `json:"insight,omitempty"`
+}
+
+type summaryInsightMeta struct {
+	Mode            string `json:"mode"`
+	CandidateCount  int    `json:"candidate_count"`
+	DroppedCount    int    `json:"dropped_count"`
+	VerifiedCount   int    `json:"verified_count"`
+	GeneratedAtUnix int64  `json:"generated_at"`
 }
 
 type postprocessFact struct {

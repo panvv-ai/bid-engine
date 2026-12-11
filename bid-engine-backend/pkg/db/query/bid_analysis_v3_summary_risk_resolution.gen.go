@@ -31,6 +31,7 @@ func newBidAnalysisV3SummaryRiskResolution(db *gorm.DB, opts ...gen.DOOption) bi
 	_bidAnalysisV3SummaryRiskResolution.ProjectID = field.NewInt64(tableName, "project_id")
 	_bidAnalysisV3SummaryRiskResolution.RunID = field.NewInt64(tableName, "run_id")
 	_bidAnalysisV3SummaryRiskResolution.RiskIndex = field.NewInt32(tableName, "risk_index")
+	_bidAnalysisV3SummaryRiskResolution.RiskKey = field.NewString(tableName, "risk_key")
 	_bidAnalysisV3SummaryRiskResolution.Resolved = field.NewBool(tableName, "resolved")
 	_bidAnalysisV3SummaryRiskResolution.ResolvedAt = field.NewTime(tableName, "resolved_at")
 	_bidAnalysisV3SummaryRiskResolution.ResolvedBy = field.NewInt64(tableName, "resolved_by")
@@ -46,15 +47,16 @@ type bidAnalysisV3SummaryRiskResolution struct {
 	bidAnalysisV3SummaryRiskResolutionDo bidAnalysisV3SummaryRiskResolutionDo
 
 	ALL        field.Asterisk
-	ID         field.Int64 // 主键
-	ProjectID  field.Int64 // 招标解析项目ID
-	RunID      field.Int64 // 解析运行ID
-	RiskIndex  field.Int32 // 风险项在摘要risks数组中的序号
-	Resolved   field.Bool  // 是否已解决
-	ResolvedAt field.Time  // 解决时间
-	ResolvedBy field.Int64 // 解决用户ID
-	CreatedAt  field.Time  // 创建时间
-	UpdatedAt  field.Time  // 更新时间
+	ID         field.Int64  // 主键
+	ProjectID  field.Int64  // 招标解析项目ID
+	RunID      field.Int64  // 解析运行ID
+	RiskIndex  field.Int32  // 风险项在摘要risks数组中的序号
+	RiskKey    field.String // 风险项稳定键（内容哈希，新解析使用；旧数据为空按序号匹配）
+	Resolved   field.Bool   // 是否已解决
+	ResolvedAt field.Time   // 解决时间
+	ResolvedBy field.Int64  // 解决用户ID
+	CreatedAt  field.Time   // 创建时间
+	UpdatedAt  field.Time   // 更新时间
 
 	fieldMap map[string]field.Expr
 }
@@ -75,6 +77,7 @@ func (b *bidAnalysisV3SummaryRiskResolution) updateTableName(table string) *bidA
 	b.ProjectID = field.NewInt64(table, "project_id")
 	b.RunID = field.NewInt64(table, "run_id")
 	b.RiskIndex = field.NewInt32(table, "risk_index")
+	b.RiskKey = field.NewString(table, "risk_key")
 	b.Resolved = field.NewBool(table, "resolved")
 	b.ResolvedAt = field.NewTime(table, "resolved_at")
 	b.ResolvedBy = field.NewInt64(table, "resolved_by")
@@ -108,11 +111,12 @@ func (b *bidAnalysisV3SummaryRiskResolution) GetFieldByName(fieldName string) (f
 }
 
 func (b *bidAnalysisV3SummaryRiskResolution) fillFieldMap() {
-	b.fieldMap = make(map[string]field.Expr, 9)
+	b.fieldMap = make(map[string]field.Expr, 10)
 	b.fieldMap["id"] = b.ID
 	b.fieldMap["project_id"] = b.ProjectID
 	b.fieldMap["run_id"] = b.RunID
 	b.fieldMap["risk_index"] = b.RiskIndex
+	b.fieldMap["risk_key"] = b.RiskKey
 	b.fieldMap["resolved"] = b.Resolved
 	b.fieldMap["resolved_at"] = b.ResolvedAt
 	b.fieldMap["resolved_by"] = b.ResolvedBy

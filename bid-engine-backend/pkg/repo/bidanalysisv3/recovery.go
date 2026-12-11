@@ -245,7 +245,10 @@ func cleanupStageAndDownstream(tx *gorm.DB, projectID, runID int64, stage string
 			return err
 		}
 	}
-	if index <= StageIndex("content_consolidating") {
+	// content_consolidating 只做洞察整编（以摘要中的原始草稿为输入，整体幂等覆盖），无需清理；
+	// 字段值与 AI 解读均产生于 chapter_fact_extracting，必须随该阶段一起清理，
+	// 否则单独重试整编阶段会误删已落库的字段结果。
+	if index <= StageIndex("chapter_fact_extracting") {
 		if err := cleanupRunAIValues(tx, projectID, runID); err != nil {
 			return err
 		}

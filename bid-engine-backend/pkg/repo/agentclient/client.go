@@ -131,6 +131,7 @@ type Client interface {
 	UpsertTenderBlocks(ctx context.Context, companyID, userID, projectID, runID int64, embCfg *EmbeddingConfig, blocks []TenderBlockIndexItem, replaceProject bool) (*TenderBlocksUpsertResult, error)
 	DeleteTenderBlocks(ctx context.Context, companyID, userID, projectID int64, blockType string) error
 	GetTenderBlocksStatus(ctx context.Context, companyID, userID, projectID int64) (*TenderBlocksStatus, error)
+	RunTenderInsight(ctx context.Context, companyID, userID int64, req TenderInsightRunRequest) (*TenderInsightRunResponse, error)
 	AskChatStream(ctx context.Context, companyID, userID int64, req AskChatRequest, onEvent func(SSEEvent) error) error
 	AskResumeStream(ctx context.Context, companyID, userID int64, req AskResumeRequest, onEvent func(SSEEvent) error) error
 	GetAskSessionMessages(ctx context.Context, companyID, userID int64, sessionID string) (*AskSessionMessagesResp, error)

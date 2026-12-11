@@ -602,13 +602,14 @@ CREATE TABLE `bid_analysis_v3_summary_risk_resolution` (`id` BIGINT NOT NULL AUT
 `project_id` BIGINT NOT NULL Comment "招标解析项目ID",
 `run_id` BIGINT NOT NULL Comment "解析运行ID",
 `risk_index` INT NOT NULL Comment "风险项在摘要risks数组中的序号",
+`risk_key` VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT '' Comment "风险项稳定键（内容哈希，新解析使用；旧数据为空按序号匹配）",
 `resolved` TINYINT(1) NOT NULL DEFAULT 0 Comment "是否已解决",
 `resolved_at` DATETIME NULL Comment "解决时间",
 `resolved_by` BIGINT NULL Comment "解决用户ID",
 `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP Comment "创建时间",
 `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(0) Comment "更新时间",
 INDEX `idx_v3_summary_risk_project_run`(`project_id` ASC,`run_id` ASC) USING BTREE,
-UNIQUE INDEX `uk_v3_summary_risk_run_index`(`run_id` ASC,`risk_index` ASC) USING BTREE,
+UNIQUE INDEX `uk_v3_summary_risk_run_key_index`(`run_id` ASC,`risk_key` ASC,`risk_index` ASC) USING BTREE,
 PRIMARY KEY (`id`)) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci AUTO_INCREMENT = 51 ROW_FORMAT = Dynamic COMMENT = "招标解析V3摘要风险项解决状态";
 -- bid_analysis_v3_warning DDL
 CREATE TABLE `bid_analysis_v3_warning` (`id` BIGINT NOT NULL AUTO_INCREMENT Comment "主键",

@@ -92,6 +92,43 @@ export function groupSummaryRisks(items = []) {
   };
 }
 
+/**
+ * 洞察整编后的风险/待确认分组：仅当条目带稳定键（新解析）时启用。
+ * must=必看风险（≤5）；watch=其余关注（默认折叠）；confirms=待确认（≤5，带澄清问题）。
+ * 返回 null 表示旧数据，调用方回退到 groupSummaryRisks。
+ */
+export function groupInsightItems(items = []) {
+  if (!items.length || !items.every((item) => Boolean(item?.key))) {
+    return null;
+  }
+  const risks = items.filter((item) => item.kind === "risk");
+  return {
+    must: risks.filter((item) => item.severity === "must"),
+    watch: risks.filter((item) => item.severity !== "must"),
+    confirms: items.filter((item) => item.kind === "confirm"),
+  };
+}
+
+/**
+ * 汇总未处理待确认事项的澄清问题，作为澄清函草稿（按序编号，跳过空问题）。
+ */
+export function buildClarifyDraft(confirms = []) {
+  const questions = confirms
+    .filter((item) => !item.resolved)
+    .map((item) => (item.clarify_question || "").trim())
+    .filter(Boolean);
+  return questions
+    .map((question, index) => `${index + 1}. ${question}`)
+    .join("\n");
+}
+
+/**
+ * 条款分级展示：必看（high / critical）默认展开，其余默认折叠。
+ */
+export function isMustClause(importance) {
+  return importance === "high" || importance === "critical";
+}
+
 const BLUEPRINT_STATUS_META = {
   load_failed: {
     badge: "读取失败",

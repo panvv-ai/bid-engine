@@ -16,6 +16,7 @@ type warningGroupRow struct {
 	Code             string              `json:"code"`
 	Stage            string              `json:"stage"`
 	Severity         string              `json:"severity"`
+	Audience         string              `json:"audience"`
 	Count            int                 `json:"count"`
 	Occurrences      int                 `json:"occurrences"`
 	SampleMessage    string              `json:"sample_message"`
@@ -30,8 +31,10 @@ func severityRank(severity string) int {
 		return 3
 	case "warning":
 		return 2
-	default:
+	case "info":
 		return 1
+	default:
+		return 0
 	}
 }
 
@@ -42,8 +45,10 @@ func warningRetryStage(code, stage string) string {
 		return "chapter_fact_extracting"
 	case "chapter_fallback", "chapter_outline_refine_failed":
 		return "chapter_identifying"
-	case "ai_interpretation_failed", "conflict_resolution_failed", "dynamic_fields_below_target", "dynamic_fields_ranked":
+	case "ai_interpretation_failed", "conflict_resolution_failed", "dynamic_fields_below_target", "dynamic_fields_ranked", "dynamic_field_selection_fallback", "clause_curation_fallback":
 		return "chapter_fact_extracting"
+	case "insight_fallback":
+		return "content_consolidating"
 	case "summary_failed", "summary_llm_fallback":
 		return "document_summary"
 	case "stage_skipped_by_user":
@@ -72,10 +77,7 @@ func aggregateWarnings(warnings []*model.BidAnalysisV3Warning) []warningGroupRow
 		}
 		g := groups[key]
 		if g == nil {
-			severity := warning.Severity
-			if severity == "" {
-				severity = "warning"
-			}
+			severity := repov3.NormalizeWarningSeverity(warning.Code, warning.Severity)
 			g = &group{
 				row: warningGroupRow{
 					ID: warning.ID, GroupKey: key, Code: warning.Code, Stage: warning.Stage, Severity: severity,
@@ -89,9 +91,9 @@ func aggregateWarnings(warnings []*model.BidAnalysisV3Warning) []warningGroupRow
 		}
 		g.row.Count++
 		g.row.SampleMessage = warning.Message
-		if rank := severityRank(warning.Severity); rank > g.severity {
+		if rank := severityRank(repov3.NormalizeWarningSeverity(warning.Code, warning.Severity)); rank > g.severity {
 			g.severity = rank
-			g.row.Severity = warning.Severity
+			g.row.Severity = repov3.NormalizeWarningSeverity(warning.Code, warning.Severity)
 		}
 		occurrences := 1
 		if warning.DetailJSON != nil && strings.TrimSpace(*warning.DetailJSON) != "" {
@@ -119,6 +121,7 @@ func aggregateWarnings(warnings []*model.BidAnalysisV3Warning) []warningGroupRow
 		rows = append(rows, groups[key].row)
 	}
 	for i := range rows {
+		rows[i].Audience = repov3.WarningAudience(rows[i].Severity)
 		if rows[i].Code == "candidate_validation_failed" && len(rows[i].Reasons) > 0 {
 			rows[i].SampleMessage = formatCandidateValidationMessage(rows[i].Occurrences, rows[i].Reasons)
 		}

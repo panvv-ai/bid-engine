@@ -72,10 +72,13 @@ import { MarkdownContent } from "./markdown-content";
 
 import {
   CLAUSE_NOISE_TITLE_RE,
+  groupInsightItems,
   groupSummaryRisks,
+  isMustClause,
   pickKeyDates,
 } from "./model.mjs";
 import { BlueprintTree } from "./blueprint-tree";
+import { InsightRiskSections } from "./insight-sections";
 import type {
   BlueprintPanelProps,
   Category,
@@ -87,6 +90,7 @@ import type {
   FieldValue,
   FollowItem,
   Summary,
+  SummaryEvidence,
   V3BlueprintNode,
   WarningGroup,
 } from "./types";
@@ -108,6 +112,9 @@ const WARNING_GROUP_LABELS: Record<string, string> = {
   conflict_resolution_failed: "字段冲突归并失败",
   dynamic_fields_below_target: "动态字段不足",
   dynamic_fields_ranked: "动态字段已精简",
+  dynamic_field_selection_fallback: "动态字段按证据精选",
+  clause_curation_fallback: "条款按规则分级",
+  insight_fallback: "风险整编降级",
   summary_failed: "摘要生成",
   summary_llm_fallback: "摘要降级",
   stage_skipped_by_user: "阶段被跳过",
@@ -191,6 +198,7 @@ export function OverviewPanel({
   followingKey = null,
   onRemoveFollow,
   onJumpClause,
+  onOpenEvidence,
 }: {
   summary: Summary;
   categories: Category[];
@@ -204,16 +212,25 @@ export function OverviewPanel({
   onResolveAllInfo?: () => void;
   onJumpChapter?: (chapterId: number) => void;
   onJumpFields?: () => void;
-  onResolveRisk?: (index: number, resolved: boolean, kind?: string) => void;
+  onResolveRisk?: (
+    index: number,
+    resolved: boolean,
+    kind?: string,
+    key?: string,
+  ) => void;
   resolvingRiskIndex?: number | null;
   follows?: FollowItem[];
   followingKey?: string | null;
   onRemoveFollow?: (followId: number) => void;
   onJumpClause?: (clauseId: number) => void;
+  onOpenEvidence?: (label: string, evidence: SummaryEvidence[]) => void;
 }) {
   const toast = useToast();
   const riskItems = summary.risks || [];
-  const riskGroups = groupSummaryRisks(riskItems);
+  const insightGroups = groupInsightItems(riskItems);
+  const riskGroups = insightGroups
+    ? { legacy: [], risks: [], confirms: [] }
+    : groupSummaryRisks(riskItems);
   const openRisks = riskGroups.risks.filter((item) => !item.resolved);
   const resolvedRisks = riskGroups.risks.filter((item) => item.resolved);
   const openConfirms = riskGroups.confirms.filter((item) => !item.resolved);
@@ -227,9 +244,12 @@ export function OverviewPanel({
   const hasKeyDates = keyDates.length > 0 || placeholderDates.length > 0;
   const summaryParagraphs = splitParagraphs(summary.overview || "");
   const alertGroups = warningGroups.filter(
-    (group) => group.severity !== "info",
+    (group) => group.severity !== "info" && group.severity !== "diagnostic",
   );
   const infoGroups = warningGroups.filter((group) => group.severity === "info");
+  const diagnosticGroups = warningGroups.filter(
+    (group) => group.severity === "diagnostic",
+  );
   const hasWarnings = warningCount > 0 || alertGroups.length > 0;
   const maxSeverity = alertGroups.some(
     (group) => group.severity === "critical",
@@ -626,6 +646,19 @@ export function OverviewPanel({
             )}
           </DataSurface>
         )}
+
+      {insightGroups && (
+        <InsightRiskSections
+          must={insightGroups.must}
+          watch={insightGroups.watch}
+          confirms={insightGroups.confirms}
+          insight={summary.insight}
+          onResolveRisk={onResolveRisk}
+          resolvingRiskIndex={resolvingRiskIndex}
+          onJumpClause={onJumpClause}
+          onOpenEvidence={onOpenEvidence}
+        />
+      )}
 
       {riskGroups.legacy.length > 0 && (
         <DataSurface p={5} boxShadow="none">
@@ -1441,6 +1474,85 @@ export function OverviewPanel({
                 })}
               </VStack>
             </Box>
+          )}
+          {diagnosticGroups.length > 0 && (
+            <Accordion mt={4} allowToggle reduceMotion>
+              <AccordionItem
+                border="1px solid"
+                borderColor="workbench.line"
+                borderRadius="12px"
+                overflow="hidden"
+                bg="white"
+              >
+                <AccordionButton
+                  minH="44px"
+                  px={3.5}
+                  py={2.5}
+                  _focusVisible={{
+                    boxShadow: "0 0 0 3px var(--chakra-colors-gold-300)",
+                  }}
+                >
+                  <Box flex={1} textAlign="left" minW={0}>
+                    <Text fontSize="sm" fontWeight="680" color="workbench.text">
+                      解析诊断 {diagnosticGroups.length} 项
+                    </Text>
+                    <Text mt={0.5} fontSize="xs" color="workbench.muted">
+                      系统已自动兜底处理，不影响解析结果，无需操作
+                    </Text>
+                  </Box>
+                  <AccordionIcon color="workbench.muted" />
+                </AccordionButton>
+                <AccordionPanel px={3.5} py={3}>
+                  <VStack align="stretch" spacing={2.5}>
+                    {diagnosticGroups.map((group) => (
+                      <Flex
+                        key={`${group.code}-${group.stage}`}
+                        align="flex-start"
+                        gap={2.5}
+                      >
+                        <Icon
+                          as={FiFileText}
+                          color="gray.400"
+                          mt={0.5}
+                          flexShrink={0}
+                        />
+                        <Box flex={1} minW={0}>
+                          <Text fontSize="sm" fontWeight="650">
+                            {warningGroupLabel(group)}
+                          </Text>
+                          <Text
+                            mt={0.5}
+                            fontSize="xs"
+                            color="workbench.muted"
+                            lineHeight="1.7"
+                          >
+                            {group.sample_message}
+                          </Text>
+                        </Box>
+                        {group.retry_target_stage && onRetryStage && (
+                          <Button
+                            size="xs"
+                            minH="32px"
+                            variant="ghost"
+                            colorScheme="primary"
+                            leftIcon={<FiRefreshCw />}
+                            isLoading={
+                              retryingStage === group.retry_target_stage
+                            }
+                            loadingText="重试中"
+                            onClick={() =>
+                              onRetryStage(group.retry_target_stage)
+                            }
+                          >
+                            重新整理
+                          </Button>
+                        )}
+                      </Flex>
+                    ))}
+                  </VStack>
+                </AccordionPanel>
+              </AccordionItem>
+            </Accordion>
           )}
         </DataSurface>
 
@@ -2426,6 +2538,19 @@ export function ClausesPanel({
   const [collapsedClauseIds, setCollapsedClauseIds] = useState<Set<number>>(
     new Set(),
   );
+  // 条款分级展示：必看（high/critical）默认展开，其余默认折叠；用户逐条切换记录在 toggled 中。
+  const [expandAllClauses, setExpandAllClauses] = useState(false);
+  const isClauseCollapsed = (clause: Clause) => {
+    const defaultCollapsed =
+      !expandAllClauses && !isMustClause(clause.importance);
+    return collapsedClauseIds.has(clause.id)
+      ? !defaultCollapsed
+      : defaultCollapsed;
+  };
+  const toggleExpandAll = () => {
+    setExpandAllClauses((value) => !value);
+    setCollapsedClauseIds(new Set());
+  };
   const toggleClauseCollapse = (clauseId: number) => {
     setCollapsedClauseIds((current) => {
       const next = new Set(current);
@@ -2560,6 +2685,20 @@ export function ClausesPanel({
           minH="40px"
           flexShrink={0}
           variant="outline"
+          leftIcon={<FiChevronDown />}
+          aria-pressed={expandAllClauses}
+          onClick={toggleExpandAll}
+          _focusVisible={{
+            boxShadow: "0 0 0 3px var(--chakra-colors-gold-300)",
+          }}
+        >
+          {expandAllClauses ? "仅展开必看" : "展开全部"}
+        </Button>
+        <Button
+          size="sm"
+          minH="40px"
+          flexShrink={0}
+          variant="outline"
           leftIcon={aiHidden ? <FiEye /> : <FiEyeOff />}
           isDisabled={!hasInterpretations}
           onClick={() => setAiHidden((value) => !value)}
@@ -2585,6 +2724,14 @@ export function ClausesPanel({
             <Text color="workbench.muted" fontSize="xs" fontFamily="mono">
               P{activeChapter.page_start}–{activeChapter.page_end}
             </Text>
+            <Badge variant="subtle" colorScheme="orange" flexShrink={0}>
+              必看{" "}
+              {
+                activeChapter.clauses.filter((clause) =>
+                  isMustClause(clause.importance),
+                ).length
+              }
+            </Badge>
             <Badge variant="subtle" colorScheme="blue" flexShrink={0}>
               已提取 {activeChapter.clauses.length}
             </Badge>
@@ -2592,16 +2739,15 @@ export function ClausesPanel({
         </Flex>
         <VStack align="stretch" spacing={2.5} p={{ base: 3, md: 4 }}>
           {activeChapter.clauses.map((clause, index) => {
-            const collapsed = collapsedClauseIds.has(clause.id);
+            const collapsed = isClauseCollapsed(clause);
             const canOpen = Boolean(clause.evidences?.length);
             const selected = sourceOpen && activeClauseId === clause.id;
             const highlighted = highlightedClauseId === clause.id;
-            const tone =
-              clause.importance === "critical"
-                ? { scheme: "red", label: "重点", icon: FiAlertTriangle }
-                : clause.importance === "high"
-                  ? { scheme: "orange", label: "重要", icon: FiAlertTriangle }
-                  : { scheme: "gray", label: "一般", icon: FiFileText };
+            const tone = isMustClause(clause.importance)
+              ? { scheme: "orange", label: "必看", icon: FiAlertTriangle }
+              : clause.importance === "medium"
+                ? { scheme: "blue", label: "关注", icon: FiFileText }
+                : { scheme: "gray", label: "一般", icon: FiFileText };
             return (
               <Box
                 id={`clause-${clause.id}`}

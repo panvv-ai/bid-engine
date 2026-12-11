@@ -3,8 +3,11 @@ import test from "node:test";
 
 import {
   blueprintStatusMeta,
+  buildClarifyDraft,
   buildDetailTabs,
+  groupInsightItems,
   groupSummaryRisks,
+  isMustClause,
   pickKeyDates,
   summarizeFieldCoverage,
 } from "./model.mjs";
@@ -181,4 +184,37 @@ test("groups typed risks and confirms while legacy items fall back combined", ()
   ];
   const grouped = groupSummaryRisks(legacy);
   assert.deepEqual(grouped, { legacy, risks: [], confirms: [] });
+});
+
+test("groups curated insight items into must, watch and confirms", () => {
+  const items = [
+    { index: 0, key: "a", kind: "risk", severity: "must", text: "签字盖章", resolved: false },
+    { index: 1, key: "b", kind: "risk", severity: "watch", text: "业绩", resolved: false },
+    { index: 2, key: "c", kind: "confirm", severity: "must", text: "保证金", clarify_question: "请明确履约保证金金额。", resolved: false },
+  ];
+  const grouped = groupInsightItems(items);
+  assert.deepEqual(grouped.must.map((item) => item.key), ["a"]);
+  assert.deepEqual(grouped.watch.map((item) => item.key), ["b"]);
+  assert.deepEqual(grouped.confirms.map((item) => item.key), ["c"]);
+  // 旧数据（无稳定键）回退
+  assert.equal(groupInsightItems([{ index: 0, text: "旧", resolved: false }]), null);
+  assert.equal(groupInsightItems([]), null);
+});
+
+test("builds a numbered clarification draft from open confirms only", () => {
+  const draft = buildClarifyDraft([
+    { clarify_question: "请明确开标时间。", resolved: false },
+    { clarify_question: "  ", resolved: false },
+    { clarify_question: "已澄清的问题", resolved: true },
+    { clarify_question: "请明确最高限价。", resolved: false },
+  ]);
+  assert.equal(draft, "1. 请明确开标时间。\n2. 请明确最高限价。");
+  assert.doesNotMatch(draft, /[「」『』]/);
+});
+
+test("only high and critical clauses expand by default", () => {
+  assert.equal(isMustClause("high"), true);
+  assert.equal(isMustClause("critical"), true);
+  assert.equal(isMustClause("medium"), false);
+  assert.equal(isMustClause("low"), false);
 });

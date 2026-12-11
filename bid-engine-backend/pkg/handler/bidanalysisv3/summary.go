@@ -176,7 +176,20 @@ func (s *Service) callSummaryLLMWithFormat(ctx context.Context, projectID, runID
 	if strings.TrimSpace(parsed.Overview) == "" {
 		return nil, fmt.Errorf("摘要内容为空")
 	}
+	// 摘要模型只能产出草稿风险：丢弃任何整编专属字段，防止模型伪造稳定键/证据。
+	parsed.Risks = sanitizeDraftRisks(parsed.Risks)
+	parsed.DraftRisks = nil
+	parsed.Insight = nil
 	return &parsed, nil
+}
+
+// sanitizeDraftRisks 仅保留草稿风险的 text/kind/label。
+func sanitizeDraftRisks(items summaryRiskItems) summaryRiskItems {
+	out := make(summaryRiskItems, 0, len(items))
+	for _, item := range items {
+		out = append(out, summaryRiskItem{Text: item.Text, Kind: item.Kind, Label: item.Label})
+	}
+	return out
 }
 
 func (s *Service) callMergeSummaryLLM(ctx context.Context, projectID, runID int64, results []postprocessSummary, maxOutput int) (*postprocessSummary, error) {
