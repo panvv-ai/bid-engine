@@ -46,11 +46,11 @@ func Get(key string) string {
 func getStore() *store {
 	once.Do(func() {
 		s, loadE = load()
-		if loadE != nil {
+		if loadE != nil && !os.IsNotExist(loadE) {
 			logtool.GetLogger().Sugar().Warnw("加载llm-config.yml失败", "err", loadE)
 		}
 	})
-	if loadE != nil {
+	if loadE != nil || s == nil {
 		return nil
 	}
 	return s
@@ -76,7 +76,8 @@ func load() (*store, error) {
 		}
 	}
 	if path == "" {
-		return nil, fmt.Errorf("未找到LLM配置文件: 设置环境变量SKB_LLM_CONF_FILE，或把文件llm-config.yml挂载到如下路径：./conf/llm-config.yml, /service/conf/llm-config.yml, 或/conf/llm-config.yml")
+		// llm-config.yml 已改为可选兜底文件，不存在时静默回退到页面模型配置与环境变量
+		return nil, nil
 	}
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("未找到LLM配置文件：%s: 设置环境变量SKB_LLM_CONF_FILE，或把文件llm-config.yml挂载到如下路径：./conf/llm-config.yml, /service/conf/llm-config.yml, 或/conf/llm-config.yml", path)

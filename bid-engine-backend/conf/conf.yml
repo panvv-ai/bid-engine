@@ -1,3 +1,9 @@
+# ============================================================
+# 标擎后端统一配置文件（本地开发与容器部署共用）
+# - 本地运行（bash start.sh）：默认监听 1022，依赖服务连接 127.0.0.1
+# - 容器部署（bash docker-start.sh）：通过环境变量自动覆盖
+#     HTTP_PORT=8081 / SERVICE_HOST=host.docker.internal / 可选 MYSQL_DSN
+# ============================================================
 env: local
 
 server:
@@ -17,8 +23,8 @@ mysql:
 
 # === Redis 配置（env=local 时自动连接本地；其他环境走下方 host/auth）===
 redis:
-  host: 127.0.0.1:6379   # 本地默认；远程部署时改为实际地址
-  auth:                   # 本地无密码；远程部署时填入密码
+  host: 127.0.0.1:6379   # 本地默认；容器模式由 SERVICE_HOST 自动替换为 host.docker.internal:6379
+  auth:                  # 本地无密码；远程部署时填入密码
 
 # ===== 招标解析 V3 并发与输入预算 =====
 bid_analysis_v3:
@@ -64,6 +70,7 @@ task_queues:
     max_attempts: 3
     visibility_sec: 7200     # 2h 租约（复用招标解析管线，耗时较长）
     retry_backoff_sec: 30
+    poll_interval_sec: 5
   bid_gen_generate:
     name: "标书正文生成"
     concurrency: 20
@@ -102,10 +109,9 @@ task_queues:
 
 # ===== 招标情报站 =====
 tender_intel:
-  # 独立采集服务（tender-collection）地址；容器化部署时改为主机可达地址
+  # 独立采集服务（tender-collection）地址；容器化部署时由 SERVICE_HOST 自动切换为 host.docker.internal
   collector_base_url: http://127.0.0.1:5011
   # 自动采集节奏存放于 tender_intel_collect_schedule 表，由“系统管理 → 招标情报管理 → 采集任务配置”维护
-  # （默认每天 06:00，保存后热生效，无需重启后端）
 
 # ===== LangGraph AI 编排服务（bid-agent）=====
 bid_agent:
@@ -152,8 +158,6 @@ properties:
   docling_timeout_sec: 660       # Docling 同步解析客户端超时（服务端 max_sync_wait=600 + 余量）
 
   # Docling 文档解析服务（开源，替代私有 PDF 服务）
-  # 本地开发: http://localhost:5001
-  # 云端部署: https://docling-api.your-domain.com
   docling_base_url: http://127.0.0.1:5002
   # 文档转换服务（独立部署的 doc/docx → PDF 依赖服务）
   converter_base_url: http://127.0.0.1:5010

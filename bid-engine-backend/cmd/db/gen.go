@@ -9,7 +9,7 @@ import (
 
 // generate code
 func main() {
-	config.MustLoadConfig("./conf/conf-local.yml")
+	config.MustLoadConfig("./conf/conf.yml")
 	storage.MustInitDB()
 	g := gen.NewGenerator(gen.Config{
 		OutPath:      "./pkg/db/query",

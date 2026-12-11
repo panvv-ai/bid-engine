@@ -14,7 +14,7 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "./conf/conf-local.yml", "配置文件路径")
+	configPath := flag.String("config", "./conf/conf.yml", "配置文件路径")
 	apply := flag.Bool("apply", false, "执行回填；默认仅预览")
 	batchSize := flag.Int("batch-size", 50, "每批读取数量")
 	sourceKey := flag.String("source-key", "", "仅处理指定采集源")

@@ -31,7 +31,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
     echo "  1. 环境预检（只读检查 Go/Node/MySQL/基础容器状态）"
     echo "  2. 释放宿主机 3000 / 1022 端口"
     echo "  3. 配置前端环境变量（指向本地后端 localhost:1022）"
-    echo "  4. 启动 Go 后端 (端口 1022，配置 conf/conf-local.yml)"
+    echo "  4. 启动 Go 后端 (端口 1022，配置 conf/conf.yml)"
     echo "  5. 启动 Next.js 前端 (端口 3000)"
     echo "  6. 打开浏览器 http://localhost:3000/signin"
     echo ""
@@ -147,7 +147,7 @@ preflight_check() {
         return 1
     fi
 
-    # MySQL：与后端 conf-local.yml 的 DSN 完全一致（127.0.0.1:3306 root/root）
+    # MySQL：与后端 conf.yml 的 DSN 完全一致（127.0.0.1:3306 root/root）
     if mysql -h 127.0.0.1 -P 3306 -u root -proot -e "SELECT 1" &>/dev/null; then
         print_ok "MySQL 已就绪 (127.0.0.1:3306, root/root)"
     else

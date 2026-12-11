@@ -50,7 +50,7 @@ func initConfig() {
 	if os.Getenv("CONF_FILE") != "" {
 		configFile = os.Getenv("CONF_FILE")
 	} else {
-		candidates := []string{"/service/conf/conf.yml", "./conf/conf-local.yml", "/conf/conf.yml"}
+		candidates := []string{"/service/conf/conf.yml", "./conf/conf.yml", "./conf/conf-local.yml", "/conf/conf.yml"}
 		for _, p := range candidates {
 			if _, err := os.Stat(p); err == nil {
 				configFile = p

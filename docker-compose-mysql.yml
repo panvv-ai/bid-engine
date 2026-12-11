@@ -1,0 +1,33 @@
+# 可选 MySQL 8.0 容器（面向本机未安装 MySQL 的社区用户）
+#
+# 一键启动全部 8 个基础服务（含 MySQL，首次启动自动创建 smart-bid 并导入表结构）：
+#   docker compose -f docker-compose.yml -f docker-compose-mysql.yml up -d --build
+#
+# 若宿主机已运行本地 MySQL（127.0.0.1:3306），无需使用本文件，直接执行：
+#   docker compose -f docker-compose.yml up -d --build
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: bid-engine-mysql
+    restart: always
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-smart-bid}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docs/sql/smart-bid.sql:/docker-entrypoint-initdb.d/01-smart-bid.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root}"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  mysql_data:

@@ -64,15 +64,18 @@ func load() (*store, error) {
 	// 允许通过目录级环境变量指定 conf 目录（如 /service/conf 或 /conf）
 	if path == "" {
 		if dir := os.Getenv("BID_ENGINE_CONF_DIR"); dir != "" {
-			p := strings.TrimRight(dir, "/") + "/conf-local.yml"
-			if _, err := os.Stat(p); err == nil {
-				path = p
+			for _, name := range []string{"conf.yml", "conf-local.yml"} {
+				p := strings.TrimRight(dir, "/") + "/" + name
+				if _, err := os.Stat(p); err == nil {
+					path = p
+					break
+				}
 			}
 		}
 	}
 	if path == "" {
-		// 优先相对路径，兼容 WORKDIR /service；再尝试常见绝对路径
-		candidates := []string{"/service/conf/conf.yml", "./conf/conf-local.yml", "/conf/conf.yml"}
+		// 优先容器路径，再兼容本地相对路径 ./conf/conf.yml
+		candidates := []string{"/service/conf/conf.yml", "./conf/conf.yml", "./conf/conf-local.yml", "/conf/conf.yml"}
 		for _, p := range candidates {
 			if _, err := os.Stat(p); err == nil {
 				path = p
@@ -83,10 +86,10 @@ func load() (*store, error) {
 
 	// 到这里仍为空或文件不存在，返回明确的错误
 	if path == "" {
-		return nil, fmt.Errorf("未找到配置文件: 设置环境变量BID_ENGINE_CONF_FILE，或把配置文件放到如下路径：./conf/conf-local.yml（本地）, /service/conf/conf.yml（容器）, 或/conf/conf.yml")
+		return nil, fmt.Errorf("未找到配置文件: 设置环境变量BID_ENGINE_CONF_FILE，或把配置文件放到如下路径：./conf/conf.yml（本地）, /service/conf/conf.yml（容器）, 或/conf/conf.yml")
 	}
 	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("未找到配置文件：%s: 设置环境变量BID_ENGINE_CONF_FILE，或把配置文件放到如下路径：./conf/conf-local.yml（本地）, /service/conf/conf.yml（容器）, 或/conf/conf.yml", path)
+		return nil, fmt.Errorf("未找到配置文件：%s: 设置环境变量BID_ENGINE_CONF_FILE，或把配置文件放到如下路径：./conf/conf.yml（本地）, /service/conf/conf.yml（容器）, 或/conf/conf.yml", path)
 	}
 
 	data, err := os.ReadFile(path)

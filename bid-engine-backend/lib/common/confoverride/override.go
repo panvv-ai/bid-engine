@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -39,27 +40,27 @@ func Resolve(mainPath string) string {
 	return ""
 }
 
-// MergeMap 深合并覆盖文件到主配置 map，返回合并结果；无覆盖文件或解析失败时原样返回。
+// MergeMap 深合并覆盖文件与环境变量覆盖到主配置 map，返回合并结果。
 func MergeMap(mainPath string, main map[string]any) map[string]any {
-	path := Resolve(mainPath)
-	if path == "" || main == nil {
+	if main == nil {
 		return main
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return main
+	if path := Resolve(mainPath); path != "" {
+		if data, err := os.ReadFile(path); err == nil {
+			var over map[string]any
+			if err := yaml.Unmarshal(data, &over); err != nil {
+				fmt.Fprintf(os.Stderr, "本地覆盖配置解析失败，已忽略：%s: %v\n", path, err)
+			} else {
+				main = DeepMerge(main, over)
+			}
+		}
 	}
-	var over map[string]any
-	if err := yaml.Unmarshal(data, &over); err != nil {
-		fmt.Fprintf(os.Stderr, "本地覆盖配置解析失败，已忽略：%s: %v\n", path, err)
-		return main
-	}
-	return DeepMerge(main, over)
+	return ApplyEnvOverrides(main)
 }
 
-// MergeBytes 深合并覆盖文件到主配置内容，返回合并后的 YAML 字节；失败时原样返回。
+// MergeBytes 深合并覆盖文件与环境变量覆盖到主配置内容，返回合并后的 YAML 字节；失败时原样返回。
 func MergeBytes(mainPath string, main []byte) []byte {
-	if Resolve(mainPath) == "" {
+	if Resolve(mainPath) == "" && !hasEnvOverrides() {
 		return main
 	}
 	var base map[string]any
@@ -72,6 +73,78 @@ func MergeBytes(mainPath string, main []byte) []byte {
 		return main
 	}
 	return out
+}
+
+func hasEnvOverrides() bool {
+	return strings.TrimSpace(os.Getenv("SERVICE_HOST")) != "" ||
+		strings.TrimSpace(os.Getenv("HTTP_PORT")) != "" ||
+		strings.TrimSpace(os.Getenv("MYSQL_DSN")) != ""
+}
+
+// ApplyEnvOverrides 支持容器/多环境通过环境变量覆盖单一 conf.yml 中的端口与宿主机地址：
+//   - SERVICE_HOST：将依赖服务地址中的 127.0.0.1 / localhost 替换为目标主机（如 host.docker.internal）
+//   - HTTP_PORT：覆盖 server.http_port，并同步更新 properties.api_base_url 中的端口
+//   - MYSQL_DSN：直接覆盖 mysql.dsn（优先级高于 SERVICE_HOST 替换）
+func ApplyEnvOverrides(m map[string]any) map[string]any {
+	if m == nil || !hasEnvOverrides() {
+		return m
+	}
+
+	serviceHost := strings.TrimSpace(os.Getenv("SERVICE_HOST"))
+	if serviceHost != "" {
+		replaceHostAt(m, []string{"mysql", "dsn"}, serviceHost)
+		replaceHostAt(m, []string{"redis", "host"}, serviceHost)
+		replaceHostAt(m, []string{"minio", "endpoint"}, serviceHost)
+		replaceHostAt(m, []string{"tender_intel", "collector_base_url"}, serviceHost)
+		replaceHostAt(m, []string{"bid_agent", "base_url"}, serviceHost)
+		replaceHostAt(m, []string{"properties", "docling_base_url"}, serviceHost)
+		replaceHostAt(m, []string{"properties", "converter_base_url"}, serviceHost)
+		replaceHostAt(m, []string{"properties", "api_base_url"}, serviceHost)
+	}
+
+	if rawPort := strings.TrimSpace(os.Getenv("HTTP_PORT")); rawPort != "" {
+		if port, err := strconv.Atoi(rawPort); err == nil && port > 0 {
+			if srv, ok := m["server"].(map[string]any); ok {
+				oldPort := fmt.Sprintf("%v", srv["http_port"])
+				srv["http_port"] = port
+				if props, ok := m["properties"].(map[string]any); ok {
+					if apiBase, ok := props["api_base_url"].(string); ok && apiBase != "" && oldPort != "" {
+						props["api_base_url"] = strings.Replace(apiBase, ":"+oldPort, ":"+rawPort, 1)
+					}
+				}
+			}
+		}
+	}
+
+	if dsn := strings.TrimSpace(os.Getenv("MYSQL_DSN")); dsn != "" {
+		if mysqlMap, ok := m["mysql"].(map[string]any); ok {
+			mysqlMap["dsn"] = dsn
+		}
+	}
+
+	return m
+}
+
+func replaceHostAt(m map[string]any, path []string, host string) {
+	if len(path) == 0 {
+		return
+	}
+	cur := m
+	for _, seg := range path[:len(path)-1] {
+		nxt, ok := cur[seg].(map[string]any)
+		if !ok {
+			return
+		}
+		cur = nxt
+	}
+	leaf := path[len(path)-1]
+	val, ok := cur[leaf].(string)
+	if !ok || val == "" {
+		return
+	}
+	val = strings.ReplaceAll(val, "127.0.0.1", host)
+	val = strings.ReplaceAll(val, "localhost", host)
+	cur[leaf] = val
 }
 
 // DeepMerge 递归合并两个 map，覆盖方的值优先；map 逐层合并，其余类型直接覆盖。

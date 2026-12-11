@@ -27,8 +27,7 @@ RUN apt-get update && \
     ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo "$TZ" > /etc/timezone && \
     rm -rf /var/lib/apt/lists/*
 
-COPY conf/conf-container.yml conf/conf.yml
-COPY conf/llm-config.yml conf/llm-config.yml
+COPY conf/conf.yml conf/conf.yml
 
 COPY --from=build /build/bid-engine ./
 

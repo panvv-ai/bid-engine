@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "./conf/conf-local.yml", "配置文件路径")
+	configPath := flag.String("config", "./conf/conf.yml", "配置文件路径")
 	apply := flag.Bool("apply", false, "执行修复；默认仅预览")
 	flag.Parse()
 

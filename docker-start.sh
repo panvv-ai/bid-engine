@@ -22,20 +22,15 @@
 #
 # 示例:
 #
-#   docker build -t bid-engine-backend:v7 \
-#       -f bid-engine-backend/Dockerfile bid-engine-backend/
-#
-#   docker build -t bid-engine-frontend:v7 \
-#       -f bid-engine-frontend/Dockerfile bid-engine-frontend/
-#
+#   bash docker-start.sh local
 #   bash docker-start.sh v7
 #   bash docker-start.sh v7 v8
 #   bash docker-start.sh backend v7
 #   bash docker-start.sh frontend v7
 #
 # 注意:
-#   - Redis / MinIO / Docling / 招标情报采集服务（tender-intel-collector）等基础服务需已启动
-#   - MySQL 运行在宿主机
+#   - 请先执行 docker compose -f docker-compose.yml up -d --build 启动基础服务
+#   - 脚本会自动构建并重建前后端容器（--build）
 #   - 必须显式指定镜像 TAG，不会默认使用 latest
 # ===============================================================
 
@@ -133,13 +128,13 @@ case "$MODE" in
         echo "前端镜像  : bid-engine-frontend:${FRONTEND_TAG}"
         echo
 
-        echo "→ 重建后端容器..."
-        docker compose -f docker-compose-backend.yaml up -d
+        echo "→ 构建并启动后端容器..."
+        docker compose -f docker-compose-backend.yaml up -d --build
 
         echo
 
-        echo "→ 重建前端容器..."
-        docker compose -f docker-compose-frontend.yaml up -d
+        echo "→ 构建并启动前端容器..."
+        docker compose -f docker-compose-frontend.yaml up -d --build
         ;;
 
     backend)
@@ -147,8 +142,8 @@ case "$MODE" in
         echo "后端镜像  : bid-engine-backend:${BACKEND_TAG}"
         echo
 
-        echo "→ 重建后端容器..."
-        docker compose -f docker-compose-backend.yaml up -d
+        echo "→ 构建并启动后端容器..."
+        docker compose -f docker-compose-backend.yaml up -d --build
         ;;
 
     frontend)
@@ -156,8 +151,8 @@ case "$MODE" in
         echo "前端镜像  : bid-engine-frontend:${FRONTEND_TAG}"
         echo
 
-        echo "→ 重建前端容器..."
-        docker compose -f docker-compose-frontend.yaml up -d
+        echo "→ 构建并启动前端容器..."
+        docker compose -f docker-compose-frontend.yaml up -d --build
         ;;
 esac
 
