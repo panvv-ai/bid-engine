@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -211,7 +212,33 @@ type clausePlan struct {
 }
 
 // curateClauses 跨章节去重合并、剔除与字段同名的条款，并重新分级。
-func (s *Service) curateClauses(ctx context.Context, projectID, runID, userID int64) error {
+func (s *Service) curateClauses(ctx context.Context, projectID, runID, userID int64, attempt int32) error {
+	startedAt := time.Now()
+	task := &model.BidAnalysisV3StageTask{
+		ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", TaskType: "clause_curation",
+		UnitKey: fmt.Sprintf("clause_curation:attempt:%02d", attempt), Status: "running", Attempts: attempt, StartedAt: &startedAt,
+	}
+	if err := s.repo.CreateStageTask(ctx, task); err != nil {
+		return err
+	}
+	finishTask := func(taskErr error) error {
+		status := "succeeded"
+		lastErr := ""
+		if taskErr != nil {
+			status = "failed"
+			lastErr = taskErr.Error()
+		}
+		return s.updateStageTaskTerminal(ctx, task.ID, map[string]any{"status": status, "last_error": lastErr, "completed_at": time.Now()})
+	}
+
+	err := s.runCurateClauses(ctx, projectID, runID, userID)
+	if finishErr := finishTask(err); finishErr != nil && err == nil {
+		return finishErr
+	}
+	return err
+}
+
+func (s *Service) runCurateClauses(ctx context.Context, projectID, runID, userID int64) error {
 	db := s.repo.DB().WithContext(ctx)
 	var clauses []*model.BidAnalysisV3Clause
 	if err := db.Where("project_id=? AND run_id=? AND is_user_added=0", projectID, runID).Order("chapter_id,sort_order,id").Find(&clauses).Error; err != nil {

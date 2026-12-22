@@ -247,3 +247,129 @@ def test_review_consistency_request_coerces_null_table_fields() -> None:
     assert req.bid_tables[0].rows == []
     assert req.bid_tables[1].headers == []
     assert req.bid_tables[1].rows == [["A", ""]]
+
+
+@pytest.mark.asyncio
+async def test_consistency_citation_retry_skips_clean_sibling_node() -> None:
+    """引文校验仅发现 disambiguate 偏差时，打回修正后不再重复调用 procurement_match。"""
+    calls = {"disambiguate": 0, "procurement": 0}
+
+    class _CitationRetryStub:
+        def with_structured_output(self, schema_cls: type) -> Any:
+            class _Runner:
+                async def ainvoke(self, messages: list[Any]) -> Any:
+                    if schema_cls is WindowExtractionOutput:
+                        return WindowExtractionOutput(facts=[])
+                    if schema_cls is DisambiguateOutput:
+                        calls["disambiguate"] += 1
+                        if calls["disambiguate"] == 1:
+                            return DisambiguateOutput(
+                                findings=[
+                                    ConsistencyFindingItem(
+                                        item_key="consistency:schedule",
+                                        status="pass",
+                                        severity="low",
+                                        reason="工期一致",
+                                        confidence="high",
+                                        evidences=[
+                                            VerdictEvidence(
+                                                side="bid",
+                                                file_id=10,
+                                                file_name="bid.pdf",
+                                                page_no=99,
+                                                quote="不存在的页码",
+                                            )
+                                        ],
+                                    )
+                                ],
+                                need_adjacent_pages=[],
+                            )
+                        return DisambiguateOutput(
+                            findings=[
+                                ConsistencyFindingItem(
+                                    item_key="consistency:schedule",
+                                    status="pass",
+                                    severity="low",
+                                    reason="已修正为 P1 真实原文",
+                                    confidence="high",
+                                    evidences=[
+                                        VerdictEvidence(
+                                            side="bid",
+                                            file_id=10,
+                                            file_name="bid.pdf",
+                                            page_no=1,
+                                            quote="计划总工期为90日历天",
+                                        )
+                                    ],
+                                )
+                            ],
+                            need_adjacent_pages=[],
+                        )
+                    if schema_cls is ProcurementMatchOutput:
+                        calls["procurement"] += 1
+                        return ProcurementMatchOutput(
+                            finding=ConsistencyFindingItem(
+                                item_key="consistency:procurement_match",
+                                status="pass",
+                                severity="low",
+                                reason="品目数量一致",
+                                confidence="high",
+                                evidences=[
+                                    VerdictEvidence(
+                                        side="bid",
+                                        file_id=10,
+                                        file_name="bid.pdf",
+                                        page_no=1,
+                                        quote="核心交换机 4 台",
+                                    )
+                                ],
+                            )
+                        )
+                    raise AssertionError(f"unexpected schema: {schema_cls}")
+
+            return _Runner()
+
+    deps = ReviewRuntimeDeps(
+        pool=None,
+        llm_config=LLMConfig(base_url="http://mock", api_key="k", model="mock-llm"),
+        embedding_config=EmbeddingConfig(base_url="http://mock", api_key="k", model="mock-emb"),
+        go_client=SimpleNamespace(),
+        chat_model_factory=lambda _cfg: _CitationRetryStub(),
+    )
+    graph = build_consistency_graph(checkpointer=MemorySaver())
+    out = await graph.ainvoke(
+        {
+            "project_id": 78,
+            "company_id": 1,
+            "user_id": 2,
+            "bidder_company_name": "星辰科技",
+            "tender_baseline": {},
+            "procurement_items": [{"seq": "1", "name": "核心交换机", "quantity": "4"}],
+            "pages": [
+                {"file_id": 10, "file_name": "bid.pdf", "page_no": 1, "content": "计划总工期为90日历天，核心交换机 4 台。"}
+            ],
+            "bid_tables": [],
+            "facts": [],
+            "completed_windows": [],
+            "extra_pages": [],
+            "adjacent_retry_count": 0,
+            "need_adjacent_pages": [],
+            "findings": [],
+            "procurement_finding": None,
+            "citation_retry_count": 0,
+            "citation_errors": [],
+        },
+        config={
+            "configurable": {
+                "thread_id": make_consistency_thread_id(78),
+                "deps": deps,
+                "semaphore": asyncio.Semaphore(2),
+            }
+        },
+    )
+
+    assert calls["disambiguate"] == 2
+    assert calls["procurement"] == 1
+    by_key = {f["item_key"]: f for f in out["findings"]}
+    assert by_key["consistency:schedule"]["evidences"][0]["page_no"] == 1
+    assert by_key["consistency:procurement_match"]["status"] == "pass"

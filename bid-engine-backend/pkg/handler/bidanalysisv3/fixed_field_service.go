@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"bid-engine/pkg/db/model"
@@ -31,63 +32,134 @@ func (s *Service) extractFixedFields(ctx context.Context, projectID, runID, user
 	if err != nil {
 		return false, err
 	}
+	type segmentOutcome struct {
+		result   fixedFieldSegmentResult
+		issues   []fixedFieldEvidenceIssue
+		degraded bool
+		err      error
+	}
+	outcomes := make([][]segmentOutcome, len(plan))
+	totalTasks := 0
+	for i, bp := range plan {
+		outcomes[i] = make([]segmentOutcome, len(bp.Segments))
+		totalTasks += len(bp.Segments)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	runLLMCtx := repollm.WithUserID(runCtx, userID)
+
+	runSegment := func(batchIndex, segmentIndex int, batchPlan fixedFieldExtractionBatch, segment plainTextSegment) segmentOutcome {
+		prompt, err := marshalFixedFieldPrompt(segment)
+		if err != nil {
+			return segmentOutcome{err: err}
+		}
+		startedAt := time.Now()
+		task := &model.BidAnalysisV3StageTask{
+			ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", TaskType: "fixed_fields",
+			UnitKey:   fmt.Sprintf("fixed_fields:batch:%02d:segment:%03d:attempt:%02d", batchIndex+1, segmentIndex+1, attempt),
+			PageStart: segment.Packet.PageStart, PageEnd: segment.Packet.PageEnd, Status: "running", Attempts: attempt,
+			PayloadHash: hashText(prompt), StartedAt: &startedAt,
+		}
+		if err := s.repo.CreateStageTask(runCtx, task); err != nil {
+			return segmentOutcome{err: err}
+		}
+		decisions, callErr := s.callFixedFieldLLM(runLLMCtx, projectID, runID, task.ID, prompt, budget.MaxOutput, batchPlan.Fields)
+		if callErr != nil {
+			if statusErr := s.updateStageTaskTerminal(ctx, task.ID, map[string]any{"status": "failed", "last_error": callErr.Error(), "completed_at": time.Now()}); statusErr != nil {
+				return segmentOutcome{err: fmt.Errorf("固定字段抽取失败（%v），且任务状态保存失败: %w", callErr, statusErr)}
+			}
+			// 取消与基础设施故障保持原语义终止；内容级失败整段降级为待核验并继续，
+			// 不让单个分段的模型输出问题中断整个解析流程。
+			if errors.Is(callErr, context.Canceled) || isLLMStageFatal(callErr) {
+				return segmentOutcome{err: callErr}
+			}
+			candidates, issues := degradeFixedFieldBatch(batchPlan.Fields, segment, "分段提取失败："+callErr.Error())
+			return segmentOutcome{
+				result:   fixedFieldSegmentResult{Completed: true, Candidates: candidates},
+				issues:   issues,
+				degraded: true,
+			}
+		}
+		candidates, issues, validationErr := validateFixedFieldDecisions(batchPlan.Fields, decisions, segment)
+		if validationErr != nil {
+			if statusErr := s.updateStageTaskTerminal(ctx, task.ID, map[string]any{"status": "failed", "last_error": validationErr.Error(), "completed_at": time.Now()}); statusErr != nil {
+				return segmentOutcome{err: fmt.Errorf("固定字段结果校验失败（%v），且任务状态保存失败: %w", validationErr, statusErr)}
+			}
+			// 防御性兜底：校验层原则上不再返回致命错误，若出现则同样降级继续。
+			candidates, degIssues := degradeFixedFieldBatch(batchPlan.Fields, segment, "分段校验失败："+validationErr.Error())
+			return segmentOutcome{
+				result:   fixedFieldSegmentResult{Completed: true, Candidates: candidates},
+				issues:   degIssues,
+				degraded: true,
+			}
+		}
+		resultHash, hashErr := fixedFieldResultHash(candidates)
+		if hashErr != nil {
+			return segmentOutcome{err: hashErr}
+		}
+		if err := s.updateStageTaskTerminal(ctx, task.ID, map[string]any{"status": "succeeded", "result_hash": resultHash, "completed_at": time.Now()}); err != nil {
+			return segmentOutcome{err: err}
+		}
+		return segmentOutcome{
+			result: fixedFieldSegmentResult{Completed: true, Candidates: candidates},
+			issues: issues,
+		}
+	}
+
+	var firstErr error
+	if totalTasks <= 1 {
+		for batchIndex, batchPlan := range plan {
+			for segmentIndex, segment := range batchPlan.Segments {
+				out := runSegment(batchIndex, segmentIndex, batchPlan, segment)
+				outcomes[batchIndex][segmentIndex] = out
+				if out.err != nil && firstErr == nil {
+					firstErr = out.err
+				}
+			}
+		}
+	} else {
+		var (
+			wg    sync.WaitGroup
+			errMu sync.Mutex
+		)
+		for batchIndex, batchPlan := range plan {
+			for segmentIndex, segment := range batchPlan.Segments {
+				batchIndex, segmentIndex := batchIndex, segmentIndex
+				batchPlan, segment := batchPlan, segment
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					out := runSegment(batchIndex, segmentIndex, batchPlan, segment)
+					outcomes[batchIndex][segmentIndex] = out
+					if out.err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = out.err
+							cancel()
+						}
+						errMu.Unlock()
+					}
+				}()
+			}
+		}
+		wg.Wait()
+	}
+	if firstErr != nil {
+		return false, firstErr
+	}
+
 	mergedCandidates := make([]extractedCandidate, 0, len(specs.list))
 	evidenceIssues := make([]fixedFieldEvidenceIssue, 0)
 	degraded := false
 	for batchIndex, batchPlan := range plan {
 		segmentResults := make([]fixedFieldSegmentResult, 0, len(batchPlan.Segments))
-		for segmentIndex, segment := range batchPlan.Segments {
-			prompt, err := marshalFixedFieldPrompt(segment)
-			if err != nil {
-				return false, err
-			}
-			startedAt := time.Now()
-			task := &model.BidAnalysisV3StageTask{
-				ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", TaskType: "fixed_fields",
-				UnitKey:   fmt.Sprintf("fixed_fields:batch:%02d:segment:%03d:attempt:%02d", batchIndex+1, segmentIndex+1, attempt),
-				PageStart: segment.Packet.PageStart, PageEnd: segment.Packet.PageEnd, Status: "running", Attempts: attempt,
-				PayloadHash: hashText(prompt), StartedAt: &startedAt,
-			}
-			if err := s.repo.CreateStageTask(ctx, task); err != nil {
-				return false, err
-			}
-			decisions, callErr := s.callFixedFieldLLM(llmCtx, projectID, runID, task.ID, prompt, budget.MaxOutput, batchPlan.Fields)
-			if callErr != nil {
-				if statusErr := s.updateStageTaskTerminal(ctx, task.ID, map[string]any{"status": "failed", "last_error": callErr.Error(), "completed_at": time.Now()}); statusErr != nil {
-					return false, fmt.Errorf("固定字段抽取失败（%v），且任务状态保存失败: %w", callErr, statusErr)
-				}
-				// 取消与基础设施故障保持原语义终止；内容级失败整段降级为待核验并继续，
-				// 不让单个分段的模型输出问题中断整个解析流程。
-				if errors.Is(callErr, context.Canceled) || isLLMStageFatal(callErr) {
-					return false, callErr
-				}
+		for segmentIndex := range batchPlan.Segments {
+			out := outcomes[batchIndex][segmentIndex]
+			if out.degraded {
 				degraded = true
-				candidates, issues := degradeFixedFieldBatch(batchPlan.Fields, segment, "分段提取失败："+callErr.Error())
-				evidenceIssues = append(evidenceIssues, issues...)
-				segmentResults = append(segmentResults, fixedFieldSegmentResult{Completed: true, Candidates: candidates})
-				continue
 			}
-			candidates, issues, validationErr := validateFixedFieldDecisions(batchPlan.Fields, decisions, segment)
-			if validationErr != nil {
-				if statusErr := s.updateStageTaskTerminal(ctx, task.ID, map[string]any{"status": "failed", "last_error": validationErr.Error(), "completed_at": time.Now()}); statusErr != nil {
-					return false, fmt.Errorf("固定字段结果校验失败（%v），且任务状态保存失败: %w", validationErr, statusErr)
-				}
-				// 防御性兜底：校验层原则上不再返回致命错误，若出现则同样降级继续。
-				degraded = true
-				candidates, issues := degradeFixedFieldBatch(batchPlan.Fields, segment, "分段校验失败："+validationErr.Error())
-				evidenceIssues = append(evidenceIssues, issues...)
-				segmentResults = append(segmentResults, fixedFieldSegmentResult{Completed: true, Candidates: candidates})
-				continue
-			}
-			evidenceIssues = append(evidenceIssues, issues...)
-			resultHash, hashErr := fixedFieldResultHash(candidates)
-			if hashErr != nil {
-				return false, hashErr
-			}
-			if err := s.updateStageTaskTerminal(ctx, task.ID, map[string]any{"status": "succeeded", "result_hash": resultHash, "completed_at": time.Now()}); err != nil {
-				return false, err
-			}
-			segmentResults = append(segmentResults, fixedFieldSegmentResult{Completed: true, Candidates: candidates})
+			evidenceIssues = append(evidenceIssues, out.issues...)
+			segmentResults = append(segmentResults, out.result)
 		}
 		merged, err := mergeFixedFieldDecisions(batchPlan.Fields, segmentResults)
 		if err != nil {

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"bid-engine/pkg/db/model"
-	repov3 "bid-engine/pkg/repo/bidanalysisv3"
 	repollm "bid-engine/pkg/repo/llm"
 )
 
@@ -53,13 +53,29 @@ func conflictResolutionFormat() map[string]any {
 	return map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "bid_fact_conflict_resolution", "strict": true, "schema": schema}}
 }
 
-func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID, userID int64) error {
-	if err := s.repo.SetStage(ctx, projectID, runID, "chapter_fact_extracting", repov3.StageRunning, 1, 0, 0, ""); err != nil {
-		return err
+func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID, userID int64, attempt int32) (bool, error) {
+	startedAt := time.Now()
+	task := &model.BidAnalysisV3StageTask{
+		ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", TaskType: "conflict_resolution",
+		UnitKey: fmt.Sprintf("conflict_resolution:attempt:%02d", attempt), Status: "running", Attempts: attempt, StartedAt: &startedAt,
 	}
+	if err := s.repo.CreateStageTask(ctx, task); err != nil {
+		return false, err
+	}
+	finishTask := func(taskErr error) error {
+		status := "succeeded"
+		lastErr := ""
+		if taskErr != nil {
+			status = "failed"
+			lastErr = taskErr.Error()
+		}
+		return s.updateStageTaskTerminal(ctx, task.ID, map[string]any{"status": status, "last_error": lastErr, "completed_at": time.Now()})
+	}
+
 	var candidates []*model.BidAnalysisV3FactCandidate
 	if err := s.repo.DB().WithContext(ctx).Where("run_id=? AND validation_status='valid' AND extract_status IN ('found','ambiguous')", runID).Order("id").Find(&candidates).Error; err != nil {
-		return err
+		_ = finishTask(err)
+		return false, err
 	}
 	groups := map[string]*candidateGroup{}
 	dynamicScore := map[string]int{}
@@ -78,7 +94,9 @@ func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID
 		}
 		var refs []evidenceRef
 		if err := json.Unmarshal([]byte(c.EvidenceRefsJSON), &refs); err != nil {
-			return fmt.Errorf("候选 %d 的证据引用损坏: %w", c.ID, err)
+			retErr := fmt.Errorf("候选 %d 的证据引用损坏: %w", c.ID, err)
+			_ = finishTask(retErr)
+			return false, retErr
 		}
 		g.Refs = appendUniqueRefs(g.Refs, refs)
 		if c.Origin == "dynamic" {
@@ -89,7 +107,8 @@ func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID
 	hadIssues := false
 	if resolveErr != nil {
 		if warningErr := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", Code: "conflict_resolution_failed", Severity: warningSeverityFor("conflict_resolution_failed", nil), Message: "候选冲突归并失败，已安全保留全部有证据取值：" + resolveErr.Error()}); warningErr != nil {
-			return warningErr
+			_ = finishTask(warningErr)
+			return false, warningErr
 		}
 		hadIssues = true
 	} else {
@@ -97,11 +116,13 @@ func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID
 	}
 	blocks, err := s.repo.Blocks(ctx, runID)
 	if err != nil {
-		return err
+		_ = finishTask(err)
+		return false, err
 	}
 	tables, err := s.repo.Tables(ctx, runID)
 	if err != nil {
-		return err
+		_ = finishTask(err)
+		return false, err
 	}
 	sources := newEvidenceSourceIndex(blocks, tables)
 	allowedDynamic := s.selectDynamicFields(repollm.WithUserID(ctx, userID), projectID, runID, groups, dynamicScore)
@@ -199,24 +220,28 @@ func (s *Service) persistConsolidatedFacts(ctx context.Context, projectID, runID
 		return tx.Model(&model.BidAnalysisV3ParseRun{}).Where("id=?", runID).Update("extracted_chapters", gorm.Expr("(SELECT COUNT(*) FROM bid_analysis_v3_chapter WHERE run_id=?)", runID)).Error
 	})
 	if err != nil {
-		return err
+		_ = finishTask(err)
+		return false, err
 	}
 	if len(allowedDynamic) < 3 {
 		if err := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", Code: "dynamic_fields_below_target", Severity: warningSeverityFor("dynamic_fields_below_target", nil), Message: fmt.Sprintf("全项目仅提炼到 %d 个有原文证据的动态字段，低于 3 个目标；系统未为凑数编造", len(allowedDynamic))}); err != nil {
-			return err
+			_ = finishTask(err)
+			return false, err
 		}
 		// 动态字段数量是文档特征，不代表阶段异常：仅记诊断，不把阶段置为 partial。
 	}
 	if len(dynamicScore) > dynamicFieldLimit {
 		if err := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "chapter_fact_extracting", Code: "dynamic_fields_ranked", Severity: warningSeverityFor("dynamic_fields_ranked", nil), Message: fmt.Sprintf("发现 %d 个动态字段，按投标决策价值保留 %d 个", len(dynamicScore), len(allowedDynamic))}); err != nil {
-			return err
+			_ = finishTask(err)
+			return false, err
 		}
 	}
-	stageStatus := repov3.StageSucceeded
-	if hadIssues {
-		stageStatus = repov3.StagePartial
+	// 仅标记本子任务终态（触发进度刷新），不提前把整个 chapter_fact_extracting 置为 succeeded，
+	// 后续还有条款整编与 AI 解读步骤。
+	if err := finishTask(nil); err != nil {
+		return hadIssues, err
 	}
-	return s.repo.SetStage(ctx, projectID, runID, "chapter_fact_extracting", stageStatus, 1, 1, 0, "")
+	return hadIssues, nil
 }
 
 // finalizeConsolidation 内容整编阶段：字段、条款与 AI 解读已在事实提取阶段落库，

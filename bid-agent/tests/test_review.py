@@ -354,3 +354,305 @@ async def test_batch_nonblocking_hitl_and_reinvestigate_resume():
     assert resumed["verdict"]["status"] == "pass"
     assert resumed["verdict"]["evidences"][0]["page_no"] == 185
     assert resumed["verdict"]["evidences"][0]["file_id"] == 2
+
+
+@pytest.mark.asyncio
+async def test_subgraph_routes_directly_to_judge_when_max_steps_reached():
+    """工具轮次耗尽后，tool_node 直接进入 judge，不再多做一次无意义的 investigator LLM 调用。"""
+    investigator_calls = 0
+
+    class _ToolThenVerdictModel:
+        def bind_tools(self, tools):
+            return self
+
+        def with_structured_output(self, schema):
+            class _Runner:
+                async def ainvoke(self, messages):
+                    return VerdictOutput(
+                        status="pass",
+                        severity="low",
+                        reason="已在第5页查证营业执照。",
+                        suggestion="无需整改",
+                        confidence="high",
+                        evidences=[
+                            VerdictEvidence(
+                                side="bid",
+                                file_id=1,
+                                file_name="投标.pdf",
+                                page_no=5,
+                                quote="统一社会信用代码91310000123456789X",
+                            )
+                        ],
+                    )
+
+            return _Runner()
+
+        async def ainvoke(self, messages):
+            nonlocal investigator_calls
+            investigator_calls += 1
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "read_bid_pages",
+                        "args": {"start_page": 5, "end_page": 5},
+                        "id": f"call_{investigator_calls}",
+                    }
+                ],
+            )
+
+    deps = ReviewRuntimeDeps(
+        pool=SimpleNamespace(),
+        llm_config=_dummy_llm_cfg(),
+        embedding_config=_dummy_emb_cfg(),
+        go_client=SimpleNamespace(),  # type: ignore[arg-type]
+        chat_model_factory=lambda _cfg: _ToolThenVerdictModel(),
+    )
+    subgraph = build_review_item_subgraph(checkpointer=MemorySaver())
+
+    async def fake_read_range(pool, *, project_id, start_page, end_page, file_id=None):
+        return [
+            {
+                "file_id": 1,
+                "file_name": "投标.pdf",
+                "page_no": 5,
+                "content": "营业执照副本：统一社会信用代码91310000123456789X。",
+                "is_toc": False,
+            }
+        ]
+
+    with (
+        patch("app.graphs.review.subgraph.hybrid_search_bid_pages", new=AsyncMock(return_value=[])),
+        patch("app.graphs.review.tools.read_bid_pages_range", new=fake_read_range),
+    ):
+        result = await subgraph.ainvoke(
+            {
+                "project_id": 101,
+                "company_id": 0,
+                "user_id": 7,
+                "item": {"id": 2, "title": "营业执照", "severity": "high"},
+                "is_deep": True,
+                "enable_hitl": False,
+                "messages": [],
+                "read_pages": [],
+                "material_facts": [],
+                "tender_clause_text": "",
+                "human_hint": None,
+                "target_pages": [],
+                "step_count": 0,
+                "max_steps": 1,
+                "cite_retry_count": 0,
+            },
+            config={"configurable": {"thread_id": "test:maxsteps:1", "deps": deps}},
+        )
+
+    assert investigator_calls == result["max_steps"] == 3
+    assert result["step_count"] == 3
+    assert result["verdict"]["status"] == "pass"
+    assert result["verdict"]["evidences"][0]["page_no"] == 5
+
+
+@pytest.mark.asyncio
+async def test_judge_first_high_confidence_pass_skips_investigator():
+    """直判优先：即使是深核项，首轮检索证据充分且 judge 给出高置信通过 + 引文校验合格时，直接定案跳过 investigator。"""
+    investigator_calls = 0
+    judge_calls = 0
+
+    class _FastPassModel:
+        def bind_tools(self, tools):
+            return self
+
+        def with_structured_output(self, schema):
+            class _Runner:
+                async def ainvoke(self, messages):
+                    nonlocal judge_calls
+                    judge_calls += 1
+                    return VerdictOutput(
+                        status="pass",
+                        severity="low",
+                        reason="投标函第2页明确承诺遵守全部实质性星号条款。",
+                        suggestion="无需整改",
+                        confidence="high",
+                        evidences=[
+                            VerdictEvidence(
+                                side="bid",
+                                file_id=1,
+                                file_name="投标.pdf",
+                                page_no=2,
+                                quote="我司承诺完全响应招标文件全部星号条款无负偏离",
+                            )
+                        ],
+                    )
+
+            return _Runner()
+
+        async def ainvoke(self, messages):
+            nonlocal investigator_calls
+            investigator_calls += 1
+            return AIMessage(content="不应被调用")
+
+    deps = ReviewRuntimeDeps(
+        pool=SimpleNamespace(),
+        llm_config=_dummy_llm_cfg(),
+        embedding_config=_dummy_emb_cfg(),
+        go_client=SimpleNamespace(),  # type: ignore[arg-type]
+        chat_model_factory=lambda _cfg: _FastPassModel(),
+    )
+    subgraph = build_review_item_subgraph(checkpointer=MemorySaver())
+    hit = BidPageSearchHit(
+        file_id=1,
+        file_name="投标.pdf",
+        page_no=2,
+        content="投标响应声明：我司承诺完全响应招标文件全部星号条款无负偏离。",
+        is_toc=False,
+        score=0.03,
+        dense_score=0.68,
+        lexical_score=0.7,
+    )
+
+    with patch("app.graphs.review.subgraph.hybrid_search_bid_pages", new=AsyncMock(return_value=[hit])):
+        result = await subgraph.ainvoke(
+            {
+                "project_id": 102,
+                "company_id": 0,
+                "user_id": 7,
+                "item": {"id": 3, "title": "★星号条款响应", "severity": "high"},
+                "is_deep": True,
+                "enable_hitl": False,
+                "messages": [],
+                "read_pages": [],
+                "material_facts": [],
+                "tender_clause_text": "",
+                "human_hint": None,
+                "target_pages": [],
+                "step_count": 0,
+                "max_steps": 3,
+                "cite_retry_count": 0,
+            },
+            config={"configurable": {"thread_id": "test:judgefirst:pass", "deps": deps}},
+        )
+
+    assert judge_calls == 1
+    assert investigator_calls == 0
+    assert result["verdict"]["status"] == "pass"
+    assert result["verdict"]["confidence"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_judge_first_uncertain_escalates_to_investigator():
+    """直判优先：首轮直判为 not_found/low 时，自动升级进入 investigator 多跳取证后再终审。"""
+    investigator_calls = 0
+    judge_calls = 0
+
+    class _EscalateModel:
+        def bind_tools(self, tools):
+            return self
+
+        def with_structured_output(self, schema):
+            class _Runner:
+                async def ainvoke(self, messages):
+                    nonlocal judge_calls
+                    judge_calls += 1
+                    if judge_calls == 1:
+                        return VerdictOutput(
+                            status="not_found",
+                            severity="high",
+                            reason="首轮页仅见目录线索，未见正文证明。",
+                            suggestion="需进一步追证",
+                            confidence="low",
+                            evidences=[],
+                        )
+                    return VerdictOutput(
+                        status="pass",
+                        severity="low",
+                        reason="深度取证读取第18页确认已缴纳保证金。",
+                        suggestion="无需整改",
+                        confidence="high",
+                        evidences=[
+                            VerdictEvidence(
+                                side="bid",
+                                file_id=1,
+                                file_name="投标.pdf",
+                                page_no=18,
+                                quote="银行回单：已缴纳投标保证金人民币10万元",
+                            )
+                        ],
+                    )
+
+            return _Runner()
+
+        async def ainvoke(self, messages):
+            nonlocal investigator_calls
+            investigator_calls += 1
+            if investigator_calls == 1:
+                return AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "read_bid_pages",
+                            "args": {"start_page": 18, "end_page": 18},
+                            "id": "call_esc_1",
+                        }
+                    ],
+                )
+            return AIMessage(content="已在第18页找到保证金银行回单。")
+
+    deps = ReviewRuntimeDeps(
+        pool=SimpleNamespace(),
+        llm_config=_dummy_llm_cfg(),
+        embedding_config=_dummy_emb_cfg(),
+        go_client=SimpleNamespace(),  # type: ignore[arg-type]
+        chat_model_factory=lambda _cfg: _EscalateModel(),
+    )
+    subgraph = build_review_item_subgraph(checkpointer=MemorySaver())
+    hit = BidPageSearchHit(
+        file_id=1,
+        file_name="投标.pdf",
+        page_no=2,
+        content="保证金缴纳说明见附件第18页。",
+        is_toc=False,
+        score=0.03,
+        dense_score=0.65,
+        lexical_score=0.6,
+    )
+
+    async def fake_read_range(pool, *, project_id, start_page, end_page, file_id=None):
+        return [
+            {
+                "file_id": 1,
+                "file_name": "投标.pdf",
+                "page_no": 18,
+                "content": "银行回单：已缴纳投标保证金人民币10万元。",
+                "is_toc": False,
+            }
+        ]
+
+    with (
+        patch("app.graphs.review.subgraph.hybrid_search_bid_pages", new=AsyncMock(return_value=[hit])),
+        patch("app.graphs.review.tools.read_bid_pages_range", new=fake_read_range),
+    ):
+        result = await subgraph.ainvoke(
+            {
+                "project_id": 103,
+                "company_id": 0,
+                "user_id": 7,
+                "item": {"id": 4, "title": "投标保证金合规", "severity": "high"},
+                "is_deep": True,
+                "enable_hitl": False,
+                "messages": [],
+                "read_pages": [],
+                "material_facts": [],
+                "tender_clause_text": "",
+                "human_hint": None,
+                "target_pages": [],
+                "step_count": 0,
+                "max_steps": 3,
+                "cite_retry_count": 0,
+            },
+            config={"configurable": {"thread_id": "test:judgefirst:escalate", "deps": deps}},
+        )
+
+    assert judge_calls == 2
+    assert investigator_calls == 2
+    assert result["verdict"]["status"] == "pass"
+    assert result["verdict"]["evidences"][0]["page_no"] == 18

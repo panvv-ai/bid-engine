@@ -287,7 +287,17 @@ func copyFileContext(ctx context.Context, source, target string) error {
 	return out.Close()
 }
 
-func (s *Service) parseChunk(ctx context.Context, projectID, runID int64, chunk *model.BidAnalysisV3DocumentChunk, workDir string) error {
+func (s *Service) resolveNormalizedPDFSHA(ctx context.Context, projectID, runID int64) string {
+	var asset model.BidAnalysisV3DocumentAsset
+	if err := s.repo.DB().WithContext(ctx).
+		Where("project_id = ? AND asset_type = ? AND sha256 <> ''", projectID, "normalized_pdf").
+		Order("id DESC").First(&asset).Error; err == nil && strings.TrimSpace(asset.Sha256) != "" {
+		return strings.TrimSpace(asset.Sha256)
+	}
+	return ""
+}
+
+func (s *Service) parseChunk(ctx context.Context, projectID, runID int64, chunk *model.BidAnalysisV3DocumentChunk, workDir, normalizedPDFSHA string) error {
 	localPath := filepath.Join(workDir, fmt.Sprintf("chunk-%04d.pdf", chunk.ChunkNo))
 	var asset model.BidAnalysisV3DocumentAsset
 	if err := s.repo.DB().WithContext(ctx).First(&asset, chunk.PdfAssetID).Error; err != nil {
@@ -300,7 +310,11 @@ func (s *Service) parseChunk(ctx context.Context, projectID, runID int64, chunk 
 		return err
 	}
 	started := time.Now()
-	result, doc, ocrUsed, actualAttempts, err := parseChunkWithRetry(ctx, s.docling, localPath, int(chunk.PageEnd-chunk.PageStart+1))
+	cacheKey := ""
+	if normalizedPDFSHA != "" {
+		cacheKey = fmt.Sprintf("pdf:%s:pages:%d-%d", normalizedPDFSHA, chunk.PageStart, chunk.PageEnd)
+	}
+	result, doc, ocrUsed, actualAttempts, err := parseChunkWithRetry(ctx, s.docling, localPath, int(chunk.PageEnd-chunk.PageStart+1), cacheKey)
 	if err != nil {
 		return err
 	}
@@ -365,13 +379,13 @@ func doclingTransientError(err error) bool {
 // parseChunkWithRetry 对单个页块执行最多 3 次完整解析尝试。每次尝试覆盖
 // Docling 解析、JSON 反序列化、页数校验与稀疏页 OCR 分支；失败统一重试，
 // 避免 JSON 反序列化失败、页数不完整等可重试失败直接报废整个页块。
-func parseChunkWithRetry(ctx context.Context, svc docling.Service, localPath string, expectedPages int) (result *docling.ParseResult, doc *docling.DoclingDocument, ocrUsed bool, attempts int, err error) {
+func parseChunkWithRetry(ctx context.Context, svc docling.Service, localPath string, expectedPages int, cacheKey string) (result *docling.ParseResult, doc *docling.DoclingDocument, ocrUsed bool, attempts int, err error) {
 	for attempt := 1; attempt <= 3; attempt++ {
 		if err = ctx.Err(); err != nil {
 			return nil, nil, false, attempt, err
 		}
 		attempts = attempt
-		result, doc, ocrUsed, err = parseChunkOnce(ctx, svc, localPath, expectedPages)
+		result, doc, ocrUsed, err = parseChunkOnce(ctx, svc, localPath, expectedPages, cacheKey, attempt > 1)
 		if err == nil {
 			return result, doc, ocrUsed, attempts, nil
 		}
@@ -388,8 +402,8 @@ func parseChunkWithRetry(ctx context.Context, svc docling.Service, localPath str
 
 // parseChunkOnce 执行一次完整的页块解析尝试：
 // Docling 解析 → ParseDocument → 页数校验 →（文本稀疏时）OCR 重解析与校验。
-func parseChunkOnce(ctx context.Context, svc docling.Service, localPath string, expectedPages int) (*docling.ParseResult, *docling.DoclingDocument, bool, error) {
-	result, err := svc.Parse(ctx, localPath, &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DocumentTimeout: 600})
+func parseChunkOnce(ctx context.Context, svc docling.Service, localPath string, expectedPages int, cacheKey string, bypassCache bool) (*docling.ParseResult, *docling.DoclingDocument, bool, error) {
+	result, err := svc.Parse(ctx, localPath, &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DocumentTimeout: 600, CacheKey: cacheKey, BypassCache: bypassCache})
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -409,7 +423,7 @@ func parseChunkOnce(ctx context.Context, svc docling.Service, localPath string, 
 	ocrUsed := false
 	if documentTextChars(doc) < expectedPages*40 {
 		ocr := true
-		ocrResult, ocrErr := svc.Parse(ctx, localPath, &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DoOCR: &ocr, OCRLang: []string{"zh", "en"}, DocumentTimeout: 600})
+		ocrResult, ocrErr := svc.Parse(ctx, localPath, &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DoOCR: &ocr, OCRLang: []string{"zh", "en"}, DocumentTimeout: 600, CacheKey: cacheKey, BypassCache: bypassCache})
 		if ocrErr != nil {
 			return nil, nil, false, fmt.Errorf("稀疏页块 OCR 解析失败: %w", ocrErr)
 		}
@@ -429,10 +443,35 @@ func parseChunkOnce(ctx context.Context, svc docling.Service, localPath string, 
 	return result, doc, ocrUsed, nil
 }
 
+func tableTextChars(table docling.TableItem) int {
+	total := 0
+	for _, c := range table.Captions {
+		total += len([]rune(strings.TrimSpace(c.Text)))
+	}
+	if len(table.Data.TableCells) > 0 {
+		for _, cell := range table.Data.TableCells {
+			total += len([]rune(strings.TrimSpace(cell.Text)))
+		}
+		return total
+	}
+	for _, row := range table.Data.Grid {
+		for _, cell := range row {
+			total += len([]rune(strings.TrimSpace(cell.Text)))
+		}
+	}
+	return total
+}
+
 func documentTextChars(doc *docling.DoclingDocument) int {
+	if doc == nil {
+		return 0
+	}
 	total := 0
 	for _, t := range doc.Texts {
 		total += len([]rune(strings.TrimSpace(t.Text)))
+	}
+	for _, tbl := range doc.Tables {
+		total += tableTextChars(tbl)
 	}
 	return total
 }
@@ -464,8 +503,32 @@ func buildChunkIndex(projectID, runID int64, chunk *model.BidAnalysisV3DocumentC
 	sort.Ints(pageKeys)
 	charsByPage := map[int]int{}
 	for _, text := range doc.Texts {
+		n := len([]rune(strings.TrimSpace(text.Text)))
 		for _, p := range text.Prov {
-			charsByPage[p.PageNo] += len([]rune(text.Text))
+			charsByPage[p.PageNo] += n
+		}
+	}
+	for _, tbl := range doc.Tables {
+		tblChars := tableTextChars(tbl)
+		if tblChars == 0 || len(tbl.Prov) == 0 {
+			continue
+		}
+		seen := make(map[int]struct{}, len(tbl.Prov))
+		pages := make([]int, 0, len(tbl.Prov))
+		for _, p := range tbl.Prov {
+			if _, ok := seen[p.PageNo]; !ok {
+				seen[p.PageNo] = struct{}{}
+				pages = append(pages, p.PageNo)
+			}
+		}
+		perPage := tblChars / len(pages)
+		rem := tblChars % len(pages)
+		for idx, pageNo := range pages {
+			add := perPage
+			if idx < rem {
+				add++
+			}
+			charsByPage[pageNo] += add
 		}
 	}
 	for _, local := range pageKeys {

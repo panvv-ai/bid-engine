@@ -14,7 +14,12 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from app.core.llm_factory import build_chat_model
+from app.core.llm_factory import (
+    build_chat_model,
+    invoke_llm_with_retry,
+    mark_structured_output_unsupported,
+    supports_structured_output,
+)
 from app.graphs.review.citation import verify_verdict_citations
 from app.graphs.review.state import (
     EvidencePage,
@@ -27,7 +32,25 @@ from app.indexing.bid_pages import hybrid_search_bid_pages, read_bid_pages_by_nu
 
 logger = logging.getLogger(__name__)
 
-FAST_PATH_DENSE_THRESHOLD = 0.72
+# 首轮直判阈值：语义分达到该阈值且无需企业素材交叉核验时，先由 judge 尝试单轮直判；
+# 仅高置信且通过 0-Token 引文校验的 pass/na 结论直接定案，其余存疑/异常/低置信自动升级为多跳深度取证。
+JUDGE_FIRST_DENSE_THRESHOLD = 0.55
+_MATERIAL_CHECK_KEYWORDS = (
+    "营业执照",
+    "资质",
+    "证书",
+    "高新技术",
+    "ISO",
+    "业绩",
+    "合同",
+    "项目经理",
+    "职称",
+    "执业",
+    "社保",
+    "信用",
+    "财务报告",
+    "审计报告",
+)
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 _REVIEW_TOOL_LABELS: dict[str, str] = {
@@ -237,21 +260,34 @@ def _parse_verdict_from_text(raw: str, default_severity: str) -> VerdictOutput:
     return VerdictOutput.model_validate(data)
 
 
+def _item_needs_material_check(item: dict[str, Any], company_id: int) -> bool:
+    """项目关联企业素材库且当前检查项涉及证照/业绩/人员核验时，先交由取证员核查素材库。"""
+    if company_id <= 0:
+        return False
+    text = " ".join(
+        str(item.get(k) or "")
+        for k in ("category", "title", "requirement", "expected_evidence")
+    )
+    return any(kw in text for kw in _MATERIAL_CHECK_KEYWORDS)
+
+
 async def _invoke_structured_verdict(
     model: Any,
     messages: list[Any],
     default_severity: str,
+    llm_cfg: Any = None,
 ) -> VerdictOutput:
-    """优先使用 with_structured_output(VerdictOutput)，不兼容提供方自动回退纯文本 JSON 解析。"""
-    if hasattr(model, "with_structured_output"):
+    """优先使用 with_structured_output(VerdictOutput)，不兼容提供方缓存后直接走纯文本 JSON 解析。"""
+    if hasattr(model, "with_structured_output") and supports_structured_output(llm_cfg):
         try:
             structured = model.with_structured_output(VerdictOutput)
-            res = await structured.ainvoke(messages)
+            res = await invoke_llm_with_retry(structured, messages, label="review_judge_structured")
             if isinstance(res, VerdictOutput):
                 return res
             if isinstance(res, dict):
                 return VerdictOutput.model_validate(res)
         except Exception as exc:
+            mark_structured_output_unsupported(llm_cfg, exc)
             logger.debug("with_structured_output fallback to json mode: %s", exc)
 
     json_hint = HumanMessage(
@@ -262,7 +298,7 @@ async def _invoke_structured_verdict(
             '"evidences":[{"side":"bid|tender|material","file_id":0,"file_name":"","page_no":1,"quote":"逐字原文片段"}]}'
         )
     )
-    resp = await model.ainvoke([*messages, json_hint])
+    resp = await invoke_llm_with_retry(model, [*messages, json_hint], label="review_judge_json")
     content = getattr(resp, "content", "")
     if isinstance(content, list):
         content = "".join(
@@ -339,13 +375,15 @@ async def init_retrieve_node(
                 exc,
             )
 
-    # 快路径条件：普通项 + 无人工线索 + 已命中页 + Top-1 语义分高于高置信阈值
+    # 直判优先条件：无人工补充线索 + 首轮检索命中相关页面 + 无需强制交叉核验企业素材库。
+    # 命中后先由 judge 单轮判定，仅高置信且通过 0-Token 引文校验的 pass/na 直接定案，
+    # 若结论存疑、低置信或判为 error/warning/not_found，将在 verify_citation 自动升级进入多跳深度取证。
+    company_id = int(state.get("company_id", 0))
     fast_path = (
-        (not is_deep)
-        and (not (human_hint and human_hint.strip()))
-        and (not target_pages)
+        (not (human_hint and human_hint.strip()))
         and len(collected) > 0
-        and top_dense >= FAST_PATH_DENSE_THRESHOLD
+        and (top_dense >= JUDGE_FIRST_DENSE_THRESHOLD or bool(target_pages))
+        and (not _item_needs_material_check(item, company_id))
     )
 
     max_steps = 3 if is_deep else 1
@@ -361,7 +399,7 @@ async def init_retrieve_node(
 
     hit_pages = sorted({int(p.get("page_no") or 0) for p in collected if int(p.get("page_no") or 0) > 0})
     page_desc = "、".join(f"P{p}" for p in hit_pages[:6]) if hit_pages else "未命中"
-    route_desc = "高置信直入终审判定" if fast_path else "进入多跳自主取证"
+    route_desc = "进入首轮直判（存疑自动升级深度取证）" if fast_path else "进入多跳自主取证"
     _emit_review_trace(
         config,
         item,
@@ -381,6 +419,7 @@ async def init_retrieve_node(
         "messages": clear_msgs,
         "read_pages": collected,
         "fast_path": fast_path,
+        "deep_investigated": not fast_path,
         "top_dense_score": top_dense,
         "max_steps": max_steps,
         "step_count": 0,
@@ -430,6 +469,13 @@ async def investigator_node(
             f"当前可用工具轮次：第 {step_count + 1}/{max_steps} 轮。"
             "请判断是否需要调用工具进一步追证；若证据已充分，直接给出取证摘要。"
         )
+        prior_verdict = state.get("verdict")
+        if prior_verdict and state.get("fast_path"):
+            user_content += (
+                f"\n\n【首轮直判存疑说明】首轮基于已读页暂判为“{prior_verdict.get('status')}”"
+                f"（置信度：{prior_verdict.get('confidence')}），理由：{str(prior_verdict.get('reason') or '')[:300]}。"
+                "请重点通过查目录、换词检索、连续读页或核验素材库补全缺失证据，避免误判或漏查。"
+            )
         prompt_messages.append(HumanMessage(content=user_content))
         if existing_msgs:
             # HITL reinvestigate 场景保留简短上下文提示，但不重复塞旧工具链
@@ -466,7 +512,8 @@ async def investigator_node(
 
     try:
         bound = model.bind_tools(bundle.tools) if hasattr(model, "bind_tools") else model
-        ai_msg = await bound.ainvoke(prompt_messages)
+        # 瞬时故障（429/5xx/超时/连接中断）按梯次退避重试后再降级，避免偶发限流直接跳过取证
+        ai_msg = await invoke_llm_with_retry(bound, prompt_messages, label="review_investigator")
     except Exception as exc:
         logger.warning(
             "investigator bind_tools/invoke failed, falling through to judge: %s",
@@ -481,7 +528,7 @@ async def investigator_node(
             status="warning",
             detail={"error": str(exc)[:180]},
         )
-        return {"step_count": max_steps}
+        return {"step_count": max_steps, "deep_investigated": True}
 
     tcalls = getattr(ai_msg, "tool_calls", None) or []
     if tcalls:
@@ -509,7 +556,7 @@ async def investigator_node(
             detail={"read_pages_count": len(read_pages)},
         )
 
-    return {"messages": [ai_msg]}
+    return {"messages": [ai_msg], "deep_investigated": True}
 
 
 def _route_after_investigator(state: ReviewItemState) -> Literal["tool_node", "judge"]:
@@ -650,6 +697,15 @@ async def tool_node(
     }
 
 
+def _route_after_tool(state: ReviewItemState) -> Literal["investigator", "judge"]:
+    """工具轮次已达上限时直接进入终审判定，避免多做一轮注定无法调工具的 investigator LLM 调用。"""
+    step_count = int(state.get("step_count", 0))
+    max_steps = int(state.get("max_steps", 1))
+    if step_count >= max_steps:
+        return "judge"
+    return "investigator"
+
+
 async def judge_node(
     state: ReviewItemState,
     config: RunnableConfig,
@@ -710,6 +766,7 @@ async def judge_node(
         model,
         messages,
         default_severity=str(item.get("severity") or "medium"),
+        llm_cfg=deps.llm_config,
     )
     # 若使用了素材核验但模型漏输出 material 证据，而 reason 明确引用了素材，则保持原样由模型负责；
     # 归一化 severity：pass/na 一律 low
@@ -766,6 +823,34 @@ async def verify_citation_node(
     errors, valid_evidences = verify_verdict_citations(verdict, read_pages)
     if not errors:
         verdict.evidences = valid_evidences
+        needs_deep_escalation = (
+            bool(state.get("fast_path"))
+            and (not bool(state.get("deep_investigated")))
+            and int(state.get("step_count", 0)) < int(state.get("max_steps", 1))
+            and (
+                verdict.status not in ("pass", "na")
+                or verdict.confidence != "high"
+            )
+        )
+        if needs_deep_escalation:
+            _emit_review_trace(
+                config,
+                item,
+                step_key=f"item:{item.get('id')}:escalate_deep",
+                node="verify_citations",
+                title=(
+                    f"首轮直判为“{_VERDICT_STATUS_LABELS.get(verdict.status, verdict.status)}”"
+                    f"（置信度：{verdict.confidence}），升级进入多跳深度取证"
+                ),
+                status="warning",
+                detail={"verdict": verdict.status, "confidence": verdict.confidence},
+            )
+            return {
+                "verdict": verdict.model_dump(),
+                "citation_errors": [],
+                "deep_investigated": True,
+                "cite_retry_count": 0,
+            }
         _emit_review_trace(
             config,
             item,
@@ -829,9 +914,19 @@ async def verify_citation_node(
     }
 
 
-def _route_after_verify(state: ReviewItemState) -> Literal["judge", "human_gate"]:
+def _route_after_verify(state: ReviewItemState) -> Literal["judge", "investigator", "human_gate"]:
     if state.get("citation_errors"):
         return "judge"
+    # 首轮直判未达到高置信通过且刚刚标记升级深度取证（尚未跑过任何工具步），转入 investigator 追证
+    if (
+        bool(state.get("fast_path"))
+        and bool(state.get("deep_investigated"))
+        and int(state.get("step_count", 0)) == 0
+        and not (state.get("messages") or [])
+    ):
+        raw_v = state.get("verdict") or {}
+        if raw_v.get("status") not in ("pass", "na") or raw_v.get("confidence") != "high":
+            return "investigator"
     return "human_gate"
 
 
@@ -898,6 +993,7 @@ async def human_gate_node(
                 "cite_retry_count": 0,
                 "citation_errors": [],
                 "fast_path": False,
+                "deep_investigated": True,
                 # 人工补充线索重审后直接产出最终结论，不再二次挂起
                 "enable_hitl": False,
                 "hitl_resolved_action": "reinvestigate",
@@ -953,12 +1049,16 @@ def build_review_item_subgraph(*, checkpointer: Any = None):
         _route_after_investigator,
         {"tool_node": "tool_node", "judge": "judge"},
     )
-    builder.add_edge("tool_node", "investigator")
+    builder.add_conditional_edges(
+        "tool_node",
+        _route_after_tool,
+        {"investigator": "investigator", "judge": "judge"},
+    )
     builder.add_edge("judge", "verify_citation")
     builder.add_conditional_edges(
         "verify_citation",
         _route_after_verify,
-        {"judge": "judge", "human_gate": "human_gate"},
+        {"judge": "judge", "investigator": "investigator", "human_gate": "human_gate"},
     )
 
     return builder.compile(checkpointer=checkpointer)

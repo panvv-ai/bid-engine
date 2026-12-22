@@ -249,14 +249,37 @@ func (s *Service) RunPipelineFrom(ctx context.Context, projectID, runID, userID 
 		// 异步幂等同步正文块至 bid-agent idx_tender_blocks
 		s.syncTenderBlocksAsync(projectID, runID, "document_parsing")
 	}
-	if startIndex <= repov3.StageIndex("document_summary") {
-		if err = s.runControlledStage(ctx, runID, "document_summary", func(stageCtx context.Context) error {
-			return s.generateDocumentSummary(stageCtx, projectID, runID, userID)
-		}); err != nil {
-			// 内容类摘要失败在 generateDocumentSummary 内部已降级为告警并标记 partial；
-			// 只有基础设施类失败（LLM 不可达/429/504）会冒泡到这里，按整阶段失败处理（告警已在阶段内落库）。
-			return fail("document_summary", err)
+	// Docling 解析完成后，“文档摘要”与“章节识别 → 章节抽取（含固定字段并行）”互不依赖，
+	// 并发执行并在进入 content_consolidating 前汇聚；若后序阶段提前失败或触发控制，立即取消摘要协程。
+	var (
+		summaryStarted bool
+		summaryCancel  context.CancelFunc
+		summaryDone    chan error
+	)
+	waitSummary := func(cancelFirst bool) error {
+		if !summaryStarted {
+			return nil
 		}
+		summaryStarted = false
+		if cancelFirst && summaryCancel != nil {
+			summaryCancel()
+		}
+		err := <-summaryDone
+		if summaryCancel != nil {
+			summaryCancel()
+		}
+		return err
+	}
+	if startIndex <= repov3.StageIndex("document_summary") {
+		summaryCtx, cancel := context.WithCancel(ctx)
+		summaryCancel = cancel
+		summaryDone = make(chan error, 1)
+		summaryStarted = true
+		go func() {
+			summaryDone <- s.runControlledStage(summaryCtx, runID, "document_summary", func(stageCtx context.Context) error {
+				return s.generateDocumentSummary(stageCtx, projectID, runID, userID)
+			})
+		}()
 	}
 	var chapters []*model.BidAnalysisV3Chapter
 	if startIndex <= repov3.StageIndex("chapter_identifying") {
@@ -265,24 +288,33 @@ func (s *Service) RunPipelineFrom(ctx context.Context, projectID, runID, userID 
 			return err
 		})
 		if err != nil {
+			_ = waitSummary(true)
 			return fail("chapter_identifying", err)
 		}
 	} else if startIndex <= repov3.StageIndex("chapter_fact_extracting") {
 		chapters, err = s.repo.Chapters(ctx, runID)
 		if err != nil {
+			_ = waitSummary(true)
 			return fail("chapter_fact_extracting", err)
 		}
 	}
 	if startIndex <= repov3.StageIndex("chapter_fact_extracting") {
 		tables, tableErr := s.repo.Tables(ctx, runID)
 		if tableErr != nil {
+			_ = waitSummary(true)
 			return fail("chapter_fact_extracting", tableErr)
 		}
 		if err = s.runControlledStage(ctx, runID, "chapter_fact_extracting", func(stageCtx context.Context) error {
 			return s.extractAllChapters(stageCtx, projectID, runID, userID, chapters, tables)
 		}); err != nil {
+			_ = waitSummary(true)
 			return fail("chapter_fact_extracting", err)
 		}
+	}
+	if summaryErr := waitSummary(false); summaryErr != nil {
+		// 内容类摘要失败在 generateDocumentSummary 内部已降级为告警并标记 partial；
+		// 只有基础设施类失败（LLM 不可达/429/504）或运行控制会冒泡到这里。
+		return fail("document_summary", summaryErr)
 	}
 	if startIndex <= repov3.StageIndex("content_consolidating") {
 		if err = s.runControlledStage(ctx, runID, "content_consolidating", func(stageCtx context.Context) error {
@@ -414,6 +446,7 @@ func (s *Service) parseAllChunks(ctx context.Context, projectID, runID int64, ch
 	if err != nil {
 		return err
 	}
+	normalizedPDFSHA := s.resolveNormalizedPDFSHA(ctx, projectID, runID)
 	sem := make(chan struct{}, s.doclingConcurrency)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -441,7 +474,7 @@ func (s *Service) parseAllChunks(ctx context.Context, projectID, runID int64, ch
 				mu.Unlock()
 				return
 			}
-			err := s.parseChunk(ctx, projectID, runID, chunk, workDir)
+			err := s.parseChunk(ctx, projectID, runID, chunk, workDir, normalizedPDFSHA)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -511,26 +544,29 @@ func (s *Service) extractAllChapters(ctx context.Context, projectID, runID, user
 	var persistenceErr error
 	var infraErr error
 	var infraChapters []warningChapterRef
-	warmupDone := make(chan struct{})
-	for chapterIndex, ch := range chapters {
-		chapterIndex := chapterIndex
+	// 固定字段抽取仅依赖全文块与表格，与各章节抽取互不依赖，共享全局 LLM 并发配额同时启动，
+	// 并在 persistConsolidatedFacts 前完成汇聚。
+	type fixedFieldsResult struct {
+		partial bool
+		err     error
+	}
+	fixedFieldsDone := make(chan fixedFieldsResult, 1)
+	go func() {
+		ffPartial, ffErr := s.extractFixedFields(stageCtx, projectID, runID, userID, allBlocks, tables, sources, attempt, specs)
+		if ffErr != nil && (errors.Is(ffErr, context.Canceled) || isLLMStageFatal(ffErr)) {
+			cancelStage()
+		}
+		fixedFieldsDone <- fixedFieldsResult{partial: ffPartial, err: ffErr}
+	}()
+
+	// 各章节抽取互不依赖（输入仅为本章块与表格），统一由 llmConcurrency 信号量限流并发执行；
+	// 不再让第 0 章单独串行“预热”后再放行其它章节。结构化输出兼容模式由 invokeStructuredLLM
+	// 逐次按固定顺序降级并进程内缓存，并发下每章的请求内容与最终采用的格式均与串行一致。
+	for _, ch := range chapters {
 		ch := ch
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if chapterIndex == 0 {
-				defer close(warmupDone)
-			} else {
-				select {
-				case <-warmupDone:
-				case <-stageCtx.Done():
-					mu.Lock()
-					failed++
-					mu.Unlock()
-					progressEvents <- false
-					return
-				}
-			}
 			unitSucceeded := false
 			defer func() { progressEvents <- unitSucceeded }()
 			select {
@@ -580,6 +616,7 @@ func (s *Service) extractAllChapters(ctx context.Context, projectID, runID, user
 		}()
 	}
 	wg.Wait()
+	ffRes := <-fixedFieldsDone
 	close(progressEvents)
 	if progressErr := <-progressDone; progressErr != nil && persistenceErr == nil {
 		persistenceErr = progressErr
@@ -594,21 +631,27 @@ func (s *Service) extractAllChapters(ctx context.Context, projectID, runID, user
 	if persistenceErr != nil {
 		return persistenceErr
 	}
+	if ffRes.err != nil && isLLMStageFatal(ffRes.err) {
+		return ffRes.err
+	}
 	if usable == 0 {
 		return fmt.Errorf("全部 %d 个章节提取失败", len(chapters))
 	}
-	fixedFieldsPartial, err := s.extractFixedFields(ctx, projectID, runID, userID, allBlocks, tables, sources, attempt, specs)
+	if ffRes.err != nil {
+		return ffRes.err
+	}
+	if ffRes.partial {
+		partial++
+	}
+	consolidateIssues, err := s.persistConsolidatedFacts(ctx, projectID, runID, userID, attempt)
 	if err != nil {
 		return err
 	}
-	if fixedFieldsPartial {
+	if consolidateIssues {
 		partial++
 	}
-	if err := s.persistConsolidatedFacts(ctx, projectID, runID, userID); err != nil {
-		return err
-	}
 	// 条款整编（去重合并、剔除与字段同名项、统一分级）放在 AI 解读之前，减少解读调用量。
-	if err := s.curateClauses(ctx, projectID, runID, userID); err != nil {
+	if err := s.curateClauses(ctx, projectID, runID, userID, attempt); err != nil {
 		return err
 	}
 	if err := s.generateAiInterpretations(ctx, projectID, runID, userID); err != nil {

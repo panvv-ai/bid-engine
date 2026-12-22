@@ -3,7 +3,9 @@ package bidreview
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"bid-engine/pkg/db/model"
@@ -88,64 +90,35 @@ func (s *svcImpl) startAsyncPipeline(ctx context.Context, projID, userID int64, 
 			continue
 		}
 
-		// 重跑/重试前清理该阶段产物，保证幂等
-		if err := s.clearStageData(flowCtx, proj, stage); err != nil {
-			s.logger.Warnw("阶段数据清理失败（继续执行）", "project_id", projID, "stage", stage, "err", err)
-		}
-
-		// 标记 running：同步把项目状态拉回 running，避免出现“failed + running”自相矛盾态
-		stageStatus[stage] = bidreviewRepo.StageStatusRunning
-		progress := bidreviewRepo.CalculateProgress(stageStatus)
-		if err := s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
-			"status":     bidreviewRepo.ProjectStatusRunning,
-			"stage":      stage,
-			"progress":   progress,
-			"last_error": "",
-		}); err != nil {
-			s.logger.Warnw("更新项目运行状态失败", "project_id", projID, "stage", stage, "err", err)
-		}
-		stageJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
-		_ = s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{"stage_status": stageJSON})
-		s.beginStageRun(flowCtx, projID, stage)
-
-		startedAt := time.Now()
-		stageErr := s.executeStage(flowCtx, proj, stage)
-		if stageErr != nil {
-			if s.isCancelled(flowCtx, projID) {
-				cancelAt := time.Now()
-				stageStatus[stage] = bidreviewRepo.StageStatusPending
-				cancelledJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
-				_ = s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
-					"status":       bidreviewRepo.ProjectStatusCancelled,
-					"stage_status": cancelledJSON,
-					"finished_at":  cancelAt,
-					"cancelled_at": cancelAt,
-					"last_error":   "",
-				})
-				s.finishStageRun(flowCtx, projID, stage, bidreviewRepo.StageStatusPending, nil)
-				s.logger.Infow("审核任务在阶段执行中被取消", "project_id", projID, "stage", stage)
-				return taskqueue.Cancelled("用户取消审核任务")
+		// 并行阶段组 1：招标解析与投标解析互不依赖，均未完成时并发执行，缩短主路径时长。
+		if stage == bidreviewRepo.StageTenderParse &&
+			stageStatus[bidreviewRepo.StageBidParse] != bidreviewRepo.StageStatusSucceeded &&
+			stageStatus[bidreviewRepo.StageBidParse] != bidreviewRepo.StageStatusSkipped {
+			if err := s.runParallelStageGroup(flowCtx, proj, stageStatus, []string{
+				bidreviewRepo.StageTenderParse,
+				bidreviewRepo.StageBidParse,
+			}); err != nil {
+				return err
 			}
-			s.logger.Infow("阶段执行失败", "project_id", projID, "stage", stage, "err", stageErr, "cost_ms", time.Since(startedAt).Milliseconds())
-			stageStatus[stage] = bidreviewRepo.StageStatusFailed
-			failedJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
-			_ = s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
-				"stage_status": failedJSON,
-				"status":       bidreviewRepo.ProjectStatusFailed,
-				"last_error":   stage + " 失败: " + repoLLM.FriendlyMessage(stageErr),
-				"progress":     progress,
-			})
-			s.finishStageRun(flowCtx, projID, stage, bidreviewRepo.StageStatusFailed, stageErr)
-			return fmt.Errorf("阶段 %s 失败: %w", stage, stageErr)
+			continue
 		}
 
-		stageStatus[stage] = bidreviewRepo.StageStatusSucceeded
-		progress = bidreviewRepo.CalculateProgress(stageStatus)
-		if err := s.repo.UpdateProjectStageStatus(flowCtx, projID, stageStatus, stage, progress); err != nil {
-			s.logger.Warnw("更新阶段状态失败", "project_id", projID, "stage", stage, "err", err)
+		// 并行阶段组 2：清单建成后，规范版式扫描（纯规则）与全书一致性扫描互不依赖，提前并发执行。
+		if stage == bidreviewRepo.StageConsistencyScan &&
+			stageStatus[bidreviewRepo.StageFormatScan] != bidreviewRepo.StageStatusSucceeded &&
+			stageStatus[bidreviewRepo.StageFormatScan] != bidreviewRepo.StageStatusSkipped {
+			if err := s.runParallelStageGroup(flowCtx, proj, stageStatus, []string{
+				bidreviewRepo.StageConsistencyScan,
+				bidreviewRepo.StageFormatScan,
+			}); err != nil {
+				return err
+			}
+			continue
 		}
-		s.finishStageRun(flowCtx, projID, stage, bidreviewRepo.StageStatusSucceeded, nil)
-		s.logger.Infow("阶段完成", "project_id", projID, "stage", stage, "cost_ms", time.Since(startedAt).Milliseconds())
+
+		if err := s.runSingleStage(flowCtx, proj, stageStatus, stage); err != nil {
+			return err
+		}
 	}
 
 	if bidreviewRepo.HasFailedStage(stageStatus) {
@@ -177,6 +150,183 @@ func (s *svcImpl) startAsyncPipeline(ctx context.Context, projID, userID int64, 
 	})
 	s.logger.Infow("审核流水线完成", "project_id", projID, "items", total, "score", scoreTotal, "score_max", scoreMax)
 	return nil
+}
+
+// runSingleStage 执行单个审核阶段并维护阶段运行态与项目进度。
+func (s *svcImpl) runSingleStage(flowCtx context.Context, proj *model.BidReviewV2Project, stageStatus map[string]string, stage string) error {
+	projID := proj.ID
+	if err := s.clearStageData(flowCtx, proj, stage); err != nil {
+		s.logger.Warnw("阶段数据清理失败（继续执行）", "project_id", projID, "stage", stage, "err", err)
+	}
+
+	stageStatus[stage] = bidreviewRepo.StageStatusRunning
+	progress := bidreviewRepo.CalculateProgress(stageStatus)
+	stageJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
+	if err := s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
+		"status":       bidreviewRepo.ProjectStatusRunning,
+		"stage":        stage,
+		"progress":     progress,
+		"stage_status": stageJSON,
+		"last_error":   "",
+	}); err != nil {
+		s.logger.Warnw("更新项目运行状态失败", "project_id", projID, "stage", stage, "err", err)
+	}
+	s.beginStageRun(flowCtx, projID, stage)
+
+	startedAt := time.Now()
+	stageErr := s.executeStage(flowCtx, proj, stage)
+	if stageErr != nil {
+		if s.isCancelled(flowCtx, projID) {
+			cancelAt := time.Now()
+			stageStatus[stage] = bidreviewRepo.StageStatusPending
+			cancelledJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
+			_ = s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
+				"status":       bidreviewRepo.ProjectStatusCancelled,
+				"stage_status": cancelledJSON,
+				"finished_at":  cancelAt,
+				"cancelled_at": cancelAt,
+				"last_error":   "",
+			})
+			s.finishStageRun(flowCtx, projID, stage, bidreviewRepo.StageStatusPending, nil)
+			s.logger.Infow("审核任务在阶段执行中被取消", "project_id", projID, "stage", stage)
+			return taskqueue.Cancelled("用户取消审核任务")
+		}
+		s.logger.Infow("阶段执行失败", "project_id", projID, "stage", stage, "err", stageErr, "cost_ms", time.Since(startedAt).Milliseconds())
+		stageStatus[stage] = bidreviewRepo.StageStatusFailed
+		failedJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
+		_ = s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
+			"stage_status": failedJSON,
+			"status":       bidreviewRepo.ProjectStatusFailed,
+			"last_error":   stage + " 失败: " + repoLLM.FriendlyMessage(stageErr),
+			"progress":     progress,
+		})
+		s.finishStageRun(flowCtx, projID, stage, bidreviewRepo.StageStatusFailed, stageErr)
+		return fmt.Errorf("阶段 %s 失败: %w", stage, stageErr)
+	}
+
+	stageStatus[stage] = bidreviewRepo.StageStatusSucceeded
+	progress = bidreviewRepo.CalculateProgress(stageStatus)
+	if err := s.repo.UpdateProjectStageStatus(flowCtx, projID, stageStatus, stage, progress); err != nil {
+		s.logger.Warnw("更新阶段状态失败", "project_id", projID, "stage", stage, "err", err)
+	}
+	s.finishStageRun(flowCtx, projID, stage, bidreviewRepo.StageStatusSucceeded, nil)
+	s.logger.Infow("阶段完成", "project_id", projID, "stage", stage, "cost_ms", time.Since(startedAt).Milliseconds())
+	return nil
+}
+
+// runParallelStageGroup 并发执行一组互不依赖的审核阶段：
+// 任一阶段完成后即时持久化其 succeeded 状态（以便部分失败重试时无需重跑已成功的一侧）；
+// 任一阶段失败或用户取消时立即取消同组其它阶段并准确落库状态。
+func (s *svcImpl) runParallelStageGroup(flowCtx context.Context, proj *model.BidReviewV2Project, stageStatus map[string]string, stages []string) error {
+	projID := proj.ID
+	for _, st := range stages {
+		if err := s.clearStageData(flowCtx, proj, st); err != nil {
+			s.logger.Warnw("阶段数据清理失败（继续执行）", "project_id", projID, "stage", st, "err", err)
+		}
+		stageStatus[st] = bidreviewRepo.StageStatusRunning
+	}
+	progress := bidreviewRepo.CalculateProgress(stageStatus)
+	stageJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
+	if err := s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
+		"status":       bidreviewRepo.ProjectStatusRunning,
+		"stage":        stages[0],
+		"progress":     progress,
+		"stage_status": stageJSON,
+		"last_error":   "",
+	}); err != nil {
+		s.logger.Warnw("更新并行阶段运行状态失败", "project_id", projID, "stages", stages, "err", err)
+	}
+	for _, st := range stages {
+		s.beginStageRun(flowCtx, projID, st)
+	}
+
+	groupCtx, cancelGroup := context.WithCancel(flowCtx)
+	defer cancelGroup()
+
+	type stageOutcome struct {
+		stage  string
+		err    error
+		costMS int64
+	}
+	var (
+		mu          sync.Mutex
+		wg          sync.WaitGroup
+		firstFail   *stageOutcome
+		failedStages []stageOutcome
+	)
+	for _, st := range stages {
+		st := st
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			startedAt := time.Now()
+			err := s.executeStage(groupCtx, proj, st)
+			costMS := time.Since(startedAt).Milliseconds()
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				out := stageOutcome{stage: st, err: err, costMS: costMS}
+				failedStages = append(failedStages, out)
+				if firstFail == nil {
+					firstFail = &out
+					cancelGroup()
+				}
+				return
+			}
+			stageStatus[st] = bidreviewRepo.StageStatusSucceeded
+			curProgress := bidreviewRepo.CalculateProgress(stageStatus)
+			if uErr := s.repo.UpdateProjectStageStatus(context.WithoutCancel(flowCtx), projID, stageStatus, st, curProgress); uErr != nil {
+				s.logger.Warnw("更新并行阶段完成状态失败", "project_id", projID, "stage", st, "err", uErr)
+			}
+			s.finishStageRun(context.WithoutCancel(flowCtx), projID, st, bidreviewRepo.StageStatusSucceeded, nil)
+			s.logger.Infow("并行阶段完成", "project_id", projID, "stage", st, "cost_ms", costMS)
+		}()
+	}
+	wg.Wait()
+
+	if firstFail == nil {
+		return nil
+	}
+
+	persistCtx := context.WithoutCancel(flowCtx)
+	if s.isCancelled(persistCtx, projID) {
+		cancelAt := time.Now()
+		for _, out := range failedStages {
+			stageStatus[out.stage] = bidreviewRepo.StageStatusPending
+			s.finishStageRun(persistCtx, projID, out.stage, bidreviewRepo.StageStatusPending, nil)
+		}
+		cancelledJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
+		_ = s.repo.UpdateProjectFields(persistCtx, projID, map[string]interface{}{
+			"status":       bidreviewRepo.ProjectStatusCancelled,
+			"stage_status": cancelledJSON,
+			"finished_at":  cancelAt,
+			"cancelled_at": cancelAt,
+			"last_error":   "",
+		})
+		s.logger.Infow("审核任务在并行阶段执行中被取消", "project_id", projID, "stages", stages)
+		return taskqueue.Cancelled("用户取消审核任务")
+	}
+
+	for _, out := range failedStages {
+		if out.stage == firstFail.stage {
+			s.logger.Infow("并行阶段执行失败", "project_id", projID, "stage", out.stage, "err", out.err, "cost_ms", out.costMS)
+			stageStatus[out.stage] = bidreviewRepo.StageStatusFailed
+			s.finishStageRun(persistCtx, projID, out.stage, bidreviewRepo.StageStatusFailed, out.err)
+		} else {
+			// 被同组失败连带取消的阶段回退为 pending，重试时按需执行
+			stageStatus[out.stage] = bidreviewRepo.StageStatusPending
+			s.finishStageRun(persistCtx, projID, out.stage, bidreviewRepo.StageStatusPending, nil)
+		}
+	}
+	failedJSON, _ := bidreviewRepo.MarshalStageStatus(stageStatus)
+	_ = s.repo.UpdateProjectFields(persistCtx, projID, map[string]interface{}{
+		"stage_status": failedJSON,
+		"status":       bidreviewRepo.ProjectStatusFailed,
+		"stage":        firstFail.stage,
+		"last_error":   firstFail.stage + " 失败: " + repoLLM.FriendlyMessage(firstFail.err),
+		"progress":     bidreviewRepo.CalculateProgress(stageStatus),
+	})
+	return fmt.Errorf("阶段 %s 失败: %w", firstFail.stage, firstFail.err)
 }
 
 // executeStage 按阶段分发执行
@@ -278,29 +428,22 @@ func (s *svcImpl) stageBidParse(ctx context.Context, proj *model.BidReviewV2Proj
 	_ = s.repo.UpdateStageRun(ctx, proj.ID, bidreviewRepo.StageBidParse, map[string]interface{}{
 		"total": total, "completed": done, "progress": 0,
 	})
+	workDir, err := os.MkdirTemp("", "bid-review-bid-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(workDir)
 	for fileIndex, f := range files {
-		target := &parseTarget{FileID: f.ID, FileName: f.FileName, FileObject: f.FileObject, PdfObject: f.PdfObject, IncludeTables: true}
-		if err := s.setParsingProgress(ctx, proj.ID, bidreviewRepo.StageBidParse, int32(fileIndex*100/len(files)), "转换投标文件"); err != nil {
+		if err := s.setParsingProgress(ctx, proj.ID, bidreviewRepo.StageBidParse, int32(fileIndex*100/len(files)), "准备投标文件"); err != nil {
 			return err
 		}
-
-		// 非 PDF 先转 PDF，保证预览页码与解析页码一致
-		if !strings.HasSuffix(strings.ToLower(f.FileName), ".pdf") {
-			if objectKey, url := s.convertAndUploadPdf(ctx, proj.ID, f); objectKey != "" {
-				target.PdfObject = objectKey
-				_ = s.repo.UpdateFile(ctx, f.ID, map[string]interface{}{"pdf_object": objectKey, "pdf_url": url})
-			}
-		} else if f.PdfObject == "" {
-			_ = s.repo.UpdateFile(ctx, f.ID, map[string]interface{}{"pdf_object": f.FileObject, "pdf_url": f.FileURL})
-			target.PdfObject = f.FileObject
-		}
-		if err := s.setParsingProgress(ctx, proj.ID, bidreviewRepo.StageBidParse, int32((fileIndex*100+25)/len(files)), "解析投标文件"); err != nil {
-			return err
-		}
-
-		doc, perr := s.parseTargetDoc(ctx, target)
+		// 统一解析管线：DOC/DOCX 转 PDF（保证预览页码与解析页码一致）→ 页块并发解析 → 稀疏页定向 OCR。
+		fileIdx := fileIndex
+		doc, perr := s.parseReviewFile(ctx, workDir, f, fmt.Sprintf("bid-review/%d/pdf/%d.pdf", proj.ID, f.ID), true, func(done, chunkTotal int) {
+			_ = s.setParsingProgress(ctx, proj.ID, bidreviewRepo.StageBidParse,
+				int32((fileIdx*100+10+75*done/chunkTotal)/len(files)), fmt.Sprintf("解析投标文件页块 %d/%d", done, chunkTotal))
+		})
 		if perr != nil {
-			_ = s.repo.UpdateFile(ctx, f.ID, map[string]interface{}{"parse_status": "failed", "parse_error": perr.Error()})
 			return fmt.Errorf("投标文件解析失败(%s): %w", f.FileName, perr)
 		}
 		if err := s.setParsingProgress(ctx, proj.ID, bidreviewRepo.StageBidParse, int32((fileIndex*100+85)/len(files)), "保存投标文件索引"); err != nil {
@@ -317,6 +460,10 @@ func (s *svcImpl) stageBidParse(ctx context.Context, proj *model.BidReviewV2Proj
 		}
 		indexPages := make([]agentclient.BidPageIndexItem, 0, len(doc.Pages))
 		for _, p := range doc.Pages {
+			if strings.TrimSpace(p.Content) == "" {
+				// 空白页/无法识别的图片页没有可检索文本，不进入向量索引（仍落库供版式扫描与覆盖率统计）
+				continue
+			}
 			indexPages = append(indexPages, agentclient.BidPageIndexItem{
 				FileID:   f.ID,
 				FileName: f.FileName,

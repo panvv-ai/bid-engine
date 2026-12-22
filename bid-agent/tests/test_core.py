@@ -174,3 +174,23 @@ def test_invoke_llm_with_retry_recovers_after_forbidden(monkeypatch):
     assert result == "ok"
     assert sleeps == [1.0, 2.0]
     assert notices == [(2, 4), (3, 4)]
+
+
+def test_structured_output_cache_only_caches_deterministic_rejection():
+    from app.core import llm_factory
+    from app.core.models import LLMConfig
+
+    cfg_a = LLMConfig(base_url="https://api.vendor-a.example/v1", api_key="k", model="m-struct")
+    cfg_b = LLMConfig(base_url="https://api.vendor-b.example/v1", api_key="k", model="m-transient")
+    try:
+        assert llm_factory.supports_structured_output(cfg_a) is True
+        # 500/429 瞬时故障不得写入缓存
+        assert llm_factory.mark_structured_output_unsupported(cfg_b, _FakeLLMError("Error code: 503", status_code=503)) is False
+        assert llm_factory.mark_structured_output_unsupported(cfg_b, _FakeLLMError("Error code: 429", status_code=429)) is False
+        assert llm_factory.supports_structured_output(cfg_b) is True
+        # 400 明确不支持结构化输出应写入缓存
+        assert llm_factory.mark_structured_output_unsupported(cfg_a, _FakeLLMError("Error code: 400 response_format not supported", status_code=400)) is True
+        assert llm_factory.supports_structured_output(cfg_a) is False
+    finally:
+        llm_factory._STRUCTURED_OUTPUT_UNSUPPORTED.discard(llm_factory._structured_output_key(cfg_a))
+        llm_factory._STRUCTURED_OUTPUT_UNSUPPORTED.discard(llm_factory._structured_output_key(cfg_b))

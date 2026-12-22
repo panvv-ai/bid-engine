@@ -26,7 +26,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 from pydantic import BaseModel, Field
 
-from app.core.llm_factory import build_chat_model
+from app.core.llm_factory import (
+    build_chat_model,
+    invoke_llm_with_retry,
+    mark_structured_output_unsupported,
+    supports_structured_output,
+)
 from app.graphs.review.citation import quote_overlap_ratio
 from app.graphs.review.state import EvidencePage, VerdictEvidence, VerdictOutput
 from app.graphs.review.tools import ReviewRuntimeDeps
@@ -275,18 +280,24 @@ def _extract_json_dict(raw: str) -> dict[str, Any]:
     return data
 
 
-async def _invoke_json_model(model: Any, messages: list[Any], schema_cls: type[BaseModel]) -> Any:
-    if hasattr(model, "with_structured_output"):
+async def _invoke_json_model(
+    model: Any,
+    messages: list[Any],
+    schema_cls: type[BaseModel],
+    llm_cfg: Any = None,
+) -> Any:
+    if hasattr(model, "with_structured_output") and supports_structured_output(llm_cfg):
         try:
             structured = model.with_structured_output(schema_cls)
-            res = await structured.ainvoke(messages)
+            res = await invoke_llm_with_retry(structured, messages, label="consistency_structured")
             if isinstance(res, schema_cls):
                 return res
             if isinstance(res, dict):
                 return schema_cls.model_validate(res)
         except Exception as exc:
+            mark_structured_output_unsupported(llm_cfg, exc)
             logger.debug("consistency structured output fallback to text json: %s", exc)
-    resp = await model.ainvoke(messages)
+    resp = await invoke_llm_with_retry(model, messages, label="consistency_json")
     content = getattr(resp, "content", "")
     if isinstance(content, list):
         content = "".join(
@@ -456,7 +467,9 @@ async def extract_window_facts_node(
         ]
         for attempt in range(2):
             try:
-                out: WindowExtractionOutput = await _invoke_json_model(model, messages, WindowExtractionOutput)
+                out: WindowExtractionOutput = await _invoke_json_model(
+                model, messages, WindowExtractionOutput, deps.llm_config
+            )
                 verified_facts, errors = _verify_window_facts(out.facts, window_pages)
                 if not errors or attempt == 1:
                     break
@@ -545,7 +558,10 @@ async def disambiguate_node(
     baseline = state.get("tender_baseline") or {}
     bidder_name = state.get("bidder_company_name") or ""
     extra_pages = list(state.get("extra_pages") or [])
-    citation_errors = list(state.get("citation_errors") or [])
+    citation_errors = [
+        e for e in (state.get("citation_errors") or [])
+        if not str(e).startswith("consistency:procurement_match")
+    ]
 
     sections = [
         f"【招标基准卡（含补遗覆写后的最终生效值）】\n{json.dumps(baseline, ensure_ascii=False)[:6000]}",
@@ -581,7 +597,9 @@ async def disambiguate_node(
         detail={"facts_count": len(state.get("facts") or []), "extra_pages": len(extra_pages)},
     )
     try:
-        out: DisambiguateOutput = await _invoke_json_model(model, messages, DisambiguateOutput)
+        out: DisambiguateOutput = await _invoke_json_model(
+            model, messages, DisambiguateOutput, deps.llm_config
+        )
         findings_dicts = [f.model_dump() for f in out.findings]
         need_pages = [int(p) for p in (out.need_adjacent_pages or []) if int(p) > 0][:4]
     except Exception as exc:
@@ -609,11 +627,19 @@ async def disambiguate_node(
     }
 
 
-def _route_after_disambiguate(state: ConsistencyState) -> Literal["read_adjacent_pages", "procurement_match"]:
+def _route_after_disambiguate(
+    state: ConsistencyState,
+) -> Literal["read_adjacent_pages", "procurement_match", "verify_all_citations"]:
     need_pages = state.get("need_adjacent_pages") or []
     retry_cnt = int(state.get("adjacent_retry_count") or 0)
     if need_pages and retry_cnt < 1:
         return "read_adjacent_pages"
+    proc_errors = [
+        e for e in (state.get("citation_errors") or [])
+        if str(e).startswith("consistency:procurement_match")
+    ]
+    if state.get("procurement_finding") and not proc_errors:
+        return "verify_all_citations"
     return "procurement_match"
 
 
@@ -678,6 +704,10 @@ async def procurement_match_node(
         if str(f.get("fact_category") or "") in ("deviation", "price")
     ]
 
+    proc_citation_errors = [
+        e for e in (state.get("citation_errors") or [])
+        if str(e).startswith("consistency:procurement_match")
+    ]
     user_content = (
         f"【招标采购清单与核心技术参数（共 {len(procurement_items)} 项）】\n"
         f"{json.dumps(procurement_items[:80], ensure_ascii=False)[:10000]}\n\n"
@@ -686,6 +716,12 @@ async def procurement_match_node(
         f"【全书偏离与参数承诺事实摘录】\n"
         f"{json.dumps(deviation_facts[:40], ensure_ascii=False)[:6000]}"
     )
+    if proc_citation_errors:
+        user_content += (
+            "\n\n【上轮终审引文校验未通过，请务必修正】\n"
+            + "\n".join(f"- {e}" for e in proc_citation_errors)
+            + "\n请严格确保每条 bid 证据的 page_no 与 quote 均逐字来源于上述投标表格或事实摘录。"
+        )
     _emit_consistency_trace(
         step_key="consistency:procurement_match",
         node="procurement_match",
@@ -698,6 +734,7 @@ async def procurement_match_node(
             model,
             [SystemMessage(content=PROCUREMENT_MATCH_SYSTEM_PROMPT), HumanMessage(content=user_content)],
             ProcurementMatchOutput,
+            deps.llm_config,
         )
         pf = out.finding
         pf.item_key = "consistency:procurement_match"
@@ -813,10 +850,33 @@ async def verify_all_citations_node(state: ConsistencyState) -> dict[str, Any]:
     }
 
 
-def _route_after_verify_all(state: ConsistencyState) -> Literal["disambiguate", "__end__"]:
-    if state.get("citation_errors"):
+def _route_after_verify_all(
+    state: ConsistencyState,
+) -> Literal["disambiguate", "procurement_match", "__end__"]:
+    citation_errors = list(state.get("citation_errors") or [])
+    if not citation_errors:
+        return END
+    has_disambiguate_err = any(
+        not str(e).startswith("consistency:procurement_match") for e in citation_errors
+    )
+    if has_disambiguate_err:
         return "disambiguate"
-    return END
+    return "procurement_match"
+
+
+async def parallel_disambiguate_and_match_node(
+    state: ConsistencyState,
+    config: RunnableConfig,
+) -> dict[str, Any]:
+    """首轮并发执行双轨消歧与采购清单对表（两者均只读事实账本与表格，互不依赖）。"""
+    dis_res, proc_res = await asyncio.gather(
+        disambiguate_node(state, config),
+        procurement_match_node(state, config),
+    )
+    merged: dict[str, Any] = {}
+    merged.update(dis_res)
+    merged.update(proc_res)
+    return merged
 
 
 def build_consistency_graph(*, checkpointer: Any = None):
@@ -824,6 +884,7 @@ def build_consistency_graph(*, checkpointer: Any = None):
     builder = StateGraph(ConsistencyState)
     builder.add_node("extract_window_facts", extract_window_facts_node)
     builder.add_node("cluster_and_compare", cluster_and_compare_node)
+    builder.add_node("parallel_disambiguate_and_match", parallel_disambiguate_and_match_node)
     builder.add_node("disambiguate", disambiguate_node)
     builder.add_node("read_adjacent_pages", read_adjacent_pages_node)
     builder.add_node("procurement_match", procurement_match_node)
@@ -831,17 +892,34 @@ def build_consistency_graph(*, checkpointer: Any = None):
 
     builder.add_conditional_edges(START, _fanout_windows, ["extract_window_facts", "cluster_and_compare"])
     builder.add_edge("extract_window_facts", "cluster_and_compare")
-    builder.add_edge("cluster_and_compare", "disambiguate")
+    builder.add_edge("cluster_and_compare", "parallel_disambiguate_and_match")
+    builder.add_conditional_edges(
+        "parallel_disambiguate_and_match",
+        _route_after_disambiguate,
+        {
+            "read_adjacent_pages": "read_adjacent_pages",
+            "procurement_match": "procurement_match",
+            "verify_all_citations": "verify_all_citations",
+        },
+    )
     builder.add_conditional_edges(
         "disambiguate",
         _route_after_disambiguate,
-        {"read_adjacent_pages": "read_adjacent_pages", "procurement_match": "procurement_match"},
+        {
+            "read_adjacent_pages": "read_adjacent_pages",
+            "procurement_match": "procurement_match",
+            "verify_all_citations": "verify_all_citations",
+        },
     )
     builder.add_edge("read_adjacent_pages", "disambiguate")
     builder.add_edge("procurement_match", "verify_all_citations")
     builder.add_conditional_edges(
         "verify_all_citations",
         _route_after_verify_all,
-        {"disambiguate": "disambiguate", END: END},
+        {
+            "disambiguate": "disambiguate",
+            "procurement_match": "procurement_match",
+            END: END,
+        },
     )
     return builder.compile(checkpointer=checkpointer)

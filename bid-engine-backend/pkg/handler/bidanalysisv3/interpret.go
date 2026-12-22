@@ -356,18 +356,40 @@ func (s *Service) interpretFields(ctx context.Context, projectID, runID int64, l
 }
 
 func (s *Service) interpretFieldMetadataBatches(ctx context.Context, projectID, runID int64, llmCtx context.Context, fields []*model.BidAnalysisV3Field, values map[int64]fieldInterpretationValues, document plainTextDocument) error {
-	var failures []error
+	batches := make([][]*model.BidAnalysisV3Field, 0, (len(fields)+interpretBatchSize-1)/interpretBatchSize)
 	for start := 0; start < len(fields); start += interpretBatchSize {
 		end := start + interpretBatchSize
 		if end > len(fields) {
 			end = len(fields)
 		}
-		batch := fields[start:end]
-		if err := s.interpretFieldBatch(ctx, projectID, runID, llmCtx, batch, values, document); err != nil {
-			failures = append(failures, fmt.Errorf("字段元数据批次 %d: %w", start/interpretBatchSize+1, err))
-		}
+		batches = append(batches, fields[start:end])
 	}
-	return errors.Join(failures...)
+	errs := runIndependentInterpretationBatches(len(batches), func(index int) error {
+		if err := s.interpretFieldBatch(ctx, projectID, runID, llmCtx, batches[index], values, document); err != nil {
+			return fmt.Errorf("字段元数据批次 %d: %w", index+1, err)
+		}
+		return nil
+	})
+	return errors.Join(errs...)
+}
+
+// runIndependentInterpretationBatches 并发执行互不相交的解读批次。
+// 每批的输入范围、提示词、分段顺序与落库目标均与串行执行完全一致（批次内部仍按原顺序逐段执行），
+// 仅批与批之间改为并行；全局 LLM 并发仍由 acquireLLMPermit 统一限流。
+// 返回值按批次序号排列，保证错误汇总顺序与串行时一致。
+func runIndependentInterpretationBatches(count int, run func(index int) error) []error {
+	errs := make([]error, count)
+	var wg sync.WaitGroup
+	for index := 0; index < count; index++ {
+		index := index
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[index] = run(index)
+		}()
+	}
+	wg.Wait()
+	return errs
 }
 
 func (s *Service) interpretFieldBatch(ctx context.Context, projectID, runID int64, llmCtx context.Context, fields []*model.BidAnalysisV3Field, values map[int64]fieldInterpretationValues, document plainTextDocument) error {
@@ -463,18 +485,21 @@ func (s *Service) interpretClauses(ctx context.Context, projectID, runID int64, 
 	if err != nil {
 		return err
 	}
-	var failures []error
+	batches := make([][]*model.BidAnalysisV3Clause, 0, (len(clauses)+interpretClauseBatchSize-1)/interpretClauseBatchSize)
 	for start := 0; start < len(clauses); start += interpretClauseBatchSize {
 		end := start + interpretClauseBatchSize
 		if end > len(clauses) {
 			end = len(clauses)
 		}
-		batch := clauses[start:end]
-		if err := s.interpretClauseBatch(ctx, projectID, runID, llmCtx, batch, chapterTitles, document); err != nil {
-			failures = append(failures, fmt.Errorf("条款批次 %d: %w", start/interpretClauseBatchSize+1, err))
-		}
+		batches = append(batches, clauses[start:end])
 	}
-	return errors.Join(failures...)
+	errs := runIndependentInterpretationBatches(len(batches), func(index int) error {
+		if err := s.interpretClauseBatch(ctx, projectID, runID, llmCtx, batches[index], chapterTitles, document); err != nil {
+			return fmt.Errorf("条款批次 %d: %w", index+1, err)
+		}
+		return nil
+	})
+	return errors.Join(errs...)
 }
 
 func (s *Service) interpretClauseBatch(ctx context.Context, projectID, runID int64, llmCtx context.Context, clauses []*model.BidAnalysisV3Clause, chapters map[int64]string, document plainTextDocument) error {

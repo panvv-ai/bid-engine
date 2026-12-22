@@ -3,8 +3,10 @@ package bidanalysisv3
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 
@@ -90,29 +92,85 @@ func (s *Service) generateDocumentSummary(ctx context.Context, projectID, runID,
 		}
 		return s.repo.SetStage(ctx, projectID, runID, "document_summary", repov3.StagePartial, 1, 0, 1, "文档没有可摘要的文本内容")
 	}
-	results := make([]postprocessSummary, 0, len(segments))
-	failedSegments := 0
-	mergeDegraded := false
-	for _, segment := range segments {
-		payload, err := json.Marshal(segment)
+	type segOutcome struct {
+		res      *postprocessSummary
+		callErr  error
+		fatalErr error
+	}
+	segOutcomes := make([]segOutcome, len(segments))
+	if len(segments) == 1 {
+		payload, err := json.Marshal(segments[0])
 		if err != nil {
 			return err
 		}
 		res, callErr := s.callSummaryLLMWithFormat(llmCtx, projectID, runID, string(payload), budget.MaxOutput, summarySegmentSystemPrompt, segmentSummaryFormat())
-		if callErr != nil {
-			if isLLMInfraError(callErr) {
-				if warningErr := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "document_summary", Code: "summary_failed", GroupKey: llmInfraGroupKey(callErr), Severity: "critical", Message: "文档摘要生成失败（LLM 基础设施异常），可一键重试：" + repollm.FriendlyMessage(callErr)}); warningErr != nil {
+		segOutcomes[0] = segOutcome{res: res, callErr: callErr}
+	} else {
+		segCtx, cancelSeg := context.WithCancel(ctx)
+		defer cancelSeg()
+		segLLMCtx := repollm.WithUserID(segCtx, userID)
+		var (
+			wg      sync.WaitGroup
+			infraMu sync.Mutex
+			hasStop bool
+		)
+		for idx, segment := range segments {
+			idx, segment := idx, segment
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				payload, err := json.Marshal(segment)
+				if err != nil {
+					segOutcomes[idx] = segOutcome{fatalErr: err}
+					infraMu.Lock()
+					if !hasStop {
+						hasStop = true
+						cancelSeg()
+					}
+					infraMu.Unlock()
+					return
+				}
+				res, callErr := s.callSummaryLLMWithFormat(segLLMCtx, projectID, runID, string(payload), budget.MaxOutput, summarySegmentSystemPrompt, segmentSummaryFormat())
+				segOutcomes[idx] = segOutcome{res: res, callErr: callErr}
+				if callErr != nil && (errors.Is(callErr, context.Canceled) || isLLMInfraError(callErr)) {
+					infraMu.Lock()
+					if !hasStop {
+						hasStop = true
+						cancelSeg()
+					}
+					infraMu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	results := make([]postprocessSummary, 0, len(segments))
+	failedSegments := 0
+	mergeDegraded := false
+	for _, out := range segOutcomes {
+		if out.fatalErr != nil {
+			return out.fatalErr
+		}
+		if out.callErr != nil {
+			if isLLMInfraError(out.callErr) {
+				if warningErr := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "document_summary", Code: "summary_failed", GroupKey: llmInfraGroupKey(out.callErr), Severity: "critical", Message: "文档摘要生成失败（LLM 基础设施异常），可一键重试：" + repollm.FriendlyMessage(out.callErr)}); warningErr != nil {
 					return warningErr
 				}
-				return callErr
+				return out.callErr
+			}
+			if errors.Is(out.callErr, context.Canceled) {
+				return out.callErr
 			}
 			failedSegments++
-			if warningErr := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "document_summary", Code: "summary_failed", Severity: "warning", GroupKey: "code:summary_failed", Message: "分段摘要生成失败，已跳过该段：" + repollm.FriendlyMessage(callErr)}); warningErr != nil {
+			if warningErr := s.repo.AddWarning(ctx, &model.BidAnalysisV3Warning{ProjectID: projectID, RunID: runID, Stage: "document_summary", Code: "summary_failed", Severity: "warning", GroupKey: "code:summary_failed", Message: "分段摘要生成失败，已跳过该段：" + repollm.FriendlyMessage(out.callErr)}); warningErr != nil {
 				return warningErr
 			}
 			continue
 		}
-		results = append(results, *res)
+		if out.res != nil {
+			results = append(results, *out.res)
+		}
 	}
 	var final *postprocessSummary
 	if len(results) == 0 {

@@ -6,6 +6,8 @@ package converter
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -21,7 +23,21 @@ import (
 
 	"bid-engine/lib/common/logtool"
 	skbcfg "bid-engine/pkg/config"
+	"bid-engine/pkg/repo/oss"
 )
+
+const convertedPDFCachePrefix = "cache/converted-pdf/v1/"
+
+type pdfCacheStore interface {
+	Get(ctx context.Context, key, localPath string) error
+	Put(ctx context.Context, key, localPath string) error
+}
+
+type convertFlight struct {
+	done chan struct{}
+	key  string
+	err  error
+}
 
 // Service 文档转换服务接口
 type Service interface {
@@ -50,10 +66,16 @@ func GetInstance() Service {
 			"baseURL", baseURL,
 			"timeout", timeout,
 		)
+		var cache pdfCacheStore
+		if strings.TrimSpace(skbcfg.Get("properties.oss_type")) != "" {
+			cache = oss.GetInstance()
+		}
 		instance = &svcImpl{
-			logger:  logtool.GetLogger().Sugar(),
-			baseURL: strings.TrimSuffix(baseURL, "/"),
-			client:  http.Client{Timeout: timeout},
+			logger:   logtool.GetLogger().Sugar(),
+			baseURL:  strings.TrimSuffix(baseURL, "/"),
+			client:   http.Client{Timeout: timeout},
+			cache:    cache,
+			inFlight: make(map[string]*convertFlight),
 		}
 	})
 	return instance
@@ -69,17 +91,119 @@ func configSec(key string, fallback int) int {
 }
 
 type svcImpl struct {
-	logger  *zap.SugaredLogger
-	baseURL string
-	client  http.Client
+	logger   *zap.SugaredLogger
+	baseURL  string
+	client   http.Client
+	cache    pdfCacheStore
+	flightMu sync.Mutex
+	inFlight map[string]*convertFlight
+}
+
+func sha256File(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func isValidPDFFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.Size() < 16 {
+		return false
+	}
+	header := make([]byte, 5)
+	n, err := f.Read(header)
+	return err == nil && n == 5 && string(header) == "%PDF-"
+}
+
+func (s *svcImpl) tryGetCachedPDF(ctx context.Context, cacheKey string) (string, bool) {
+	if s.cache == nil || cacheKey == "" {
+		return "", false
+	}
+	tmp, err := os.CreateTemp("", "converted-cache-*.pdf")
+	if err != nil {
+		return "", false
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	if err := s.cache.Get(ctx, cacheKey, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", false
+	}
+	if !isValidPDFFile(tmpPath) {
+		_ = os.Remove(tmpPath)
+		return "", false
+	}
+	return tmpPath, true
 }
 
 // ConvertToPDF 以流式 multipart 上传源文件，并把转换结果落盘为本地临时文件。
-// 用流式上传是为了让 200MB 级的文档不至于整份读进内存。
+// 启用对象存储内容寻址缓存：同一份源文件（按 sha256）在招标解析与标书审核之间直接复用同一份 PDF，
+// 既省去重复 LibreOffice 转换耗时，又保证下游切出的页块完全一致以命中 Docling 缓存。
 func (s *svcImpl) ConvertToPDF(ctx context.Context, srcPath string) (string, error) {
 	if strings.TrimSpace(srcPath) == "" {
 		return "", fmt.Errorf("源文件路径为空")
 	}
+	var cacheKey string
+	if s.cache != nil {
+		if sha, err := sha256File(srcPath); err == nil && sha != "" {
+			cacheKey = convertedPDFCachePrefix + sha + ".pdf"
+			if cachedPath, ok := s.tryGetCachedPDF(ctx, cacheKey); ok {
+				s.logger.Infow("文档转换命中内容缓存", "src", filepath.Base(srcPath), "cacheKey", cacheKey)
+				return cachedPath, nil
+			}
+			// 并发去重：同一源文件正在转换时，等待首个任务写入缓存后直接复用
+			s.flightMu.Lock()
+			if existing, ok := s.inFlight[cacheKey]; ok {
+				s.flightMu.Unlock()
+				select {
+				case <-existing.done:
+					if existing.err == nil {
+						if cachedPath, ok := s.tryGetCachedPDF(ctx, cacheKey); ok {
+							s.logger.Infow("文档转换复用并发结果", "src", filepath.Base(srcPath), "cacheKey", cacheKey)
+							return cachedPath, nil
+						}
+					}
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			} else {
+				flight := &convertFlight{done: make(chan struct{}), key: cacheKey}
+				s.inFlight[cacheKey] = flight
+				s.flightMu.Unlock()
+				defer func() {
+					s.flightMu.Lock()
+					delete(s.inFlight, cacheKey)
+					s.flightMu.Unlock()
+					close(flight.done)
+				}()
+				outPath, err := s.convertToPDFRemote(ctx, srcPath)
+				flight.err = err
+				if err != nil {
+					return "", err
+				}
+				if putErr := s.cache.Put(context.WithoutCancel(ctx), cacheKey, outPath); putErr != nil {
+					s.logger.Warnw("写入文档转换缓存失败（不影响主流程）", "cacheKey", cacheKey, "err", putErr)
+				}
+				return outPath, nil
+			}
+		}
+	}
+	return s.convertToPDFRemote(ctx, srcPath)
+}
+
+func (s *svcImpl) convertToPDFRemote(ctx context.Context, srcPath string) (string, error) {
 	src, err := os.Open(srcPath)
 	if err != nil {
 		return "", fmt.Errorf("打开源文件失败: %w", err)

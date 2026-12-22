@@ -377,8 +377,14 @@ func (s *svcImpl) buildChecklist(ctx context.Context, proj *model.BidReviewV2Pro
 		}
 	}
 
-	// 7. 材料齐套清单（LLM，失败降级不阻塞）
-	if extra, llmErr := s.generateMaterialChecklist(ctx, snap); llmErr != nil {
+	// 7. 材料齐套清单（LLM，失败降级不阻塞）：传入已有检查项标题，避免重复生成已覆盖的材料项
+	existingTitles := make([]string, 0, len(rows))
+	for _, item := range rows {
+		if item.Dimension == DimensionCompliance || item.Dimension == DimensionCompleteness {
+			existingTitles = append(existingTitles, item.Title)
+		}
+	}
+	if extra, llmErr := s.generateMaterialChecklist(ctx, snap, existingTitles); llmErr != nil {
 		s.logger.Warnw("材料齐套清单生成降级（使用通用清单继续）", "project_id", proj.ID, "err", llmErr)
 	} else {
 		for _, item := range extra {
@@ -389,9 +395,13 @@ func (s *svcImpl) buildChecklist(ctx context.Context, proj *model.BidReviewV2Pro
 	if len(rows) == 0 {
 		return 0, fmt.Errorf("未生成任何审核清单项")
 	}
-	// item_key 在库上唯一：同一批次出现重复键会让多行 INSERT 命中重复，
-	// MySQL 8.0.20+/9.x 会直接报 1869（详见 repo 层 INSERT IGNORE 说明），这里先统一去重。
+	// 先做同义/重复检查项合并（合并时保留更高风险等级与更完整的招标要求，绝不丢弃否决条件与评分项），
+	// 再按 item_key 兜底去重并重排 sort_order。
+	rows = mergeSemanticChecklistItems(rows)
 	rows = dedupeChecklistItems(rows)
+	for i, item := range rows {
+		item.SortOrder = int32(i + 1)
+	}
 	if err := s.repo.BatchCreateChecklistItems(ctx, rows); err != nil {
 		return 0, fmt.Errorf("保存审核清单失败: %w", err)
 	}
@@ -415,13 +425,17 @@ const materialSystemPrompt = `你是招投标评审专家。请从招标文件�
 
 输出规则：
 - 只提取招标文件明确要求的材料、证明、表格、附件（含格式要求、份数、盖章要求）
+- 请避开“已有审核清单项”中已经完整覆盖的常规项（如已列出的保证金、法定代表人授权、偏离表或同主题资格项），仅补充尚未覆盖的独立必备材料
 - name 用简短中文概括（≤ 30 字）
 - requirement 写清楚要求（含数量、时间范围、盖章等约束）
 - expected_evidence 写清楚应提供的证明材料
 - severity：缺项会导致否决/废标的填 high，否则 medium 或 low
 - 最多输出 18 项，只输出 JSON，不要解释文字`
 
-const materialUserPrompt = `以下是招标文件的解析要点，请提取必须提交的材料清单。
+const materialUserPrompt = `以下是招标文件的解析要点，请提取尚未被已有清单覆盖的必须提交材料清单。
+
+已有审核清单项（避免重复输出）：
+%s
 
 关键字段：
 %s
@@ -436,8 +450,21 @@ JSON Schema：
   ]
 }`
 
-func (s *svcImpl) generateMaterialChecklist(ctx context.Context, snap *analysisSnapshot) ([]*model.BidReviewV2ChecklistItem, error) {
-	var fieldLines, clauseLines strings.Builder
+func (s *svcImpl) generateMaterialChecklist(ctx context.Context, snap *analysisSnapshot, existingTitles []string) ([]*model.BidReviewV2ChecklistItem, error) {
+	var existingLines, fieldLines, clauseLines strings.Builder
+	for _, t := range existingTitles {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
+		}
+		fmt.Fprintf(&existingLines, "- %s\n", truncateRunes(t, 80))
+		if existingLines.Len() > 3000 {
+			break
+		}
+	}
+	if existingLines.Len() == 0 {
+		existingLines.WriteString("（无）\n")
+	}
 	for _, f := range snap.Fields {
 		if strings.TrimSpace(f.Value) == "" {
 			continue
@@ -461,7 +488,7 @@ func (s *svcImpl) generateMaterialChecklist(ctx context.Context, snap *analysisS
 		return nil, fmt.Errorf("解析依据为空")
 	}
 
-	prompt := fmt.Sprintf(materialUserPrompt, fieldLines.String(), clauseLines.String())
+	prompt := fmt.Sprintf(materialUserPrompt, existingLines.String(), fieldLines.String(), clauseLines.String())
 	var resp materialResp
 	if err := s.chatJSON(ctx, llmFeatureChecklist, materialSystemPrompt, prompt, 6*time.Minute, &resp); err != nil {
 		return nil, err
@@ -600,4 +627,214 @@ func dedupeChecklistItems(items []*model.BidReviewV2ChecklistItem) []*model.BidR
 		out = append(out, item)
 	}
 	return out
+}
+
+var (
+	checklistPrefixRe = regexp.MustCompile(`^(?:否决/实质性条款响应：|资格/业绩要求核对：|材料齐套：|评分对标：)`)
+	checklistNoiseRe  = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
+)
+
+// mergeSemanticChecklistItems 对合规性与完整性维度中由预设/否决条款/字段/材料齐套重复生成的同义检查项进行归并。
+// 约束：
+//  1. consistency / format / competitiveness(评分对标) / rule / user 项一律原样保留，绝不合并；
+//  2. 合并时保留更高风险等级（severity、risk_tier），补充招标页码与原文引用，并把被合并项独有的具体约束拼入 requirement，不丢失任何废标条件。
+func mergeSemanticChecklistItems(items []*model.BidReviewV2ChecklistItem) []*model.BidReviewV2ChecklistItem {
+	if len(items) <= 1 {
+		return items
+	}
+	out := make([]*model.BidReviewV2ChecklistItem, 0, len(items))
+	for _, cand := range items {
+		if cand == nil {
+			continue
+		}
+		if !isChecklistMergeable(cand) {
+			out = append(out, cand)
+			continue
+		}
+		merged := false
+		for _, exist := range out {
+			if !isChecklistMergeable(exist) {
+				continue
+			}
+			if shouldMergeChecklistItems(exist, cand) {
+				mergeChecklistInto(exist, cand)
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			out = append(out, cand)
+		}
+	}
+	return out
+}
+
+func isChecklistMergeable(item *model.BidReviewV2ChecklistItem) bool {
+	if item == nil {
+		return false
+	}
+	if item.Dimension != DimensionCompliance && item.Dimension != DimensionCompleteness {
+		return false
+	}
+	if item.Source != SourcePreset && item.Source != SourceAnalysis {
+		return false
+	}
+	return !strings.HasPrefix(item.ItemKey, "score:") &&
+		!strings.HasPrefix(item.ItemKey, "rule:") &&
+		!strings.HasPrefix(item.ItemKey, "consistency:") &&
+		!strings.HasPrefix(item.ItemKey, "format:")
+}
+
+func normalizeChecklistTopic(title string) string {
+	s := strings.TrimSpace(checklistPrefixRe.ReplaceAllString(strings.TrimSpace(title), ""))
+	s = checklistNoiseRe.ReplaceAllString(strings.ToLower(s), "")
+	for _, suffix := range []string{
+		"材料齐套与有效性", "齐套与有效性", "完整与时效", "响应完整", "完整性",
+		"缴纳凭证", "复印件", "扫描件", "证明材料", "证明文件", "证明", "合规", "核对", "检查", "要求", "响应",
+	} {
+		trimmed := strings.TrimSuffix(s, suffix)
+		if len([]rune(trimmed)) >= 3 {
+			s = trimmed
+		}
+	}
+	return s
+}
+
+// canonicalChecklistBucket 为少数高频重复的通用合规主题分配统一桶号，仅用于把 material:* 重复项收编回对应预设/条款项。
+func canonicalChecklistBucket(item *model.BidReviewV2ChecklistItem) string {
+	key := item.ItemKey
+	switch key {
+	case "preset:bid_security":
+		return "bid_security"
+	case "preset:signature_seal":
+		return "signature_seal"
+	case "preset:deviation_table":
+		return "deviation_table"
+	}
+	topic := normalizeChecklistTopic(item.Title)
+	switch {
+	case strings.Contains(topic, "投标保证金") || topic == "保证金":
+		return "bid_security"
+	case strings.Contains(topic, "授权委托书") || strings.Contains(topic, "法定代表人身份") || strings.Contains(topic, "签字盖章"):
+		return "signature_seal"
+	case strings.Contains(topic, "偏离表"):
+		return "deviation_table"
+	default:
+		return ""
+	}
+}
+
+func shouldMergeChecklistItems(exist, cand *model.BidReviewV2ChecklistItem) bool {
+	if exist.ItemKey == cand.ItemKey {
+		return true
+	}
+	// preset 彼此之间保持独立，不互相合并
+	if exist.Source == SourcePreset && cand.Source == SourcePreset {
+		return false
+	}
+	// material:* 命中高频通用桶（保证金 / 签章授权 / 偏离表）时，归并到已有预设或条款项
+	if strings.HasPrefix(cand.ItemKey, "material:") {
+		if eb, cb := canonicalChecklistBucket(exist), canonicalChecklistBucket(cand); eb != "" && eb == cb {
+			return true
+		}
+	}
+	t1 := normalizeChecklistTopic(exist.Title)
+	t2 := normalizeChecklistTopic(cand.Title)
+	if len([]rune(t1)) < 3 || len([]rune(t2)) < 3 {
+		return false
+	}
+	if t1 == t2 {
+		return true
+	}
+	// 仅对较具体主题（>= 4 字）允许包含关系或高字符双元相似度归并，避免把细项误吞入泛化预设项
+	if exist.ItemKey == "preset:qualification" || exist.ItemKey == "preset:technical_response" || exist.ItemKey == "preset:commercial_response" {
+		return false
+	}
+	r1, r2 := []rune(t1), []rune(t2)
+	if len(r1) >= 4 && len(r2) >= 4 && (strings.Contains(t1, t2) || strings.Contains(t2, t1)) {
+		return true
+	}
+	return bigramJaccard(r1, r2) >= 0.72
+}
+
+func bigramJaccard(a, b []rune) float64 {
+	if len(a) < 2 || len(b) < 2 {
+		return 0
+	}
+	setA := make(map[string]struct{}, len(a)-1)
+	for i := 0; i < len(a)-1; i++ {
+		setA[string(a[i:i+2])] = struct{}{}
+	}
+	setB := make(map[string]struct{}, len(b)-1)
+	inter := 0
+	for i := 0; i < len(b)-1; i++ {
+		bg := string(b[i : i+2])
+		if _, dup := setB[bg]; dup {
+			continue
+		}
+		setB[bg] = struct{}{}
+		if _, ok := setA[bg]; ok {
+			inter++
+		}
+	}
+	union := len(setA) + len(setB) - inter
+	if union <= 0 {
+		return 0
+	}
+	return float64(inter) / float64(union)
+}
+
+func severityRank(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "high":
+		return 3
+	case "medium":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func riskTierRank(t string) int {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case RiskTierBlocker:
+		return 3
+	case RiskTierDeduction:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func mergeChecklistInto(dst, src *model.BidReviewV2ChecklistItem) {
+	if severityRank(src.Severity) > severityRank(dst.Severity) {
+		dst.Severity = src.Severity
+	}
+	if riskTierRank(src.RiskTier) > riskTierRank(dst.RiskTier) {
+		dst.RiskTier = src.RiskTier
+	}
+	if dst.TenderPage == 0 && src.TenderPage > 0 {
+		dst.TenderPage = src.TenderPage
+	}
+	if strings.TrimSpace(dst.TenderQuote) == "" && strings.TrimSpace(src.TenderQuote) != "" {
+		dst.TenderQuote = src.TenderQuote
+	}
+	srcReq := strings.TrimSpace(src.Requirement)
+	dstReq := strings.TrimSpace(dst.Requirement)
+	if srcReq != "" && !strings.Contains(dstReq, srcReq) && bigramJaccard([]rune(dstReq), []rune(srcReq)) < 0.75 {
+		if dstReq == "" {
+			dst.Requirement = srcReq
+		} else {
+			dst.Requirement = dstReq + "\n补充要求：" + truncateRunes(srcReq, 220)
+		}
+	}
+	srcEv := strings.TrimSpace(src.ExpectedEvidence)
+	dstEv := strings.TrimSpace(dst.ExpectedEvidence)
+	if srcEv != "" && !strings.Contains(dstEv, srcEv) {
+		if dstEv == "" {
+			dst.ExpectedEvidence = srcEv
+		} else {
+			dst.ExpectedEvidence = truncateRunes(dstEv+"；"+srcEv, 240)
+		}
+	}
 }

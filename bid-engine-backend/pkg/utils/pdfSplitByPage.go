@@ -137,6 +137,21 @@ func SplitPDFByRangesContext(ctx context.Context, pdfPath string, pagesPerChunk 
 	return chunks, nil
 }
 
+// ExtractPDFPageRange 将 PDF 的连续页 [start, end]（1 起始）提取为独立 PDF 文件。
+func ExtractPDFPageRange(srcPath, dstPath string, start, end int) error {
+	if start <= 0 || end < start {
+		return fmt.Errorf("页码区间无效: %d-%d", start, end)
+	}
+	selection := []string{fmt.Sprintf("%d-%d", start, end)}
+	if start == end {
+		selection = []string{fmt.Sprintf("%d", start)}
+	}
+	if err := api.TrimFile(srcPath, dstPath, selection, model.NewDefaultConfiguration()); err != nil {
+		return fmt.Errorf("提取 PDF 页 %d-%d 失败: %w", start, end, err)
+	}
+	return nil
+}
+
 // SplitPDFByPage 按页切分一个本地文件（PDF/Office 文档）。
 // 入参：pdfPath 为本地文件路径；
 // 能力：

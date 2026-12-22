@@ -100,6 +100,7 @@ class ReviewItemState(TypedDict, total=False):
     max_steps: int
     cite_retry_count: int  # 上限 1
     fast_path: bool
+    deep_investigated: bool
     top_dense_score: float
     verdict: Optional[dict[str, Any]]
     citation_errors: list[str]

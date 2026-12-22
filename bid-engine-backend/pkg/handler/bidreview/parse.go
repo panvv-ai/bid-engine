@@ -1,35 +1,15 @@
 package bidreview
 
 import (
-	"context"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
-
-	"github.com/gin-gonic/gin"
 
 	"bid-engine/pkg/db/model"
 	bidreviewRepo "bid-engine/pkg/repo/bidreview"
-	"bid-engine/pkg/repo/docling"
 )
 
 // ================================================================
-// 文件解析：PDF/DOCX → 逐页文本 + 页块（含坐标）
+// 解析结果数据结构与落库载荷（解析流程见 doc_parse.go）
 // ================================================================
-
-// parseTarget 解析目标（来源对象 / 已转换 PDF）
-type parseTarget struct {
-	FileID        int64
-	FileName      string
-	FileObject    string
-	PdfObject     string
-	IncludeTables bool
-	ExpectedPages int
-}
 
 type parsedBlock struct {
 	PageNo    int
@@ -60,186 +40,6 @@ type parsedPage struct {
 
 type parsedDoc struct {
 	Pages []parsedPage
-}
-
-// parseTargetDoc 下载并解析目标文件（优先已转换 PDF，非 PDF 现场转换兜底）
-func (s *svcImpl) parseTargetDoc(ctx context.Context, t *parseTarget) (*parsedDoc, error) {
-	parseCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-
-	_ = os.MkdirAll("./tmp", 0o777)
-	ext := strings.ToLower(filepath.Ext(t.FileName))
-
-	// 1. 已转换 PDF 优先（页码与预览一致，规避 .doc 等旧格式）
-	if ext != ".pdf" && strings.TrimSpace(t.PdfObject) != "" {
-		localPdf := filepath.Join("./tmp", fmt.Sprintf("bid-review-parse-%d-%d.pdf", t.FileID, time.Now().UnixNano()))
-		if err := s.oss.Get(parseCtx, t.PdfObject, localPdf); err == nil {
-			doc, perr := s.parseLocalDoc(parseCtx, t, localPdf)
-			_ = os.Remove(localPdf)
-			if perr == nil {
-				return doc, nil
-			}
-		}
-	}
-
-	// 2. 原始文件
-	localSrc := filepath.Join("./tmp", fmt.Sprintf("bid-review-parse-%d-%d%s", t.FileID, time.Now().UnixNano(), ext))
-	if err := s.oss.Get(parseCtx, t.FileObject, localSrc); err != nil {
-		return nil, fmt.Errorf("下载文件 %s 失败: %w", t.FileName, err)
-	}
-	defer func() { _ = os.Remove(localSrc) }()
-	doc, perr := s.parseLocalDoc(parseCtx, t, localSrc)
-	if perr == nil {
-		return doc, nil
-	}
-
-	// 3. 非 PDF 且原文件解析为空 → 现场转 PDF 再解析
-	if ext != ".pdf" {
-		localPdf := filepath.Join("./tmp", fmt.Sprintf("bid-review-parse-%d-%d.pdf", t.FileID, time.Now().UnixNano()))
-		gc := makeGinCtx(parseCtx)
-		convErr := s.pdf.Convert2Pdf(gc, localSrc, localPdf)
-		if convErr != nil {
-			convErr = s.pdf.Convert2PdfBySoffice(gc, localSrc, localPdf)
-		}
-		if convErr == nil {
-			doc2, perr2 := s.parseLocalDoc(parseCtx, t, localPdf)
-			_ = os.Remove(localPdf)
-			if perr2 == nil {
-				return doc2, nil
-			}
-		}
-	}
-	return nil, perr
-}
-
-// parseLocalDoc 解析本地文件为逐页文本与页块（Docling 优先，空结果按全文分块兜底）
-func (s *svcImpl) parseLocalDoc(ctx context.Context, t *parseTarget, localPath string) (*parsedDoc, error) {
-	parseCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-
-	var opts *docling.ParseOptions
-	if t.IncludeTables {
-		opts = &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DocumentTimeout: 600}
-	}
-	result, err := s.docling.Parse(parseCtx, localPath, opts)
-	if err != nil {
-		return nil, fmt.Errorf("解析文件 %s 失败: %w", t.FileName, err)
-	}
-	if result == nil {
-		return nil, fmt.Errorf("解析文件 %s 返回空结果", t.FileName)
-	}
-	if t.ExpectedPages > 0 {
-		parsed, parseErr := result.ParseDocument()
-		textChars := 0
-		if parsed != nil {
-			for _, item := range parsed.Texts {
-				textChars += len([]rune(strings.TrimSpace(item.Text)))
-			}
-			for _, table := range parsed.Tables {
-				for _, cell := range table.Data.TableCells {
-					textChars += len([]rune(strings.TrimSpace(cell.Text)))
-				}
-			}
-		}
-		if result.Status != "success" || parseErr != nil || !tenderChunkHasEveryPage(parsed, t.ExpectedPages) || textChars < t.ExpectedPages*40 {
-			ocr := true
-			ocrOpts := &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DoOCR: &ocr, OCRLang: []string{"zh", "en"}, DocumentTimeout: 600}
-			result, err = s.docling.Parse(parseCtx, localPath, ocrOpts)
-			if err != nil {
-				return nil, fmt.Errorf("招标文件页块 OCR 失败: %w", err)
-			}
-			if result == nil {
-				return nil, fmt.Errorf("招标文件页块 OCR 返回空结果")
-			}
-			if result.Status != "success" {
-				return nil, fmt.Errorf("招标文件页块 OCR 未完成: %s", result.Status)
-			}
-			parsed, parseErr = result.ParseDocument()
-			if parseErr != nil {
-				return nil, fmt.Errorf("读取招标文件页块结果失败: %w", parseErr)
-			}
-			if !tenderChunkHasEveryPage(parsed, t.ExpectedPages) {
-				return nil, fmt.Errorf("招标文件页块缺页，期望 %d 页", t.ExpectedPages)
-			}
-		}
-	}
-
-	doc := &parsedDoc{}
-	if parsed, derr := result.ParseDocument(); derr == nil {
-		for _, pt := range parsed.ToPageTexts() {
-			page := parsedPage{PageNo: pt.PageNum, Width: pt.Width, Height: pt.Height}
-			var sb strings.Builder
-			for idx, item := range pt.Items {
-				if strings.TrimSpace(item.Text) == "" {
-					continue
-				}
-				blockType := "text"
-				switch strings.ToLower(strings.TrimSpace(item.Label)) {
-				case "title", "section_header", "page_header":
-					blockType = "title"
-				case "table":
-					blockType = "table"
-				}
-				page.Blocks = append(page.Blocks, parsedBlock{
-					PageNo: pt.PageNum, Type: blockType, Content: item.Text,
-					Left: item.BBox.L, Top: item.BBox.T,
-					Width:     item.BBox.R - item.BBox.L,
-					Height:    item.BBox.B - item.BBox.T,
-					SortOrder: int32(idx),
-				})
-				sb.WriteString(item.Text)
-				sb.WriteString("\n")
-			}
-			page.Content = strings.TrimSpace(sb.String())
-			if page.Content != "" {
-				doc.Pages = append(doc.Pages, page)
-			}
-		}
-		if t.IncludeTables {
-			appendParsedTables(doc, parsed.Tables)
-		}
-		// 页眉/页脚/水印等 furniture 文本单独落块（暗标版式检查需要）
-		for _, item := range parsed.Texts {
-			layer := strings.ToLower(strings.TrimSpace(item.ContentLayer))
-			label := strings.ToLower(strings.TrimSpace(item.Label))
-			isFurniture := layer == "furniture" || label == "page_header" || label == "page_footer"
-			if !isFurniture || len(item.Prov) == 0 || strings.TrimSpace(item.Text) == "" {
-				continue
-			}
-			pageNo := item.Prov[0].PageNo
-			for idx := range doc.Pages {
-				if doc.Pages[idx].PageNo == pageNo {
-					doc.Pages[idx].Blocks = append(doc.Pages[idx].Blocks, parsedBlock{
-						PageNo: pageNo, Type: "furniture", Content: item.Text, SortOrder: 9000,
-					})
-					break
-				}
-			}
-		}
-	}
-
-	// 兜底：使用全文纯文本按 ~3000 字模拟分页（无坐标）
-	if len(doc.Pages) == 0 && strings.TrimSpace(result.Text) != "" {
-		const chunkSize = 3000
-		runes := []rune(result.Text)
-		total := (len(runes) + chunkSize - 1) / chunkSize
-		for i := 0; i < total; i++ {
-			start := i * chunkSize
-			end := start + chunkSize
-			if end > len(runes) {
-				end = len(runes)
-			}
-			content := strings.TrimSpace(string(runes[start:end]))
-			if content == "" {
-				continue
-			}
-			doc.Pages = append(doc.Pages, parsedPage{PageNo: i + 1, Content: content})
-		}
-	}
-	if len(doc.Pages) == 0 {
-		return nil, fmt.Errorf("文件 %s 解析内容为空", t.FileName)
-	}
-	return doc, nil
 }
 
 // ================================================================
@@ -369,12 +169,4 @@ func isTOCPage(pageNo int, content string) bool {
 		}
 	}
 	return dottedLines >= 4
-}
-
-// makeGinCtx 创建最小化 gin.Context（供 PDF 转换等内部方法复用）
-func makeGinCtx(ctx context.Context) *gin.Context {
-	w := httptest.NewRecorder()
-	ac, _ := gin.CreateTestContext(w)
-	ac.Request, _ = http.NewRequestWithContext(ctx, "POST", "/internal/bid-review", nil)
-	return ac
 }

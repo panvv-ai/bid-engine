@@ -3,6 +3,7 @@ package bidreview
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -27,6 +28,9 @@ const (
 	reviewCapScoring      = 6144
 	reviewMinOutput       = 512
 )
+
+// errLLMJSONInvalid 模型输出无法解析为 JSON（常见于输出被截断），调用方可据此拆小输入后重试。
+var errLLMJSONInvalid = errors.New("LLM JSON 解析失败")
 
 // nonRetryableError 标记不可重试错误（Worker 识别后不再退避重试，直接进终态）。
 type nonRetryableError struct {
@@ -152,7 +156,7 @@ func (s *svcImpl) chatJSON(ctx context.Context, feature, system, prompt string, 
 	if err := json.Unmarshal([]byte(clean), out); err != nil {
 		// JSON 结构问题属于内容质量，重试没有意义，但换一次容错解析仍可能有救。
 		if ferr := json.Unmarshal([]byte(cleanLLMJSONResponse(repairJSON(clean))), out); ferr != nil {
-			return asNonRetryable(fmt.Errorf("LLM JSON 解析失败: %w", err))
+			return asNonRetryable(fmt.Errorf("%w: %v", errLLMJSONInvalid, err))
 		}
 	}
 	return nil

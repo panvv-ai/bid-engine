@@ -1010,6 +1010,7 @@ func factSubtaskLabel(subtask string) string {
 		repov3.FactSubtaskDynamicClauses: "事实提取-动态字段和条款",
 		repov3.FactSubtaskFixedFields:    "事实提取-固定字段",
 		repov3.FactSubtaskEvidence:       "事实提取-证据核验",
+		repov3.FactSubtaskConsolidation:  "事实提取-冲突归并与条款整编",
 		repov3.FactSubtaskAIInterpret:    "事实提取-AI解读",
 	}
 	return labels[subtask]

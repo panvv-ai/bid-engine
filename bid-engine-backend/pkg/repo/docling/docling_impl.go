@@ -28,9 +28,69 @@ const (
 
 // Parse 解析文档文件，返回完整结构化结果。
 //
-// 内部使用 POST /v1/convert/file（同步 multipart），
-// 请求 json + md + html + text 四种格式，使用 accurate 表格模式。
+// 优先按内容寻址命中对象存储缓存（跨招标解析/标书审核模块及阶段重试共享），
+// 同时对并发重复请求做进程内 singleflight 合并；未命中时调用 POST /v1/convert/file。
 func (s *svcImpl) Parse(ctx context.Context, filePath string, opts *ParseOptions) (*ParseResult, error) {
+	bypass := opts != nil && opts.BypassCache
+	var cacheKey string
+	if s.cache != nil {
+		if key, err := buildDoclingCacheKey(s.resolveCacheVersion(), filePath, opts); err == nil {
+			cacheKey = key
+			if !bypass {
+				if cached, ok := s.loadCachedResult(ctx, cacheKey); ok {
+					if s.logger != nil {
+						s.logger.Infow("Docling解析命中内容缓存", "file", filepath.Base(filePath), "cacheKey", cacheKey)
+					}
+					return cloneParseResult(cached), nil
+				}
+			}
+		}
+	}
+
+	if cacheKey != "" && !bypass {
+		s.flightMu.Lock()
+		if s.inFlight == nil {
+			s.inFlight = make(map[string]*doclingFlight)
+		}
+		if existing, ok := s.inFlight[cacheKey]; ok {
+			s.flightMu.Unlock()
+			select {
+			case <-existing.done:
+				if existing.err != nil {
+					return nil, existing.err
+				}
+				return cloneParseResult(existing.result), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		flight := &doclingFlight{done: make(chan struct{})}
+		s.inFlight[cacheKey] = flight
+		s.flightMu.Unlock()
+
+		res, err := s.parseRemote(ctx, filePath, opts)
+		flight.result, flight.err = res, err
+		if err == nil && res != nil && res.Status == "success" {
+			s.saveCachedResult(ctx, cacheKey, res)
+		}
+		s.flightMu.Lock()
+		delete(s.inFlight, cacheKey)
+		s.flightMu.Unlock()
+		close(flight.done)
+		if err != nil {
+			return nil, err
+		}
+		return cloneParseResult(res), nil
+	}
+
+	res, err := s.parseRemote(ctx, filePath, opts)
+	if err == nil && res != nil && res.Status == "success" && cacheKey != "" {
+		s.saveCachedResult(ctx, cacheKey, res)
+	}
+	return res, err
+}
+
+func (s *svcImpl) parseRemote(ctx context.Context, filePath string, opts *ParseOptions) (*ParseResult, error) {
 	log := s.logger.With("file", filePath)
 
 	// === 构建 multipart 请求 ===

@@ -35,7 +35,7 @@ bid_analysis_v3:
 
 # ===== 标书审核 V2 并发与输出预算 =====
 bid_review:
-  llm_concurrency: 4              # 审核链路 LLM 并发（逐条深核 + 批量判定共享）
+  llm_concurrency: 8              # 审核链路 LLM 并发（招标依据提取 + 一致性页窗 + 逐条深核共享；bid-agent 侧对 429/5xx/超时自动退避重试）
   max_output_ceiling: 16384       # 单次 LLM 输出上限硬顶；即便模型配置写了 900000 也会回落到该值
   retrieval_top_k: 8              # 单个清单项召回候选页数量
   chunk_chars: 1800               # 投标文件分块长度（字符）

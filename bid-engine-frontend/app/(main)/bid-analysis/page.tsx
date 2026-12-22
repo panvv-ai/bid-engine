@@ -84,7 +84,6 @@ import {
   SignalBadge,
   WorkspaceShell,
   stageLabel,
-  stageProgressFloor,
 } from "@/components/analysis/bid-analysis-v3/workspace";
 import DeleteImpactNotice from "@/components/common/delete-impact-notice";
 import InfiniteScrollList from "@/components/common/infinite-scroll";
@@ -147,11 +146,9 @@ function resolveDisplayedProgress(
     return 100;
   }
   if (item.status === "paused") return clampProgress(item.progress);
-  return Math.max(
-    clampProgress(previousProgress),
-    clampProgress(item.progress),
-    stageProgressFloor(item.stage),
-  );
+  // 后端已按各阶段（含并行阶段）与子任务的真实完成度实时累加总进度，
+  // 不再用固定阶段下限硬托底，避免并行阶段尚未完成时进度条虚高或跳变。
+  return Math.max(clampProgress(previousProgress), clampProgress(item.progress));
 }
 
 export default function AnalysisWorkbenchPage() {

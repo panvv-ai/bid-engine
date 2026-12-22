@@ -38,11 +38,11 @@ type StageDefinition struct {
 }
 
 var Stages = []StageDefinition{
-	{Name: "document_preprocessing", Weight: 5},
-	{Name: "document_parsing", Weight: 35},
-	{Name: "document_summary", Weight: 5},
-	{Name: "chapter_identifying", Weight: 10},
-	{Name: "chapter_fact_extracting", Weight: 35},
+	{Name: "document_preprocessing", Weight: 4},
+	{Name: "document_parsing", Weight: 40},
+	{Name: "document_summary", Weight: 3},
+	{Name: "chapter_identifying", Weight: 2},
+	{Name: "chapter_fact_extracting", Weight: 41},
 	{Name: "content_consolidating", Weight: 10},
 }
 
@@ -50,14 +50,16 @@ const (
 	FactSubtaskDynamicClauses = "dynamic_clauses"
 	FactSubtaskFixedFields    = "fixed_fields"
 	FactSubtaskEvidence       = "evidence"
+	FactSubtaskConsolidation  = "consolidation"
 	FactSubtaskAIInterpret    = "ai_interpret"
 )
 
 var factSubtaskWeights = map[string]int32{
-	FactSubtaskDynamicClauses: 10,
-	FactSubtaskFixedFields:    10,
-	FactSubtaskEvidence:       10,
-	FactSubtaskAIInterpret:    5,
+	FactSubtaskDynamicClauses: 7,
+	FactSubtaskFixedFields:    7,
+	FactSubtaskEvidence:       3,
+	FactSubtaskConsolidation:  8,
+	FactSubtaskAIInterpret:    16,
 }
 
 var factSubtaskTaskTypes = map[string]string{
@@ -65,6 +67,8 @@ var factSubtaskTaskTypes = map[string]string{
 	"fixed_fields":                 FactSubtaskFixedFields,
 	"fixed_fields_merge":           FactSubtaskEvidence,
 	"chapter_evidence_persist":     FactSubtaskEvidence,
+	"conflict_resolution":          FactSubtaskConsolidation,
+	"clause_curation":              FactSubtaskConsolidation,
 	"field_interpretation":         FactSubtaskAIInterpret,
 	"clause_interpretation":        FactSubtaskAIInterpret,
 	"clause_interpretation_reduce": FactSubtaskAIInterpret,
@@ -269,8 +273,18 @@ func (r *Repository) SetStage(ctx context.Context, projectID, runID int64, stage
 		if err != nil {
 			return err
 		}
-		runUpdates := map[string]any{"stage": stage, "progress": progress}
-		projectUpdates := map[string]any{"stage": stage, "progress": progress}
+		var run model.BidAnalysisV3ParseRun
+		if err := tx.Select("stage").Where("id = ?", runID).First(&run).Error; err != nil {
+			return err
+		}
+		runUpdates := map[string]any{"progress": progress}
+		projectUpdates := map[string]any{"progress": progress}
+		// 并行阶段（如 document_summary 与 chapter_fact_extracting 同时运行）下，
+		// 仅允许当前阶段向前推进或失败上报，避免先启动的后序阶段被已完成的前序阶段回写。
+		if status == StageFailed || StageIndex(stage) >= StageIndex(run.Stage) {
+			runUpdates["stage"] = stage
+			projectUpdates["stage"] = stage
+		}
 		if status == StageFailed {
 			runUpdates["last_error"] = lastErr
 			projectUpdates["last_error"] = lastErr
@@ -291,8 +305,8 @@ func calculateProgress(tx *gorm.DB, runID int64) (int32, error) {
 	}
 	var progress float64
 	for _, s := range stages {
-		if s.Stage == "chapter_fact_extracting" {
-			if factContribution, ok, err := calculateFactStageContribution(tx, runID); err != nil {
+		if s.Stage == "chapter_fact_extracting" && s.Status == StageRunning {
+			if factContribution, ok, err := calculateFactStageContribution(tx, runID, s.Weight); err != nil {
 				return 0, err
 			} else if ok {
 				progress += factContribution
@@ -306,6 +320,9 @@ func calculateProgress(tx *gorm.DB, runID int64) (int32, error) {
 		case StageRunning:
 			if s.TotalUnits > 0 {
 				ratio = float64(s.CompletedUnits+s.FailedUnits) / float64(s.TotalUnits)
+				if ratio > 1 {
+					ratio = 1
+				}
 			}
 		}
 		progress += float64(s.Weight) * ratio
@@ -316,7 +333,7 @@ func calculateProgress(tx *gorm.DB, runID int64) (int32, error) {
 	return int32(progress), nil
 }
 
-func calculateFactStageContribution(tx *gorm.DB, runID int64) (float64, bool, error) {
+func calculateFactStageContribution(tx *gorm.DB, runID int64, stageWeight int32) (float64, bool, error) {
 	var rows []struct {
 		TaskType string
 		Status   string
@@ -337,6 +354,7 @@ func calculateFactStageContribution(tx *gorm.DB, runID int64) (float64, bool, er
 		FactSubtaskDynamicClauses: {},
 		FactSubtaskFixedFields:    {},
 		FactSubtaskEvidence:       {},
+		FactSubtaskConsolidation:  {},
 		FactSubtaskAIInterpret:    {},
 	}
 	hasMappedTasks := false
@@ -355,6 +373,13 @@ func calculateFactStageContribution(tx *gorm.DB, runID int64) (float64, bool, er
 	if !hasMappedTasks {
 		return 0, false, nil
 	}
+	if stageWeight <= 0 {
+		stageWeight = Stages[4].Weight
+	}
+	totalWeight := int32(0)
+	for _, w := range factSubtaskWeights {
+		totalWeight += w
+	}
 	progress := float64(0)
 	for subtask, weight := range factSubtaskWeights {
 		item := counts[subtask]
@@ -363,8 +388,11 @@ func calculateFactStageContribution(tx *gorm.DB, runID int64) (float64, bool, er
 		}
 		progress += float64(weight) * float64(item.Completed) / float64(item.Total)
 	}
-	if progress > float64(Stages[4].Weight) {
-		progress = float64(Stages[4].Weight)
+	if totalWeight > 0 && stageWeight != totalWeight {
+		progress = progress * float64(stageWeight) / float64(totalWeight)
+	}
+	if progress > float64(stageWeight) {
+		progress = float64(stageWeight)
 	}
 	return progress, true, nil
 }
@@ -830,6 +858,7 @@ func (r *Repository) FactSubtaskStatuses(ctx context.Context, runID int64) ([]Fa
 		FactSubtaskDynamicClauses: {},
 		FactSubtaskFixedFields:    {},
 		FactSubtaskEvidence:       {},
+		FactSubtaskConsolidation:  {},
 		FactSubtaskAIInterpret:    {},
 	}
 	for _, row := range rows {
@@ -843,7 +872,13 @@ func (r *Repository) FactSubtaskStatuses(ctx context.Context, runID int64) ([]Fa
 			item.Completed += row.Count
 		}
 	}
-	order := []string{FactSubtaskDynamicClauses, FactSubtaskFixedFields, FactSubtaskEvidence, FactSubtaskAIInterpret}
+	order := []string{
+		FactSubtaskDynamicClauses,
+		FactSubtaskFixedFields,
+		FactSubtaskEvidence,
+		FactSubtaskConsolidation,
+		FactSubtaskAIInterpret,
+	}
 	out := make([]FactSubtaskStatus, 0, len(order))
 	for _, key := range order {
 		item := counts[key]
@@ -949,7 +984,41 @@ func (r *Repository) CreateStageTask(ctx context.Context, task *model.BidAnalysi
 }
 
 func (r *Repository) UpdateStageTask(ctx context.Context, id int64, fields map[string]any) error {
-	return r.db.WithContext(ctx).Model(&model.BidAnalysisV3StageTask{}).Where("id = ?", id).Updates(fields).Error
+	if err := r.db.WithContext(ctx).Model(&model.BidAnalysisV3StageTask{}).Where("id = ?", id).Updates(fields).Error; err != nil {
+		return err
+	}
+	status, _ := fields["status"].(string)
+	if status != StageSucceeded && status != StageFailed && status != StageSkipped {
+		return nil
+	}
+	// 子任务进入终态后实时重算总进度（特别是固定字段、冲突归并、条款整编与 AI 解读任务），
+	// 避免阶段长时间停留在旧进度直至末尾一次性跳变。
+	var task model.BidAnalysisV3StageTask
+	if err := r.db.WithContext(ctx).Select("project_id, run_id, stage").Where("id = ?", id).First(&task).Error; err != nil {
+		return nil
+	}
+	if task.Stage != "chapter_fact_extracting" {
+		return nil
+	}
+	_ = r.RefreshRunProgress(ctx, task.ProjectID, task.RunID)
+	return nil
+}
+
+// RefreshRunProgress 按当前各阶段与子任务的最新状态重算并回写运行与项目进度。
+func (r *Repository) RefreshRunProgress(ctx context.Context, projectID, runID int64) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		progress, err := calculateProgress(tx, runID)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&model.BidAnalysisV3ParseRun{}).Where("id = ? AND status = ?", runID, ProjectRunning).
+			Update("progress", progress).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.BidAnalysisV3Project{}).
+			Where("id = ? AND status = ? AND ? = (SELECT latest.id FROM (SELECT id FROM bid_analysis_v3_parse_run WHERE project_id = ? ORDER BY run_no DESC LIMIT 1) latest)", projectID, ProjectRunning, runID, projectID).
+			Update("progress", progress).Error
+	})
 }
 
 func (r *Repository) MarkParsedProgress(ctx context.Context, runID int64, pages int32) error {

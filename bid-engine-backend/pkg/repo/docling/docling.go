@@ -21,6 +21,7 @@ import (
 
 	"bid-engine/lib/common/logtool"
 	skbcfg "bid-engine/pkg/config"
+	"bid-engine/pkg/repo/oss"
 )
 
 // =============================================================================
@@ -66,11 +67,22 @@ func GetInstance() Service {
 			"baseURL", _doclingBaseURL,
 			"timeout", timeout,
 		)
+		var cache doclingCacheStore
+		if strings.TrimSpace(skbcfg.Get("properties.oss_type")) != "" {
+			cache = oss.GetInstance()
+		}
+		cacheVersion := strings.TrimSpace(skbcfg.Get("properties.docling_cache_version"))
+		if cacheVersion == "" {
+			cacheVersion = defaultDoclingCacheVersion
+		}
 		instance = &svcImpl{
 			logger: logtool.GetLogger().Sugar(),
 			client: http.Client{
 				Timeout: timeout,
 			},
+			cache:        cache,
+			cacheVersion: cacheVersion,
+			inFlight:     make(map[string]*doclingFlight),
 		}
 	})
 	return instance
@@ -90,8 +102,12 @@ func doclingTimeoutSec(key string, fallback int) int {
 
 // svcImpl Docling 服务实现
 type svcImpl struct {
-	logger *zap.SugaredLogger
-	client http.Client
+	logger       *zap.SugaredLogger
+	client       http.Client
+	cache        doclingCacheStore
+	cacheVersion string
+	flightMu     sync.Mutex
+	inFlight     map[string]*doclingFlight
 }
 
 // 包级配置（GetInstance 时从 conf-local.yml 读取）
@@ -140,6 +156,13 @@ type ParseOptions struct {
 
 	// Pipeline 布局管线: "default", 或自定义
 	Pipeline string `json:"pipeline,omitempty"`
+
+	// CacheKey 可选逻辑缓存键（如 "pdf:<pdf_sha256>:pages:1-5"），不发送给 Docling HTTP 接口。
+	// 用于跨模块（招标解析/标书审核）与重跑时稳定命中缓存，避免 pdfcpu 重切带来的 trailer 字节差异。
+	CacheKey string `json:"-"`
+
+	// BypassCache 为 true 时跳过读取缓存，强制重新调用 Docling 并刷新缓存。
+	BypassCache bool `json:"-"`
 }
 
 // =============================================================================

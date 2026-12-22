@@ -46,9 +46,11 @@ var cornerQuoteReplacer = strings.NewReplacer("「", "“", "」", "”", "『",
 
 var riskKeyNormalizer = regexp.MustCompile(`[\s\p{P}\p{S}]+`)
 
+const insightProgressTotal int32 = 10
+
 // runInsightCuration 执行洞察整编并写回摘要；返回的错误仅为基础设施/取消类错误。
 func (s *Service) runInsightCuration(ctx context.Context, projectID, runID, userID int64) error {
-	if err := s.repo.SetStage(ctx, projectID, runID, "content_consolidating", repov3.StageRunning, 1, 0, 0, ""); err != nil {
+	if err := s.repo.SetStage(ctx, projectID, runID, "content_consolidating", repov3.StageRunning, insightProgressTotal, 0, 0, ""); err != nil {
 		return err
 	}
 	project, err := s.repo.Project(ctx, projectID, 0)
@@ -101,9 +103,9 @@ func (s *Service) runInsightCuration(ctx context.Context, projectID, runID, user
 		}); warnErr != nil {
 			return warnErr
 		}
-		return s.repo.SetStage(ctx, projectID, runID, "content_consolidating", repov3.StagePartial, 1, 1, 0, insightFallbackReason)
+		return s.repo.SetStage(ctx, projectID, runID, "content_consolidating", repov3.StagePartial, insightProgressTotal, insightProgressTotal, 0, insightFallbackReason)
 	}
-	return s.repo.SetStage(ctx, projectID, runID, "content_consolidating", repov3.StageSucceeded, 1, 1, 0, "")
+	return s.repo.SetStage(ctx, projectID, runID, "content_consolidating", repov3.StageSucceeded, insightProgressTotal, insightProgressTotal, 0, "")
 }
 
 func (s *Service) loadSummaryPayload(ctx context.Context, projectID, runID int64) (*model.BidAnalysisV3Summary, *postprocessSummary, error) {
@@ -274,6 +276,18 @@ func (s *Service) callInsightAgent(ctx context.Context, project *model.BidAnalys
 		req.EmbeddingConfig = &agentclient.EmbeddingConfig{BaseURL: emb.BaseURL, APIKey: emb.APIKey, Model: emb.Model, EndpointPath: emb.EndpointPath, Dimensions: emb.Dimensions}
 	}
 	s.ensureInsightIndex(ctx, project, runID)
+	progressCompleted := int32(0)
+	advanceProgress := func(target int32) {
+		if target <= progressCompleted {
+			return
+		}
+		if target >= insightProgressTotal {
+			target = insightProgressTotal - 1
+		}
+		progressCompleted = target
+		_ = s.repo.SetStage(ctx, project.ID, runID, "content_consolidating", repov3.StageRunning, insightProgressTotal, progressCompleted, 0, "")
+	}
+	advanceProgress(1)
 
 	release, err := s.acquireLLMPermit(ctx)
 	if err != nil {
@@ -284,6 +298,7 @@ func (s *Service) callInsightAgent(ctx context.Context, project *model.BidAnalys
 	defer cancel()
 	s.deleteInsightTracesByRun(ctx, project.ID, runID)
 
+	verifyDoneCount := int32(0)
 	var resp *agentclient.TenderInsightRunResponse
 	streamErr := agentclient.GetInstance().RunTenderInsightStream(
 		callCtx,
@@ -296,6 +311,7 @@ func (s *Service) callInsightAgent(ctx context.Context, project *model.BidAnalys
 				var traceEvt agentclient.AgentTraceEventPayload
 				if uErr := json.Unmarshal(evt.Data, &traceEvt); uErr == nil {
 					s.recordInsightTrace(ctx, project.ID, runID, traceEvt)
+					advanceProgress(insightTraceProgressStep(traceEvt.Node, traceEvt.Status, &verifyDoneCount))
 				}
 			case "result":
 				var parsed agentclient.TenderInsightRunResponse
@@ -352,6 +368,47 @@ func (s *Service) callInsightAgent(ctx context.Context, project *model.BidAnalys
 		DroppedCount: resp.Stats.DroppedCount, VerifiedCount: resp.Stats.VerifiedCount,
 	}
 	return items, meta, nil
+}
+
+// insightTraceProgressStep 将 bid-agent 洞察整编的实时节点事件映射到 1..9/10 的平滑阶段进度，
+// 避免 content_consolidating 长时间停留在 90% 再一次性跳至 100%。
+func insightTraceProgressStep(node, status string, verifyDone *int32) int32 {
+	done := status == "done" || status == "warning" || status == "error"
+	switch node {
+	case "rule_checks":
+		if done {
+			return 2
+		}
+		return 1
+	case "curate_risks":
+		if done {
+			return 4
+		}
+		return 3
+	case "verify_item":
+		if done && verifyDone != nil {
+			*verifyDone++
+			// 每核实 2 条向前推进 1 格，落在 5..7 区间
+			step := int32(4) + (*verifyDone+1)/2
+			if step > 7 {
+				step = 7
+			}
+			return step
+		}
+		return 5
+	case "prioritize":
+		if done {
+			return 8
+		}
+		return 7
+	case "critic":
+		if done {
+			return 9
+		}
+		return 8
+	default:
+		return 0
+	}
 }
 
 // ensureInsightIndex 整编核实依赖 idx_tender_blocks 全文检索：未同步当前运行时同步补建（尽力而为）。

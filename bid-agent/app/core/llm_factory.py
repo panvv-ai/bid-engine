@@ -18,6 +18,19 @@ logger = logging.getLogger(__name__)
 
 # 进程内缓存不支持 dimensions 可选参数的 (endpoint, model)，避免每次检索先打一次 400 再降级
 _EMBED_NO_DIM_ENDPOINTS: set[tuple[str, str]] = set()
+# 进程内缓存明确不支持原生 with_structured_output 的 (endpoint, model)，仅在确定性能力拒绝时写入
+_STRUCTURED_OUTPUT_UNSUPPORTED: set[tuple[str, str]] = set()
+
+_STRUCTURED_UNSUPPORTED_MARKERS = (
+    "response_format",
+    "json_schema",
+    "structured output",
+    "tool_choice",
+    "function calling",
+    "not supported",
+    "unsupported",
+    "invalid parameter",
+)
 
 _HARD_FATAL_ERROR_MARKERS = (
     "Error code: 400",
@@ -65,6 +78,50 @@ BackoffNotifier = Callable[[int, int, float, BaseException], None]
 def _status_code(exc: BaseException) -> int | None:
     status_code = getattr(exc, "status_code", None)
     return status_code if isinstance(status_code, int) else None
+
+
+def _structured_output_key(cfg: LLMConfig) -> tuple[str, str]:
+    endpoint = (
+        normalize_openai_endpoint(cfg.base_url, cfg.endpoint_path)
+        if cfg.base_url
+        else ""
+    )
+    return (endpoint, (cfg.model or "").strip())
+
+
+def supports_structured_output(cfg: LLMConfig | None) -> bool:
+    """检查给定 (endpoint, model) 是否尚未被标记为不支持原生 with_structured_output。"""
+    if cfg is None:
+        return True
+    return _structured_output_key(cfg) not in _STRUCTURED_OUTPUT_UNSUPPORTED
+
+
+def is_structured_output_unsupported_error(exc: BaseException) -> bool:
+    """判断异常是否为提供方明确不支持结构化输出（排除 429/5xx/超时/鉴权等瞬时或配置错误）。"""
+    if is_transient_llm_error(exc) or is_forbidden_llm_error(exc):
+        return False
+    status_code = _status_code(exc)
+    if status_code in (401, 404):
+        return False
+    if isinstance(exc, (NotImplementedError, AttributeError)):
+        return True
+    msg = str(exc).lower()
+    if status_code in (400, 422):
+        return True
+    if "error code: 400" in msg or "error code: 422" in msg:
+        return True
+    return any(marker in msg for marker in _STRUCTURED_UNSUPPORTED_MARKERS)
+
+
+def mark_structured_output_unsupported(cfg: LLMConfig | None, exc: BaseException) -> bool:
+    """仅当提供方明确拒绝结构化输出时写入进程内缓存，避免后续每次调用先失败一次再降级。"""
+    if cfg is None or not is_structured_output_unsupported_error(exc):
+        return False
+    key = _structured_output_key(cfg)
+    if key not in _STRUCTURED_OUTPUT_UNSUPPORTED:
+        _STRUCTURED_OUTPUT_UNSUPPORTED.add(key)
+        logger.info("Cached structured-output unsupported endpoint=%s model=%s", key[0], key[1])
+    return True
 
 
 def is_hard_fatal_llm_error(exc: BaseException) -> bool:
