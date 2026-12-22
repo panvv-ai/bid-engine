@@ -62,8 +62,8 @@ func (s *svcImpl) runAgentVerdictStage(ctx context.Context, proj *model.BidRevie
 	itemByID := make(map[int64]*model.BidReviewV2ChecklistItem, len(items))
 	agentItems := make([]agentclient.ReviewChecklistItemInput, 0, len(items))
 	for _, item := range items {
-		if item.Dimension == DimensionFormat {
-			// 版式/暗标由确定性扫描负责（format_scan）
+		if item.Dimension == DimensionFormat || item.Dimension == DimensionConsistency {
+			// 规范与版式由 format_scan 负责；一致性由 consistency_scan（算术引擎 + LangGraph 全书一致性图）负责
 			continue
 		}
 		if item.Source == SourceUser {
@@ -133,6 +133,15 @@ func (s *svcImpl) runAgentVerdictStage(ctx context.Context, proj *model.BidRevie
 		req,
 		func(evt agentclient.SSEEvent) error {
 			switch evt.Event {
+			case "agent_trace":
+				var traceEvt agentclient.AgentTraceEventPayload
+				if uErr := json.Unmarshal(evt.Data, &traceEvt); uErr == nil {
+					fallbackTitle := ""
+					if it := itemByID[traceEvt.ItemID]; it != nil {
+						fallbackTitle = it.Title
+					}
+					s.recordAgentTraceEvent(ctx, proj.ID, bidreviewRepo.StageAgentVerdict, traceEvt, fallbackTitle)
+				}
 			case "item_verdict":
 				var payload agentclient.ReviewItemEventPayload
 				if uErr := json.Unmarshal(evt.Data, &payload); uErr != nil {

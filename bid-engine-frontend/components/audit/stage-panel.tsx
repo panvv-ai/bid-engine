@@ -71,8 +71,9 @@ const STAGE_UNIT: Record<string, string> = {
   tender_parse: "份招标文件",
   bid_parse: "份投标文件",
   checklist_build: "条审核清单",
+  consistency_scan: "项一致性与算术复核",
   agent_verdict: "个检查项（智能取证与判定）",
-  format_scan: "项版式检查",
+  format_scan: "项规范与版式检查",
   scoring: "个评分项（对标范围）",
 };
 

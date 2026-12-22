@@ -40,6 +40,8 @@ import {
 import {
   ChecklistItem,
   DIMENSION_META,
+  RISK_TIER_META,
+  ReviewAgentTraceItem,
   SOURCE_LABELS,
   REVIEW_STATUS_META,
   SEVERITY_META,
@@ -47,9 +49,11 @@ import {
   toTraceRefs,
   TraceRef,
 } from "./types";
+import { ReviewTraceTimeline } from "./review-agent-trace-panel";
 
 interface Props {
   item: ChecklistItem;
+  traces?: ReviewAgentTraceItem[];
   highlighted?: boolean;
   onTrace: (refs: TraceRef[], side: "tender" | "bid") => void;
   onUpdate: (
@@ -96,47 +100,37 @@ function findingDotColor(status?: string): string {
   return "neutral.400";
 }
 
-// 人工复核三态按钮：各自独立语义色（待处理=琥珀、通过=翠绿、驳回=玫红）
-const REVIEW_OPTIONS = [
-  {
-    key: "pending",
-    label: "待处理",
-    hint: "尚未人工复核，保持待处理",
-    icon: FiClock,
-    idleBorder: "warning.200",
-    idleColor: "warning.600",
-    hoverBg: "warning.50",
-    activeBg: "warning.500",
-    activeBorder: "warning.500",
-    activeShadow: "0 1px 4px rgba(217, 119, 6, 0.28)",
-  },
+// 人工复核决策项配置（待裁决态只展示 通过/驳回；已裁决态收拢为唯一实心结论 + 修改入口）
+const DECISION_OPTIONS = [
   {
     key: "confirmed",
-    label: "通过",
+    actionLabel: "通过",
+    decidedLabel: "已人工通过",
     hint: "人工核验通过，并同步关闭对应整改项",
     icon: FiCheck,
-    idleBorder: "success.200",
-    idleColor: "success.600",
+    idleBorder: "success.300",
+    idleColor: "success.700",
     hoverBg: "success.50",
-    activeBg: "success.500",
-    activeBorder: "success.500",
-    activeShadow: "0 1px 4px rgba(5, 150, 105, 0.28)",
+    activeBg: "success.600",
+    activeBorder: "success.600",
+    activeShadow: "0 1px 4px rgba(5, 150, 105, 0.26)",
   },
   {
     key: "rejected",
-    label: "驳回",
+    actionLabel: "驳回",
+    decidedLabel: "已人工驳回",
     hint: "人工判定存在问题，需整改处理",
     icon: FiX,
-    idleBorder: "error.200",
-    idleColor: "error.600",
+    idleBorder: "error.300",
+    idleColor: "error.700",
     hoverBg: "error.50",
-    activeBg: "error.500",
-    activeBorder: "error.500",
-    activeShadow: "0 1px 4px rgba(220, 38, 38, 0.28)",
+    activeBg: "error.600",
+    activeBorder: "error.600",
+    activeShadow: "0 1px 4px rgba(220, 38, 38, 0.26)",
   },
 ] as const;
 
-/** 人工复核三色语义按钮组 */
+/** 人工复核两态控件：待裁决展示主操作，已裁决收拢为唯一结论徽章 + 轻量“修改”入口 */
 function ReviewStatusButtons({
   value,
   disabled,
@@ -147,18 +141,80 @@ function ReviewStatusButtons({
   // eslint-disable-next-line no-unused-vars
   onChange: (status: string) => void;
 }) {
+  const [editing, setEditing] = useState(false);
+
+  useEffect(() => {
+    setEditing(false);
+  }, [value]);
+
+  const decidedOption = DECISION_OPTIONS.find((opt) => opt.key === value);
+
+  // 已裁决态（confirmed / rejected）且未处于修改中：只渲染唯一选中结论 + 轻量修改按钮
+  if (decidedOption && !editing) {
+    const DecidedIcon = decidedOption.icon;
+    return (
+      <Flex
+        align="center"
+        gap={2}
+        flexWrap="wrap"
+        opacity={disabled ? 0.7 : 1}
+        pointerEvents={disabled ? "none" : undefined}
+      >
+        <Flex
+          align="center"
+          gap={1.5}
+          px={3}
+          py="5px"
+          borderRadius="full"
+          bg={decidedOption.activeBg}
+          color="white"
+          boxShadow={decidedOption.activeShadow}
+          fontSize="11px"
+          fontWeight={700}
+          lineHeight={1.2}
+          whiteSpace="nowrap"
+        >
+          <Box as={DecidedIcon} boxSize={3} flexShrink={0} />
+          {decidedOption.decidedLabel}
+        </Flex>
+        <Button
+          size="xs"
+          variant="ghost"
+          h="24px"
+          px={2}
+          fontSize="11px"
+          fontWeight={500}
+          color="neutral.500"
+          borderRadius="full"
+          _hover={{ bg: "whiteAlpha.900", color: "workbench.text" }}
+          _active={{ bg: "white" }}
+          _focusVisible={{
+            outline: "2px solid",
+            outlineColor: "gold.400",
+            outlineOffset: "2px",
+          }}
+          isDisabled={disabled}
+          onClick={() => setEditing(true)}
+        >
+          修改
+        </Button>
+      </Flex>
+    );
+  }
+
+  // 待裁决态（pending）或修改结论态（editing）：展示清晰决策按钮
   return (
     <Flex
       role="radiogroup"
-      aria-label="人工复核状态"
+      aria-label="人工复核操作"
       align="center"
       gap={1.5}
       flexWrap="wrap"
       opacity={disabled ? 0.7 : 1}
       pointerEvents={disabled ? "none" : undefined}
     >
-      {REVIEW_OPTIONS.map((option) => {
-        const isActive = option.key === value;
+      {DECISION_OPTIONS.map((option) => {
+        const isCurrent = option.key === value;
         const OptionIcon = option.icon;
         return (
           <Tooltip
@@ -171,10 +227,11 @@ function ReviewStatusButtons({
               as="button"
               type="button"
               role="radio"
-              aria-checked={isActive}
+              aria-checked={isCurrent}
               aria-disabled={disabled}
               onClick={() => {
                 if (disabled) return;
+                setEditing(false);
                 onChange(option.key);
               }}
               align="center"
@@ -183,17 +240,17 @@ function ReviewStatusButtons({
               py="4px"
               borderRadius="full"
               border="1px solid"
-              borderColor={isActive ? option.activeBorder : option.idleBorder}
-              bg={isActive ? option.activeBg : "white"}
-              color={isActive ? "white" : option.idleColor}
-              boxShadow={isActive ? option.activeShadow : undefined}
+              borderColor={isCurrent ? option.activeBorder : option.idleBorder}
+              bg={isCurrent ? option.activeBg : "white"}
+              color={isCurrent ? "white" : option.idleColor}
+              boxShadow={isCurrent ? option.activeShadow : undefined}
               fontSize="11px"
-              fontWeight={isActive ? 700 : 600}
+              fontWeight={isCurrent ? 700 : 600}
               lineHeight={1.2}
               whiteSpace="nowrap"
               cursor="pointer"
               transition="background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease"
-              _hover={isActive ? { opacity: 0.94 } : { bg: option.hoverBg }}
+              _hover={isCurrent ? { opacity: 0.94 } : { bg: option.hoverBg }}
               _active={{ transform: "translateY(0.5px)" }}
               _focusVisible={{
                 outline: "2px solid",
@@ -202,17 +259,71 @@ function ReviewStatusButtons({
               }}
             >
               <Box as={OptionIcon} boxSize={3} flexShrink={0} />
-              {option.label}
+              {option.actionLabel}
             </Flex>
           </Tooltip>
         );
       })}
+      {editing && (
+        <>
+          <Tooltip label="撤回当前复核结论，恢复为待处理" hasArrow openDelay={200}>
+            <Flex
+              as="button"
+              type="button"
+              onClick={() => {
+                if (disabled) return;
+                setEditing(false);
+                onChange("pending");
+              }}
+              align="center"
+              gap={1}
+              px={2.5}
+              py="4px"
+              borderRadius="full"
+              border="1px solid"
+              borderColor="warning.300"
+              bg="white"
+              color="warning.700"
+              fontSize="11px"
+              fontWeight={600}
+              lineHeight={1.2}
+              whiteSpace="nowrap"
+              cursor="pointer"
+              transition="background-color 0.16s ease"
+              _hover={{ bg: "warning.50" }}
+              _focusVisible={{
+                outline: "2px solid",
+                outlineColor: "gold.400",
+                outlineOffset: "2px",
+              }}
+            >
+              <Box as={FiClock} boxSize={3} flexShrink={0} />
+              撤回待处理
+            </Flex>
+          </Tooltip>
+          <Button
+            size="xs"
+            variant="ghost"
+            h="24px"
+            px={2}
+            fontSize="11px"
+            fontWeight={500}
+            color="neutral.500"
+            borderRadius="full"
+            _hover={{ bg: "whiteAlpha.900", color: "workbench.text" }}
+            onClick={() => setEditing(false)}
+          >
+            取消
+          </Button>
+        </>
+      )}
     </Flex>
   );
 }
 
 const CheckItemCard = React.memo(function CheckItemCard({
   item,
+  traces,
   highlighted,
   onTrace,
   onUpdate,
@@ -223,6 +334,7 @@ const CheckItemCard = React.memo(function CheckItemCard({
 }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [showAllEvidence, setShowAllEvidence] = useState(false);
+  const [traceOpen, setTraceOpen] = useState(false);
   // 若该项暂无自动判定且无证据（如人工自建项），默认展开判定标准，避免卡片过空
   const [criteriaOpen, setCriteriaOpen] = useState(
     () => !item.finding && (!item.evidences || item.evidences.length === 0),
@@ -260,8 +372,17 @@ const CheckItemCard = React.memo(function CheckItemCard({
   );
 
   const evidences = item.evidences || [];
-  const tenderTrace = toTraceRefs(evidences.filter((e) => e.side === "tender"));
-  const bidTrace = toTraceRefs(evidences.filter((e) => e.side === "bid"));
+  const tenderEvidences = evidences.filter((e) => e.side === "tender");
+  const bidEvidences = evidences.filter((e) => e.side === "bid");
+  const materialEvidences = evidences.filter((e) => e.side === "material");
+  const tenderTrace = toTraceRefs(tenderEvidences);
+  const bidTrace = toTraceRefs(bidEvidences);
+  const distinctBidTraces = bidTrace.filter(
+    (ref, index, arr) =>
+      arr.findIndex((r) => r.fileId === ref.fileId && r.page === ref.page) ===
+      index,
+  );
+  const riskTierMeta = item.risk_tier ? RISK_TIER_META[item.risk_tier] : null;
   const visibleEvidences = showAllEvidence
     ? evidences
     : evidences.slice(0, MAX_COLLAPSED_EVIDENCES);
@@ -316,6 +437,29 @@ const CheckItemCard = React.memo(function CheckItemCard({
     item.finding?.status === "error" ||
     item.finding?.status === "warning" ||
     item.finding?.status === "not_found";
+  const isHumanConfirmed = item.review_status === "confirmed";
+  const isHumanRejected = item.review_status === "rejected";
+
+  const dockTheme = isHumanConfirmed
+    ? {
+        bg: "success.50",
+        border: "success.200",
+        labelColor: "success.700",
+        divider: "success.200",
+      }
+    : isHumanRejected
+      ? {
+          bg: "error.50",
+          border: "error.200",
+          labelColor: "error.700",
+          divider: "error.200",
+        }
+      : {
+          bg: "primary.50",
+          border: "primary.100",
+          labelColor: "primary.600",
+          divider: "primary.200",
+        };
 
   const engineLabel =
     item.finding?.engine === "rule"
@@ -329,17 +473,27 @@ const CheckItemCard = React.memo(function CheckItemCard({
     <Box
       border="1px solid"
       borderColor={
-        highlighted ? "gold.400" : isAlert ? "error.200" : "neutral.200"
+        highlighted
+          ? "gold.400"
+          : isHumanConfirmed
+            ? "success.200"
+            : isAlert || isHumanRejected
+              ? "error.200"
+              : "neutral.200"
       }
       borderLeft="3px solid"
       borderLeftColor={
-        item.finding?.status === "error" || item.finding?.status === "not_found"
-          ? "error.500"
-          : item.finding?.status === "warning"
-            ? "warning.500"
-            : item.finding?.status === "pass"
-              ? "success.500"
-              : "neutral.300"
+        isHumanConfirmed
+          ? "success.500"
+          : isHumanRejected ||
+              item.finding?.status === "error" ||
+              item.finding?.status === "not_found"
+            ? "error.500"
+            : item.finding?.status === "warning"
+              ? "warning.500"
+              : item.finding?.status === "pass"
+                ? "success.500"
+                : "neutral.300"
       }
       borderRadius="xl"
       bg="white"
@@ -376,6 +530,21 @@ const CheckItemCard = React.memo(function CheckItemCard({
             >
               {dim.label}
             </Badge>
+            {riskTierMeta && (
+              <Badge
+                variant="subtle"
+                bg={riskTierMeta.bg}
+                color={riskTierMeta.color}
+                border="1px solid"
+                borderColor={riskTierMeta.border}
+                fontSize="10px"
+                fontWeight="700"
+                borderRadius="full"
+                px={2}
+              >
+                {riskTierMeta.label}
+              </Badge>
+            )}
             {item.full_score > 0 && (
               <Badge
                 variant="subtle"
@@ -626,7 +795,7 @@ const CheckItemCard = React.memo(function CheckItemCard({
             <Box mx={3.5} borderTop="1px solid" borderColor="neutral.100" />
           )}
 
-          {/* 4. 核验区：定位证据（白底细线列表，去掉冗长行内文件名，超过 3 条折叠） */}
+          {/* 4. 核验区：定位证据（按招标基准 / 投标多页定位 / 企业素材支持一键多页跳转） */}
           <Box px={3.5} py={3}>
             <Flex
               align="center"
@@ -635,9 +804,34 @@ const CheckItemCard = React.memo(function CheckItemCard({
               mb={1.5}
               flexWrap="wrap"
             >
-              <Text fontSize="11px" fontWeight="600" color="neutral.600">
-                定位证据（{evidences.length}）
-              </Text>
+              <Flex align="center" gap={2} flexWrap="wrap">
+                <Text fontSize="11px" fontWeight="600" color="neutral.600">
+                  定位证据（{evidences.length}）
+                </Text>
+                {(tenderEvidences.length > 0 ||
+                  bidEvidences.length > 0 ||
+                  materialEvidences.length > 0) && (
+                  <Text
+                    fontSize="10px"
+                    color="neutral.400"
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {[
+                      tenderEvidences.length > 0
+                        ? `招标基准 ${tenderEvidences.length}`
+                        : "",
+                      bidEvidences.length > 0
+                        ? `投标定位 ${bidEvidences.length}`
+                        : "",
+                      materialEvidences.length > 0
+                        ? `企业素材 ${materialEvidences.length}`
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </Text>
+                )}
+              </Flex>
               <Flex align="center" gap={1.5} flexWrap="wrap">
                 {tenderTrace.length > 0 && (
                   <Button
@@ -655,11 +849,12 @@ const CheckItemCard = React.memo(function CheckItemCard({
                     _hover={{ bg: "primary.50", borderColor: "primary.200" }}
                     onClick={() => onTrace(tenderTrace, "tender")}
                   >
-                    招标原文 P{tenderTrace[0].page}
+                    招标基准 P{tenderTrace[0].page}
                   </Button>
                 )}
-                {bidTrace.length > 0 && (
+                {distinctBidTraces.slice(0, 4).map((ref, idx) => (
                   <Button
+                    key={`${ref.fileId}-${ref.page}-${idx}`}
                     size="xs"
                     variant="outline"
                     color="info.600"
@@ -672,10 +867,16 @@ const CheckItemCard = React.memo(function CheckItemCard({
                     borderRadius="full"
                     leftIcon={<FiSearch size={11} />}
                     _hover={{ bg: "info.50", borderColor: "info.300" }}
-                    onClick={() => onTrace(bidTrace, "bid")}
+                    style={{ fontVariantNumeric: "tabular-nums" }}
+                    onClick={() => onTrace([ref], "bid")}
                   >
-                    投标原文 P{bidTrace[0].page}
+                    投标 P{ref.page}
                   </Button>
+                ))}
+                {distinctBidTraces.length > 4 && (
+                  <Text fontSize="10px" color="neutral.400">
+                    +{distinctBidTraces.length - 4} 页
+                  </Text>
                 )}
               </Flex>
             </Flex>
@@ -1039,13 +1240,84 @@ const CheckItemCard = React.memo(function CheckItemCard({
             </>
           )}
 
-          {/* 6. 底部人工复核操作坞（协调极浅深海蓝底色，建立明确的卡片底部收口预期） */}
+          {/* 5.5 AI 取证轨迹（单条检查项专属，默认折叠，方便事后复盘取证路径） */}
+          {traces && traces.length > 0 && (
+            <>
+              <Box mx={3.5} borderTop="1px solid" borderColor="neutral.100" />
+              <Box px={3.5} py={2.5}>
+                <Flex align="center" justify="space-between" gap={2}>
+                  <Flex
+                    as="button"
+                    type="button"
+                    align="center"
+                    gap={1.5}
+                    minW={0}
+                    flex={1}
+                    textAlign="left"
+                    cursor="pointer"
+                    onClick={() => setTraceOpen((v) => !v)}
+                    _hover={{ color: "workbench.text" }}
+                    _focusVisible={{
+                      outline: "2px solid",
+                      outlineColor: "gold.400",
+                      outlineOffset: "2px",
+                      borderRadius: "sm",
+                    }}
+                  >
+                    <Box
+                      color="neutral.500"
+                      flexShrink={0}
+                      transform={traceOpen ? "rotate(90deg)" : undefined}
+                      transition="transform 0.18s ease"
+                    >
+                      <FiChevronRight size={13} />
+                    </Box>
+                    <Text
+                      fontSize="11px"
+                      fontWeight="600"
+                      color="primary.700"
+                      flexShrink={0}
+                    >
+                      AI 取证轨迹（{traces.length} 步）
+                    </Text>
+                    <Text
+                      fontSize="11px"
+                      color="neutral.400"
+                      noOfLines={1}
+                      display={{ base: "none", sm: "block" }}
+                    >
+                      检索 · 工具调用 · 引文防幻觉校验
+                    </Text>
+                  </Flex>
+                  <Button
+                    size="xs"
+                    variant="link"
+                    color="neutral.500"
+                    fontSize="11px"
+                    fontWeight="500"
+                    _hover={{ color: "primary.600" }}
+                    onClick={() => setTraceOpen((v) => !v)}
+                  >
+                    {traceOpen ? "收起" : "展开"}
+                  </Button>
+                </Flex>
+                <Collapse in={traceOpen} animateOpacity>
+                  <Box mt={2.5}>
+                    <ReviewTraceTimeline traces={traces} running={false} compact />
+                  </Box>
+                </Collapse>
+              </Box>
+            </>
+          )}
+
+          {/* 6. 底部人工复核操作坞（随裁决态切换语义底色：待处理=极浅海蓝、通过=极浅翠绿、驳回=极浅玫红） */}
           <Box
-            bg="primary.50"
+            bg={dockTheme.bg}
             borderTop="1px solid"
-            borderColor="primary.100"
+            borderColor={dockTheme.border}
             px={3.5}
             py={3}
+            transition="background-color 0.2s ease, border-color 0.2s ease"
           >
             <Flex
               align="center"
@@ -1058,7 +1330,7 @@ const CheckItemCard = React.memo(function CheckItemCard({
                 <Text
                   fontSize="11px"
                   fontWeight="600"
-                  color="primary.600"
+                  color={dockTheme.labelColor}
                   flexShrink={0}
                 >
                   人工复核
@@ -1088,7 +1360,7 @@ const CheckItemCard = React.memo(function CheckItemCard({
                 >
                   {showNoteEditor ? "收起备注" : hasNote ? "已填备注" : "添加备注"}
                 </Button>
-                <Box h="14px" w="1px" bg="primary.200" mx={0.5} />
+                <Box h="14px" w="1px" bg={dockTheme.divider} mx={0.5} />
                 <Tooltip label="带线索复检（可指定页码或线索说明后重审）">
                   <IconButton
                     aria-label="带线索复检"

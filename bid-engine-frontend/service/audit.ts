@@ -188,6 +188,24 @@ export const useRuleFromItem = () => {
   return { ruleFromItemError: error, ruleFromItemLoading: loading, fetchSave };
 };
 
+// ===== AI 执行过程轨迹 =====
+export const useReviewTraces = (projectId) => {
+  const [{ data, loading, error }, fetchTraces] = useAxios(
+    {
+      url: "/zb/review/project/traces",
+      method: "GET",
+      params: { project_id: projectId },
+    },
+    { useCache: false, manual: true },
+  );
+  return {
+    tracesData: data?.data || { items: [] },
+    tracesError: error,
+    tracesLoading: loading,
+    fetchTraces,
+  };
+};
+
 // ===== 导出报告 =====
 export const useReviewExportReport = () => {
   const [{ loading, error }, fetchExport] = useAxios(

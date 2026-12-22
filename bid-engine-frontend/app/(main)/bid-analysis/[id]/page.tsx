@@ -86,6 +86,7 @@ import type {
 import {
   useAnalysisMutation,
   useAnalysisProject,
+  useAnalysisTraces,
 } from "@/service/bid-analysis";
 import type { V3BlueprintData } from "@/service/bid-analysis";
 
@@ -170,6 +171,8 @@ export default function AnalysisVerificationPage() {
   const [blueprintLoading, setBlueprintLoading] = useState(true);
   const [blueprintLoadError, setBlueprintLoadError] = useState("");
   const { loading, execute: loadDetail } = useAnalysisProject(id);
+  const { traces: insightTraces, execute: loadInsightTraces } =
+    useAnalysisTraces(id);
   const { loading: mutating, execute: mutate } = useAnalysisMutation();
   const { loading: blueprintMutating, execute: blueprintMutate } =
     useAnalysisMutation();
@@ -233,7 +236,10 @@ export default function AnalysisVerificationPage() {
 
   useEffect(() => {
     refresh().catch(() => undefined);
-  }, [refresh]);
+    if (id) {
+      loadInsightTraces().catch(() => undefined);
+    }
+  }, [refresh, id, loadInsightTraces]);
   useEffect(() => {
     loadBlueprint(true).catch(() => undefined);
   }, [loadBlueprint]);
@@ -844,6 +850,7 @@ export default function AnalysisVerificationPage() {
             >
               <OverviewPanel
                 summary={summary}
+                insightTraces={insightTraces}
                 categories={categories}
                 clauseCount={clauses.length}
                 warningCount={project.warning_count || 0}

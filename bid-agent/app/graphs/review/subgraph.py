@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, RemoveMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
@@ -29,6 +30,88 @@ logger = logging.getLogger(__name__)
 FAST_PATH_DENSE_THRESHOLD = 0.72
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
+_REVIEW_TOOL_LABELS: dict[str, str] = {
+    "hybrid_search_bid_pages": "混合检索投标页",
+    "read_bid_pages": "连续读取投标原文页",
+    "get_bid_toc": "查看投标文件目录",
+    "search_company_materials": "交叉核验企业素材库",
+    "read_tender_clause": "拉取招标完整条款",
+    "query_fact_ledger": "查询全书事实账本",
+}
+
+_VERDICT_STATUS_LABELS: dict[str, str] = {
+    "pass": "通过",
+    "warning": "需整改",
+    "error": "高风险",
+    "not_found": "未找到依据",
+    "na": "不适用",
+}
+
+
+def _emit_review_trace(
+    config: RunnableConfig | None,
+    item: dict[str, Any],
+    *,
+    step_key: str,
+    node: str,
+    title: str,
+    status: str = "done",
+    tool_name: str = "",
+    detail: dict[str, Any] | None = None,
+) -> None:
+    """向外推送结构化审标执行轨迹（同时兼容父图 SSE writer 与复检/恢复列表收集器）。"""
+    configurable = (config or {}).get("configurable") or {}
+    writer = configurable.get("trace_writer")
+    stage = str(configurable.get("trace_stage") or "agent_verdict")
+    if writer is None:
+        try:
+            writer = get_stream_writer()
+        except Exception:
+            writer = None
+    if writer is None:
+        return
+    try:
+        writer(
+            {
+                "event": "agent_trace",
+                "stage": stage,
+                "item_id": int(item.get("id") or 0),
+                "item_title": str(item.get("title") or "")[:120],
+                "step_key": step_key,
+                "node": node,
+                "tool_name": tool_name,
+                "title": title,
+                "status": status,
+                "detail": detail or {},
+            }
+        )
+    except Exception:
+        pass
+
+
+def _format_tool_args_brief(tool_name: str, args: dict[str, Any]) -> str:
+    if tool_name == "read_bid_pages":
+        pages = args.get("page_numbers") or args.get("pages") or []
+        if isinstance(pages, list) and pages:
+            return "P" + "、P".join(str(p) for p in pages[:6])
+    if tool_name == "hybrid_search_bid_pages":
+        q = str(args.get("query") or "").strip()
+        if q:
+            return f"关键词“{q[:32]}”"
+    if tool_name == "search_company_materials":
+        q = str(args.get("query") or "").strip()
+        mtype = str(args.get("material_type") or "").strip()
+        return f"{mtype + ' ' if mtype else ''}“{q[:28]}”".strip()
+    if tool_name == "query_fact_ledger":
+        cat = str(args.get("fact_category") or "").strip()
+        key = str(args.get("fact_key") or "").strip()
+        return "/".join(x for x in (cat, key) if x) or "全书事实"
+    if tool_name == "read_tender_clause":
+        q = str(args.get("keyword") or args.get("query") or "").strip()
+        if q:
+            return f"条款“{q[:28]}”"
+    return ""
+
 INVESTIGATOR_SYSTEM_PROMPT = """你是资深标书合规审核取证专家。你正在为一条审核清单项收集充分、精确、不可反驳的证据。
 
 你的工作原则：
@@ -37,6 +120,7 @@ INVESTIGATOR_SYSTEM_PROMPT = """你是资深标书合规审核取证专家。你
    - 页面出现交叉引用（如“详见附件三”“见第185页”“续下页”“详见后附复印件”）→ 调用 `read_bid_pages` 连续读取目标页与后续页（单次最多 5 页）；
    - 首轮未找到关键材料，或表述存在同义词（如“高企证书”与“高新技术企业认定”）→ 改写关键词再调 `hybrid_search_bid_pages`，或调用 `get_bid_toc` 查看目录定位页码后再 `read_bid_pages`；
    - 审核项涉及企业资质证书、证书有效期、证书编号、历史业绩合同金额或真实性核对 → 调用 `search_company_materials` 与企业素材库交叉核验；
+   - 需要一次性掌握报价、工期、质保、项目经理或主体名称在全书的全部出现页码 → 调用 `query_fact_ledger` 查询已建成的全书事实账本，再按页码精准 `read_bid_pages`；
    - 招标要求较长或疑似不完整 → 调用 `read_tender_clause` 拉取完整招标条款与原表。
 3. 一旦证据已经充分（或已确认确实缺失），请停止调用工具，直接用简洁文字总结你查到的事实与页码，随后将进入最终判定节点。
 4. 严禁编造任何未读取过的页码或原文内容。"""
@@ -275,6 +359,24 @@ async def init_retrieve_node(
         if getattr(m, "id", None)
     ]
 
+    hit_pages = sorted({int(p.get("page_no") or 0) for p in collected if int(p.get("page_no") or 0) > 0})
+    page_desc = "、".join(f"P{p}" for p in hit_pages[:6]) if hit_pages else "未命中"
+    route_desc = "高置信直入终审判定" if fast_path else "进入多跳自主取证"
+    _emit_review_trace(
+        config,
+        item,
+        step_key=f"item:{item.get('id')}:init_retrieve",
+        node="init_retrieve",
+        tool_name="hybrid_search_bid_pages",
+        title=f"首轮检索命中 {len(collected)} 页（{page_desc}），{route_desc}",
+        status="done",
+        detail={
+            "pages": hit_pages[:10],
+            "top_dense_score": round(float(top_dense), 3),
+            "fast_path": fast_path,
+        },
+    )
+
     return {
         "messages": clear_msgs,
         "read_pages": collected,
@@ -350,6 +452,18 @@ async def investigator_node(
         prompt_messages.append(HumanMessage(content=seed))
         prompt_messages.extend(tail)
 
+    step_no = step_count + 1
+    inv_key = f"item:{item.get('id')}:investigator:{step_no}"
+    _emit_review_trace(
+        config,
+        item,
+        step_key=inv_key,
+        node="investigator",
+        title=f"第 {step_no}/{max_steps} 轮自主取证推理（已读 {len(read_pages)} 页）",
+        status="running",
+        detail={"step": step_no, "max_steps": max_steps, "read_pages_count": len(read_pages)},
+    )
+
     try:
         bound = model.bind_tools(bundle.tools) if hasattr(model, "bind_tools") else model
         ai_msg = await bound.ainvoke(prompt_messages)
@@ -358,7 +472,42 @@ async def investigator_node(
             "investigator bind_tools/invoke failed, falling through to judge: %s",
             exc,
         )
+        _emit_review_trace(
+            config,
+            item,
+            step_key=inv_key,
+            node="investigator",
+            title=f"第 {step_no} 轮自主取证降级直入终审判定",
+            status="warning",
+            detail={"error": str(exc)[:180]},
+        )
         return {"step_count": max_steps}
+
+    tcalls = getattr(ai_msg, "tool_calls", None) or []
+    if tcalls:
+        call_labels = [
+            _REVIEW_TOOL_LABELS.get(str(tc.get("name") or ""), str(tc.get("name") or ""))
+            for tc in tcalls
+        ]
+        _emit_review_trace(
+            config,
+            item,
+            step_key=inv_key,
+            node="investigator",
+            title=f"第 {step_no} 轮取证决定调用：{'、'.join(call_labels[:3])}",
+            status="done",
+            detail={"tools": [str(tc.get("name") or "") for tc in tcalls]},
+        )
+    else:
+        _emit_review_trace(
+            config,
+            item,
+            step_key=inv_key,
+            node="investigator",
+            title=f"第 {step_no} 轮取证认为证据已充分，提交终审判定",
+            status="done",
+            detail={"read_pages_count": len(read_pages)},
+        )
 
     return {"messages": [ai_msg]}
 
@@ -399,14 +548,38 @@ async def tool_node(
     new_materials: list[dict[str, Any]] = []
     tender_clause_update = state.get("tender_clause_text") or ""
 
-    for call in tool_calls:
+    item = state["item"]
+    step_no = int(state.get("step_count", 0)) + 1
+    for idx, call in enumerate(tool_calls):
         name = call.get("name", "")
         args = call.get("args") or {}
         call_id = call.get("id") or f"call_{name}"
+        tool_label = _REVIEW_TOOL_LABELS.get(name, name)
+        arg_brief = _format_tool_args_brief(name, args)
+        tool_key = f"item:{item.get('id')}:tool:{step_no}:{idx}:{name}"
+        _emit_review_trace(
+            config,
+            item,
+            step_key=tool_key,
+            node="tool_call",
+            tool_name=name,
+            title=f"调用工具：{tool_label}{('（' + arg_brief + '）') if arg_brief else ''}",
+            status="running",
+            detail={"args": args},
+        )
         executor = bundle.executors.get(name)
         if executor is None:
             tool_messages.append(
                 ToolMessage(content=f"未知工具：{name}", tool_call_id=call_id)
+            )
+            _emit_review_trace(
+                config,
+                item,
+                step_key=tool_key,
+                node="tool_call",
+                tool_name=name,
+                title=f"工具未注册：{name}",
+                status="warning",
             )
             continue
         try:
@@ -417,12 +590,38 @@ async def tool_node(
                     tool_call_id=call_id,
                 )
             )
-            if result.get("pages"):
-                new_pages.extend(result["pages"])
-            if result.get("materials"):
-                new_materials.extend(result["materials"])
+            got_pages = result.get("pages") or []
+            got_materials = result.get("materials") or []
+            if got_pages:
+                new_pages.extend(got_pages)
+            if got_materials:
+                new_materials.extend(got_materials)
             if result.get("tender_clause"):
                 tender_clause_update = str(result["tender_clause"])
+            res_summary_parts = []
+            if got_pages:
+                pnos = sorted({int(p.get("page_no") or 0) for p in got_pages if int(p.get("page_no") or 0) > 0})
+                res_summary_parts.append(f"读取 {len(got_pages)} 页" + (f"（{'、'.join(f'P{p}' for p in pnos[:5])}）" if pnos else ""))
+            if got_materials:
+                res_summary_parts.append(f"命中 {len(got_materials)} 条企业素材")
+            if result.get("tender_clause"):
+                res_summary_parts.append("已补充招标原文条款")
+            if not res_summary_parts:
+                res_summary_parts.append("已返回核验结果")
+            _emit_review_trace(
+                config,
+                item,
+                step_key=tool_key,
+                node="tool_call",
+                tool_name=name,
+                title=f"{tool_label}完成：{'，'.join(res_summary_parts)}",
+                status="done",
+                detail={
+                    "args": args,
+                    "pages": sorted({int(p.get("page_no") or 0) for p in got_pages if int(p.get("page_no") or 0) > 0})[:8],
+                    "materials_count": len(got_materials),
+                },
+            )
         except Exception as exc:
             logger.warning("review tool %s failed: %s", name, exc)
             tool_messages.append(
@@ -430,6 +629,16 @@ async def tool_node(
                     content=f"工具 {name} 执行失败：{exc}",
                     tool_call_id=call_id,
                 )
+            )
+            _emit_review_trace(
+                config,
+                item,
+                step_key=tool_key,
+                node="tool_call",
+                tool_name=name,
+                title=f"{tool_label}执行异常",
+                status="error",
+                detail={"error": str(exc)[:180]},
             )
 
     return {
@@ -485,6 +694,18 @@ async def judge_node(
         HumanMessage(content="\n\n".join(user_sections)),
     ]
 
+    judge_round = int(state.get("cite_retry_count", 0)) + 1
+    judge_key = f"item:{item.get('id')}:judge:{judge_round}"
+    _emit_review_trace(
+        config,
+        item,
+        step_key=judge_key,
+        node="judge",
+        title=f"综合 {len(read_pages)} 页证据生成终审判定" + ("（引文修正重写）" if judge_round > 1 else ""),
+        status="running",
+        detail={"read_pages_count": len(read_pages), "round": judge_round},
+    )
+
     verdict = await _invoke_structured_verdict(
         model,
         messages,
@@ -495,6 +716,23 @@ async def judge_node(
     if verdict.status in ("pass", "na"):
         verdict.severity = "low"
 
+    ev_pages = sorted({int(e.page_no) for e in verdict.evidences if e.side == "bid" and int(e.page_no) > 0})
+    _emit_review_trace(
+        config,
+        item,
+        step_key=judge_key,
+        node="judge",
+        title=f"终审判定：{_VERDICT_STATUS_LABELS.get(verdict.status, verdict.status)}（附 {len(verdict.evidences)} 条证据）",
+        status="done",
+        detail={
+            "verdict": verdict.status,
+            "severity": verdict.severity,
+            "confidence": verdict.confidence,
+            "pages": ev_pages[:8],
+            "reason": (verdict.reason or "")[:200],
+        },
+    )
+
     elapsed_ms = int((time.monotonic() - float(state.get("started_ts") or time.monotonic())) * 1000)
     return {
         "verdict": verdict.model_dump(),
@@ -504,13 +742,15 @@ async def judge_node(
 
 async def verify_citation_node(
     state: ReviewItemState,
+    config: RunnableConfig,
 ) -> dict[str, Any]:
     """节点 4：确定性 0-Token 引文防幻觉校验（失败最多打回 judge 修正 1 次，仍失败强制降级并剔除幻觉引文）。"""
+    item = state["item"]
     raw_verdict = state.get("verdict")
     if not raw_verdict:
         fallback = VerdictOutput(
             status="warning",
-            severity=state["item"].get("severity") or "medium",
+            severity=item.get("severity") or "medium",
             reason="模型未返回有效结论，已自动降级为需人工复核。",
             suggestion="请人工核对投标文件对应内容或提供目标页码后复检。",
             confidence="low",
@@ -521,10 +761,20 @@ async def verify_citation_node(
     verdict = VerdictOutput.model_validate(raw_verdict)
     read_pages = list(state.get("read_pages") or [])
     cite_retry = int(state.get("cite_retry_count", 0))
+    verify_key = f"item:{item.get('id')}:verify:{cite_retry + 1}"
 
     errors, valid_evidences = verify_verdict_citations(verdict, read_pages)
     if not errors:
         verdict.evidences = valid_evidences
+        _emit_review_trace(
+            config,
+            item,
+            step_key=verify_key,
+            node="verify_citations",
+            title=f"0-Token 引文防幻觉校验通过（有效证据 {len(valid_evidences)} 条）",
+            status="done",
+            detail={"valid_evidences": len(valid_evidences)},
+        )
         return {
             "verdict": verdict.model_dump(),
             "citation_errors": [],
@@ -533,8 +783,17 @@ async def verify_citation_node(
     if cite_retry < 1:
         logger.info(
             "verify_citation failed on pass 1 (item=%s): %s",
-            state["item"].get("id"),
+            item.get("id"),
             "; ".join(errors),
+        )
+        _emit_review_trace(
+            config,
+            item,
+            step_key=verify_key,
+            node="verify_citations",
+            title=f"引文核验发现 {len(errors)} 处偏差，打回终审重写",
+            status="warning",
+            detail={"citation_errors": errors[:5]},
         )
         return {
             "cite_retry_count": cite_retry + 1,
@@ -544,17 +803,26 @@ async def verify_citation_node(
     # 重试后仍未通过：剔除所有未通过校验的 bid 证据，确保 0% 幻觉页码落库，并强制降级 warning + low
     logger.warning(
         "verify_citation still failed after retry (item=%s), downgrading: %s",
-        state["item"].get("id"),
+        item.get("id"),
         "; ".join(errors),
     )
     verdict.evidences = valid_evidences
     verdict.status = "warning"
     verdict.confidence = "low"
     if verdict.severity == "low":
-        verdict.severity = state["item"].get("severity") or "medium"
+        verdict.severity = item.get("severity") or "medium"
     downgrade_note = "（系统引文核验提示：部分引用页码或原文摘录未能通过原文比对校验，已剔除未证实引文并降级为人工复核）"
     if downgrade_note not in verdict.reason:
         verdict.reason = (verdict.reason.rstrip("。") + "。" + downgrade_note).lstrip("。")
+    _emit_review_trace(
+        config,
+        item,
+        step_key=verify_key,
+        node="verify_citations",
+        title="二次引文校验仍存疑，已剔除未证实引文并降级为人工复核",
+        status="warning",
+        detail={"citation_errors": errors[:5], "valid_evidences": len(valid_evidences)},
+    )
     return {
         "verdict": verdict.model_dump(),
         "citation_errors": [],
@@ -569,6 +837,7 @@ def _route_after_verify(state: ReviewItemState) -> Literal["judge", "human_gate"
 
 async def human_gate_node(
     state: ReviewItemState,
+    config: RunnableConfig,
 ) -> Command[Literal["init_retrieve", "__end__"]]:
     """节点 5：高危存疑项 HITL 挂起节点（持久化于 AsyncPostgresSaver，支持 confirm 与 reinvestigate）。"""
     enable_hitl = bool(state.get("enable_hitl", False))
@@ -590,6 +859,15 @@ async def human_gate_node(
 
     checked_pages = sorted(
         {int(p.get("page_no", 0)) for p in (state.get("read_pages") or []) if int(p.get("page_no", 0)) > 0}
+    )
+    _emit_review_trace(
+        config,
+        item,
+        step_key=f"item:{item.get('id')}:hitl_gate",
+        node="hitl_gate",
+        title=f"高风险项存疑（已核查 {len(checked_pages)} 页），挂起等待人工补充线索",
+        status="warning",
+        detail={"checked_pages": checked_pages[:10], "verdict": verdict.status},
     )
     interrupt_payload = {
         "item_id": int(item.get("id", 0)),

@@ -193,6 +193,8 @@ func (s *svcImpl) DeleteProjectCascadeWithAssetsForUser(ctx context.Context, use
 			{"阶段运行", &model.BidReviewV2StageRun{}},
 			{"导出记录", &model.BidReviewV2ExportRecord{}},
 			{"操作日志", &model.BidReviewV2OpLog{}},
+			{"全书事实账本", &model.BidReviewV2FactLedger{}},
+			{"AI执行轨迹", &model.BidReviewV2AgentTrace{}},
 		}
 		for _, t := range tables {
 			if err := tx.Where("project_id = ?", id).Delete(t.model).Error; err != nil {
@@ -478,6 +480,18 @@ func (s *svcImpl) ResetChecklistHITLByProject(ctx context.Context, projectID int
 		}).Error
 }
 
+func (s *svcImpl) ResetChecklistHITLByDimensions(ctx context.Context, projectID int64, dimensions []string) error {
+	if len(dimensions) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Model(&model.BidReviewV2ChecklistItem{}).
+		Where("project_id = ? AND dimension IN ?", projectID, dimensions).
+		Updates(map[string]interface{}{
+			"hitl_status":  HITLStatusNone,
+			"hitl_payload": "",
+		}).Error
+}
+
 func (s *svcImpl) DeleteChecklistItem(ctx context.Context, id int64) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("checklist_item_id = ?", id).Delete(&model.BidReviewV2Finding{}).Error; err != nil {
@@ -643,10 +657,18 @@ func (s *svcImpl) DeleteFindingsByProject(ctx context.Context, projectID int64) 
 
 // DeleteFindingsByDimension 只清理指定维度的判定与证据，避免版式阶段重跑抹掉逐条判定。
 func (s *svcImpl) DeleteFindingsByDimension(ctx context.Context, projectID int64, dimension string) error {
+	return s.DeleteFindingsByDimensions(ctx, projectID, []string{dimension})
+}
+
+// DeleteFindingsByDimensions 清理多个指定维度的判定与证据。
+func (s *svcImpl) DeleteFindingsByDimensions(ctx context.Context, projectID int64, dimensions []string) error {
+	if len(dimensions) == 0 {
+		return nil
+	}
 	return s.withTxRetry(ctx, func() error {
 		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			itemIDs := tx.Model(&model.BidReviewV2ChecklistItem{}).
-				Select("id").Where("project_id = ? AND dimension = ?", projectID, dimension)
+				Select("id").Where("project_id = ? AND dimension IN ?", projectID, dimensions)
 			if err := tx.Where("project_id = ? AND checklist_item_id IN (?)", projectID, itemIDs).
 				Delete(&model.BidReviewV2Evidence{}).Error; err != nil {
 				return err
@@ -655,6 +677,63 @@ func (s *svcImpl) DeleteFindingsByDimension(ctx context.Context, projectID int64
 				Delete(&model.BidReviewV2Finding{}).Error
 		})
 	})
+}
+
+// ================================================================
+// 全书事实账本
+// ================================================================
+
+func (s *svcImpl) ReplaceFactLedger(ctx context.Context, projectID int64, rows []*model.BidReviewV2FactLedger) error {
+	return s.withTxRetry(ctx, func() error {
+		return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("project_id = ?", projectID).Delete(&model.BidReviewV2FactLedger{}).Error; err != nil {
+				return err
+			}
+			if len(rows) == 0 {
+				return nil
+			}
+			for _, r := range rows {
+				r.ID = 0
+				r.ProjectID = projectID
+			}
+			return tx.CreateInBatches(rows, 100).Error
+		})
+	})
+}
+
+func (s *svcImpl) AppendFactLedger(ctx context.Context, rows []*model.BidReviewV2FactLedger) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return s.withTxRetry(ctx, func() error {
+		for _, r := range rows {
+			r.ID = 0
+		}
+		return s.db.WithContext(ctx).CreateInBatches(rows, 100).Error
+	})
+}
+
+func (s *svcImpl) ListFactLedger(ctx context.Context, projectID int64, category, factKey string, limit int) ([]*model.BidReviewV2FactLedger, error) {
+	q := s.db.WithContext(ctx).Where("project_id = ?", projectID)
+	if strings.TrimSpace(category) != "" {
+		q = q.Where("fact_category = ?", strings.TrimSpace(category))
+	}
+	if strings.TrimSpace(factKey) != "" {
+		q = q.Where("fact_key = ?", strings.TrimSpace(factKey))
+	}
+	q = q.Order("fact_category").Order("fact_key").Order("page_no").Order("id")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	rows := make([]*model.BidReviewV2FactLedger, 0)
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (s *svcImpl) DeleteFactLedgerByProject(ctx context.Context, projectID int64) error {
+	return s.db.WithContext(ctx).Where("project_id = ?", projectID).Delete(&model.BidReviewV2FactLedger{}).Error
 }
 
 // ================================================================
@@ -839,4 +918,84 @@ func (s *svcImpl) GetCompanyName(ctx context.Context, companyID int32) (string, 
 		return "", err
 	}
 	return name, nil
+}
+
+// ================================================================
+// AI 执行过程轨迹
+// ================================================================
+
+func (s *svcImpl) UpsertAgentTrace(ctx context.Context, trace *model.BidReviewV2AgentTrace) error {
+	if trace == nil || trace.ProjectID <= 0 {
+		return nil
+	}
+	if strings.TrimSpace(trace.DetailJSON) == "" {
+		trace.DetailJSON = "{}"
+	}
+	return s.withTxRetry(ctx, func() error {
+		if strings.TrimSpace(trace.StepKey) != "" {
+			var existing model.BidReviewV2AgentTrace
+			err := s.db.WithContext(ctx).
+				Where("project_id = ? AND step_key = ?", trace.ProjectID, trace.StepKey).
+				Order("id DESC").
+				First(&existing).Error
+			if err == nil && existing.ID > 0 {
+				updates := map[string]interface{}{
+					"status":      trace.Status,
+					"title":       trace.Title,
+					"detail_json": trace.DetailJSON,
+				}
+				if trace.ToolName != "" {
+					updates["tool_name"] = trace.ToolName
+				}
+				if trace.ItemTitle != "" {
+					updates["item_title"] = trace.ItemTitle
+				}
+				if trace.ChecklistItemID > 0 {
+					updates["checklist_item_id"] = trace.ChecklistItemID
+				}
+				return s.db.WithContext(ctx).Model(&model.BidReviewV2AgentTrace{}).
+					Where("id = ?", existing.ID).Updates(updates).Error
+			}
+		}
+		trace.ID = 0
+		return s.db.WithContext(ctx).Create(trace).Error
+	})
+}
+
+func (s *svcImpl) ListAgentTraces(ctx context.Context, projectID int64, stage string, itemID int64, limit int) ([]*model.BidReviewV2AgentTrace, error) {
+	if limit <= 0 {
+		limit = 300
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	q := s.db.WithContext(ctx).Where("project_id = ?", projectID)
+	if st := strings.TrimSpace(stage); st != "" {
+		q = q.Where("stage = ?", st)
+	}
+	if itemID > 0 {
+		q = q.Where("checklist_item_id = ?", itemID)
+	}
+	rows := make([]*model.BidReviewV2AgentTrace, 0)
+	if err := q.Order("id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (s *svcImpl) DeleteAgentTracesByStage(ctx context.Context, projectID int64, stage string) error {
+	q := s.db.WithContext(ctx).Where("project_id = ?", projectID)
+	if st := strings.TrimSpace(stage); st != "" {
+		q = q.Where("stage = ?", st)
+	}
+	return q.Delete(&model.BidReviewV2AgentTrace{}).Error
+}
+
+func (s *svcImpl) DeleteAgentTracesByItem(ctx context.Context, projectID, itemID int64) error {
+	if projectID <= 0 || itemID <= 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).
+		Where("project_id = ? AND checklist_item_id = ?", projectID, itemID).
+		Delete(&model.BidReviewV2AgentTrace{}).Error
 }

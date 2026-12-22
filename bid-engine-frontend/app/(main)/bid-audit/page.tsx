@@ -397,7 +397,7 @@ export default function BidAuditListPage() {
             </Flex>
           }
         >
-          {["合规性", "完整性", "竞争力", "暗标版式"].map((label) => (
+          {["合规性", "一致性", "完整性", "竞争力", "规范与版式"].map((label) => (
             <Flex
               key={label}
               align="center"

@@ -32,8 +32,16 @@ type BidReviewV2Project struct {
 	WarningItems          int32      `gorm:"column:warning_items;not null" json:"warning_items"`
 	ErrorItems            int32      `gorm:"column:error_items;not null" json:"error_items"`
 	TodoItems             int32      `gorm:"column:todo_items;not null" json:"todo_items"`
+	BlockerCount          int32      `gorm:"column:blocker_count;not null" json:"blocker_count"`
+	DeductionCount        int32      `gorm:"column:deduction_count;not null" json:"deduction_count"`
+	AdvisoryCount         int32      `gorm:"column:advisory_count;not null" json:"advisory_count"`
+	SealReadiness         string     `gorm:"column:seal_readiness;not null;default:''" json:"seal_readiness"`
 	ScoringTotal          float64    `gorm:"column:scoring_total;not null" json:"scoring_total"`
 	ScoringMax            float64    `gorm:"column:scoring_max;not null" json:"scoring_max"`
+	ScoreSecured          float64    `gorm:"column:score_secured;not null" json:"score_secured"`
+	ScoreRecoverable      float64    `gorm:"column:score_recoverable;not null" json:"score_recoverable"`
+	ScoreLost             float64    `gorm:"column:score_lost;not null" json:"score_lost"`
+	MetricsJSON           string     `gorm:"column:metrics_json" json:"metrics_json"`
 	UserID                int64      `gorm:"column:user_id;not null" json:"user_id"`
 	UserTeamID            int32      `gorm:"column:user_team_id;not null" json:"user_team_id"`
 	UserCompanyID         int32      `gorm:"column:user_company_id;not null" json:"user_company_id"`
@@ -154,6 +162,7 @@ type BidReviewV2ChecklistItem struct {
 	Requirement      string     `gorm:"column:requirement" json:"requirement"`
 	ExpectedEvidence string     `gorm:"column:expected_evidence" json:"expected_evidence"`
 	Severity         string     `gorm:"column:severity;not null;default:medium" json:"severity"`
+	RiskTier         string     `gorm:"column:risk_tier;not null;default:deduction" json:"risk_tier"`
 	Source           string     `gorm:"column:source;not null;default:preset" json:"source"`
 	RuleID           int64      `gorm:"column:rule_id;not null" json:"rule_id"`
 	TenderPage       int32      `gorm:"column:tender_page;not null" json:"tender_page"`
@@ -305,3 +314,41 @@ type BidReviewV2OpLog struct {
 }
 
 func (*BidReviewV2OpLog) TableName() string { return "bid_review_v2_op_log" }
+
+// BidReviewV2FactLedger 标书审核 V2 全书事实账本
+type BidReviewV2FactLedger struct {
+	ID              int64     `gorm:"column:id;primaryKey;autoIncrement:true" json:"id"`
+	ProjectID       int64     `gorm:"column:project_id;not null" json:"project_id"`
+	FactCategory    string    `gorm:"column:fact_category;not null" json:"fact_category"`
+	FactKey         string    `gorm:"column:fact_key;not null" json:"fact_key"`
+	RawValue        string    `gorm:"column:raw_value" json:"raw_value"`
+	NormalizedValue string    `gorm:"column:normalized_value;not null" json:"normalized_value"`
+	FileID          int64     `gorm:"column:file_id;not null" json:"file_id"`
+	FileName        string    `gorm:"column:file_name;not null" json:"file_name"`
+	PageNo          int32     `gorm:"column:page_no;not null" json:"page_no"`
+	Quote           string    `gorm:"column:quote" json:"quote"`
+	SectionHint     string    `gorm:"column:section_hint;not null" json:"section_hint"`
+	SourceEngine    string    `gorm:"column:source_engine;not null;default:llm" json:"source_engine"`
+	CreatedAt       time.Time `gorm:"column:created_at;not null" json:"created_at"`
+}
+
+func (*BidReviewV2FactLedger) TableName() string { return "bid_review_v2_fact_ledger" }
+
+// BidReviewV2AgentTrace 标书审核 V2 AI 执行过程轨迹
+type BidReviewV2AgentTrace struct {
+	ID              int64     `gorm:"column:id;primaryKey;autoIncrement:true" json:"id"`
+	ProjectID       int64     `gorm:"column:project_id;not null" json:"project_id"`
+	Stage           string    `gorm:"column:stage;not null" json:"stage"`
+	ChecklistItemID int64     `gorm:"column:checklist_item_id;not null" json:"checklist_item_id"`
+	ItemTitle       string    `gorm:"column:item_title;not null" json:"item_title"`
+	StepKey         string    `gorm:"column:step_key;not null" json:"step_key"`
+	Node            string    `gorm:"column:node;not null" json:"node"`
+	ToolName        string    `gorm:"column:tool_name;not null" json:"tool_name"`
+	Title           string    `gorm:"column:title;not null" json:"title"`
+	Status          string    `gorm:"column:status;not null;default:running" json:"status"`
+	DetailJSON      string    `gorm:"column:detail_json" json:"detail_json"`
+	CreatedAt       time.Time `gorm:"column:created_at;not null" json:"created_at"`
+	UpdatedAt       time.Time `gorm:"column:updated_at;not null" json:"updated_at"`
+}
+
+func (*BidReviewV2AgentTrace) TableName() string { return "bid_review_v2_agent_trace" }

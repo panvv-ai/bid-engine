@@ -22,6 +22,7 @@ from typing import Any, Optional, Type, TypeVar
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 from pydantic import BaseModel
@@ -65,6 +66,38 @@ def _deps(config: RunnableConfig) -> InsightRuntimeDeps:
     if deps is None:
         raise RuntimeError("insight_deps is not configured")
     return deps
+
+
+def _emit_insight_trace(
+    *,
+    step_key: str,
+    node: str,
+    title: str,
+    status: str = "done",
+    tool_name: str = "",
+    detail: dict[str, Any] | None = None,
+) -> None:
+    try:
+        writer = get_stream_writer()
+    except Exception:
+        writer = None
+    if writer is None:
+        return
+    try:
+        writer(
+            {
+                "event": "agent_trace",
+                "stage": "content_consolidating",
+                "step_key": step_key,
+                "node": node,
+                "tool_name": tool_name,
+                "title": title,
+                "status": status,
+                "detail": detail or {},
+            }
+        )
+    except Exception:
+        pass
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -138,7 +171,23 @@ def _clause_evidence(request: TenderInsightRunRequest, clause_ids: list[int], li
 
 async def rule_checks_node(state: InsightState) -> dict[str, Any]:
     """节点 1：确定性一致性检查（日期起止、时间先后、限价与预算）。"""
-    return {"rule_items": run_rule_checks(state["request"]), "curate_round": 0, "critic_feedback": ""}
+    _emit_insight_trace(
+        step_key="insight:rule_checks",
+        node="rule_checks",
+        tool_name="rule_engine",
+        title="执行确定性规则预检（日期起止、时间先后与预算限价）",
+        status="running",
+    )
+    rule_items = run_rule_checks(state["request"])
+    _emit_insight_trace(
+        step_key="insight:rule_checks",
+        node="rule_checks",
+        tool_name="rule_engine",
+        title=f"确定性规则预检完成：检出 {len(rule_items)} 条逻辑疑点",
+        status="warning" if rule_items else "done",
+        detail={"rule_items_count": len(rule_items)},
+    )
+    return {"rule_items": rule_items, "curate_round": 0, "critic_feedback": ""}
 
 
 async def curate_risks_node(state: InsightState, config: RunnableConfig) -> dict[str, Any]:
@@ -148,6 +197,14 @@ async def curate_risks_node(state: InsightState, config: RunnableConfig) -> dict
     limits = request.limits
     max_items = limits.must_risks + limits.watch_risks + 2
     round_no = int(state.get("curate_round") or 0) + 1
+    curate_key = f"insight:curate_risks:{round_no}"
+    _emit_insight_trace(
+        step_key=curate_key,
+        node="curate_risks",
+        title=f"第 {round_no} 轮条款风险整编与待核实假设提炼",
+        status="running",
+        detail={"round": round_no, "clauses_count": len(request.clauses)},
+    )
 
     importance_rank = {"high": 0, "critical": 0, "medium": 1, "low": 2}
     clauses = sorted(request.clauses, key=lambda c: importance_rank.get((c.importance or "").lower(), 3))
@@ -224,6 +281,13 @@ async def curate_risks_node(state: InsightState, config: RunnableConfig) -> dict
     if round_no == 1:
         update["risk_hypotheses"] = hypotheses
     update["critic_feedback"] = f"invalid_refs={invalid_refs}" if invalid_refs else ""
+    _emit_insight_trace(
+        step_key=curate_key,
+        node="curate_risks",
+        title=f"第 {round_no} 轮风险整编完成：精选 {len(curated)} 条条款风险，生成 {len(hypotheses)} 条待全文核实假设",
+        status="done",
+        detail={"round": round_no, "curated_count": len(curated), "hypotheses_count": len(hypotheses)},
+    )
     return update
 
 
@@ -245,6 +309,17 @@ async def verify_item_node(task: VerifyTask, config: RunnableConfig) -> dict[str
     request = task["request"]
     hypothesis = task["hypothesis"]
     deps = _deps(config)
+    h_query = _clip(hypothesis.get("query") or hypothesis.get("text", ""), 60)
+    h_label = _clip(hypothesis.get("label") or hypothesis.get("kind", "疑点"), 16)
+    step_key = f"insight:verify:{abs(hash(h_query)) % 1000000}"
+    _emit_insight_trace(
+        step_key=step_key,
+        node="verify_item",
+        tool_name="hybrid_search_tender_blocks",
+        title=f"全文检索核实假设（{h_label}）：{h_query}",
+        status="running",
+        detail={"query": h_query, "kind": hypothesis.get("kind", "confirm")},
+    )
     async with deps.semaphore:
         try:
             hits = await deps.search(request.project_id, hypothesis.get("query") or hypothesis.get("text", ""), VERIFY_TOP_K)
@@ -255,6 +330,14 @@ async def verify_item_node(task: VerifyTask, config: RunnableConfig) -> dict[str
             hits = []
         hits = [h for h in hits if int(getattr(h, "run_id", request.run_id) or request.run_id) == request.run_id]
         if not hits and hypothesis.get("kind") == "risk":
+            _emit_insight_trace(
+                step_key=step_key,
+                node="verify_item",
+                tool_name="hybrid_search_tender_blocks",
+                title=f"假设“{h_label}”未检索到原文支撑，已剔除",
+                status="done",
+                detail={"verdict": "dropped", "hits": 0},
+            )
             return {"dropped": 1}
         passages = [
             {"block_id": int(h.block_id), "page_no": int(h.page_no), "chapter": _clip(h.chapter_title, 40), "text": _clip(h.content, PASSAGE_CHARS)}
@@ -278,9 +361,25 @@ async def verify_item_node(task: VerifyTask, config: RunnableConfig) -> dict[str
             if is_fatal_llm_error(exc):
                 raise
             logger.warning("insight verify judge failed project=%s: %s", request.project_id, exc)
+            _emit_insight_trace(
+                step_key=step_key,
+                node="verify_item",
+                tool_name="hybrid_search_tender_blocks",
+                title=f"假设“{h_label}”核实判定异常，已跳过",
+                status="warning",
+                detail={"error": str(exc)[:160]},
+            )
             return {"dropped": 1}
 
     if verdict.verdict != "keep":
+        _emit_insight_trace(
+            step_key=step_key,
+            node="verify_item",
+            tool_name="hybrid_search_tender_blocks",
+            title=f"假设“{h_label}”原文已有明确说明，已剔除冗余疑点",
+            status="done",
+            detail={"verdict": "dropped", "hits": len(passages)},
+        )
         return {"dropped": 1}
     by_block = {p["block_id"]: p for p in passages}
     evidence = [
@@ -290,10 +389,35 @@ async def verify_item_node(task: VerifyTask, config: RunnableConfig) -> dict[str
     ][:3]
     kind = hypothesis.get("kind", "confirm")
     if kind == "risk" and not evidence:
+        _emit_insight_trace(
+            step_key=step_key,
+            node="verify_item",
+            tool_name="hybrid_search_tender_blocks",
+            title=f"风险假设“{h_label}”缺乏有效原文证据，已剔除",
+            status="done",
+            detail={"verdict": "dropped"},
+        )
         return {"dropped": 1}
     question = _clip(verdict.clarify_question, 160)
     if kind == "confirm" and not question:
+        _emit_insight_trace(
+            step_key=step_key,
+            node="verify_item",
+            tool_name="hybrid_search_tender_blocks",
+            title=f"待确认假设“{h_label}”无需向招标人澄清，已剔除",
+            status="done",
+            detail={"verdict": "dropped"},
+        )
         return {"dropped": 1}
+    ev_pages = sorted({int(e["page_no"]) for e in evidence if int(e.get("page_no") or 0) > 0})
+    _emit_insight_trace(
+        step_key=step_key,
+        node="verify_item",
+        tool_name="hybrid_search_tender_blocks",
+        title=f"核实保留“{_clip(verdict.title or h_label, 24)}”（命中 {len(ev_pages)} 页证据）",
+        status="done",
+        detail={"verdict": "keep", "pages": ev_pages[:6], "kind": kind},
+    )
     return {
         "verified": [
             {
@@ -358,6 +482,13 @@ async def prioritize_node(state: InsightState) -> dict[str, Any]:
     confirms = list(state.get("rule_items") or []) + [v for v in verified if v["kind"] == "confirm"]
     confirms = _dedupe(confirms)[: limits.confirms]
     confirms = [{**c, "severity": "must"} for c in confirms]
+    _emit_insight_trace(
+        step_key=f"insight:prioritize:{int(state.get('curate_round') or 1)}",
+        node="prioritize",
+        title=f"去重排序完成：必看风险 {len(must)} 条、关注 {len(watch)} 条、待确认 {len(confirms)} 条",
+        status="done",
+        detail={"must": len(must), "watch": len(watch), "confirms": len(confirms)},
+    )
     return {"risks": must + watch, "confirms": confirms}
 
 
@@ -376,9 +507,25 @@ def critic_node(state: InsightState) -> dict[str, Any]:
     if not state.get("risks") and any((c.importance or "").lower() == "high" for c in request.clauses):
         problems.append("存在高重要度条款但未输出任何风险，请重新评估否决、资格、保证金与违约类条款。")
     if problems and int(state.get("curate_round") or 0) < MAX_CURATE_ROUNDS:
+        _emit_insight_trace(
+            step_key=f"insight:critic:{int(state.get('curate_round') or 1)}",
+            node="critic",
+            tool_name="critic_check",
+            title=f"质检发现 {len(problems)} 项证据或字段缺陷，触发第 {int(state.get('curate_round') or 1) + 1} 轮修订",
+            status="warning",
+            detail={"problems": problems[:6]},
+        )
         return {"critic_feedback": "\n".join(f"- {p}" for p in problems[:8])}
     # 超出轮次：剔除仍不合格的风险，保证输出契约。
     risks = [r for r in state.get("risks") or [] if r.get("evidence")]
+    _emit_insight_trace(
+        step_key=f"insight:critic:{int(state.get('curate_round') or 1)}",
+        node="critic",
+        tool_name="critic_check",
+        title=f"洞察质检通过，输出 {len(risks)} 条精选风险与 {len(state.get('confirms') or [])} 条待确认事项",
+        status="done",
+        detail={"risks_count": len(risks), "confirms_count": len(state.get("confirms") or [])},
+    )
     return {"critic_feedback": "", "risks": risks}
 
 

@@ -4,6 +4,7 @@
 
 /* Hallmark · component: project-card (bid-audit) · genre: modern-minimal · theme: chakra-smart-bid (preserved tokens)
  * states: default · hover · focus-visible · active (delete); progress bar hover · focus · active · pinned
+ * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5
  */
 
 import React, { Fragment, useEffect, useRef, useState } from "react";
@@ -27,9 +28,9 @@ import {
 } from "@/components/analysis/bid-analysis-v3/workspace";
 import {
   ReviewProject,
+  SEAL_READINESS_META,
   StageStep,
   STAGE_LABELS,
-  DIMENSION_META,
   buildStageSteps,
   getRetryableStage,
 } from "./types";
@@ -294,12 +295,14 @@ function AuditStageBubble({
 
 // 检查项统计：横向胶囊标签（右侧右对齐横排，窄卡自动右对齐换行）
 function ReviewStatsPills({
+  blockerCount,
   errorItems,
   warningItems,
   passedItems,
   scoringTotal,
   scoringMax,
 }: {
+  blockerCount?: number;
   errorItems: number;
   warningItems: number;
   passedItems: number;
@@ -307,6 +310,17 @@ function ReviewStatsPills({
   scoringMax: number;
 }) {
   const pills = [
+    ...(blockerCount && blockerCount > 0
+      ? [
+          {
+            key: "blocker",
+            color: "error.700",
+            bg: "error.100",
+            value: String(blockerCount),
+            label: "废标阻断",
+          },
+        ]
+      : []),
     {
       key: "error",
       color: "error.600",
@@ -526,7 +540,7 @@ export default function ProjectCard({
           <AdaptiveProjectTitle name={project.name} />
         </Box>
 
-        {/* 第二行：身份徽章（创建方式 + 状态）独占一行，不与指标抢空间 */}
+        {/* 第二行：身份徽章（创建方式 + 状态 + 封标结论）独占一行，不与指标抢空间 */}
         <Flex mt={2.5} gap={2} align="center" flexWrap="wrap" minW={0}>
           <Badge
             variant="subtle"
@@ -547,10 +561,44 @@ export default function ProjectCard({
           >
             {meta.label}
           </Badge>
+          {project.status === "succeed" &&
+            project.seal_readiness &&
+            SEAL_READINESS_META[project.seal_readiness] && (
+              <Tooltip
+                label={SEAL_READINESS_META[project.seal_readiness].desc}
+                hasArrow
+                openDelay={200}
+              >
+                <Flex
+                  align="center"
+                  gap={1}
+                  px={2}
+                  py="2px"
+                  borderRadius="full"
+                  border="1px solid"
+                  borderColor={
+                    SEAL_READINESS_META[project.seal_readiness].border
+                  }
+                  bg={SEAL_READINESS_META[project.seal_readiness].bg}
+                  color={SEAL_READINESS_META[project.seal_readiness].color}
+                  fontSize="10px"
+                  fontWeight={700}
+                  lineHeight="1.3"
+                >
+                  <Box
+                    boxSize="6px"
+                    borderRadius="full"
+                    bg={SEAL_READINESS_META[project.seal_readiness].dot}
+                  />
+                  {SEAL_READINESS_META[project.seal_readiness].label}
+                </Flex>
+              </Tooltip>
+            )}
         </Flex>
 
-        {/* 第三行：结论指标（高风险 / 需整改 / 通过 / 竞争力） */}
+        {/* 第三行：结论指标（废标阻断 / 高风险 / 需整改 / 通过 / 竞争力） */}
         <ReviewStatsPills
+          blockerCount={project.blocker_count}
           errorItems={project.error_items}
           warningItems={project.warning_items}
           passedItems={project.passed_items}

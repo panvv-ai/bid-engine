@@ -125,7 +125,9 @@ type Client interface {
 	UpsertBidPages(ctx context.Context, companyID, userID, projectID int64, embCfg EmbeddingConfig, pages []BidPageIndexItem) (*BidPagesUpsertResult, error)
 	DeleteBidPages(ctx context.Context, companyID, userID, projectID, fileID int64) error
 	DeleteReviewCheckpoints(ctx context.Context, companyID, userID, projectID, itemID int64) error
+	DeleteConsistencyCheckpoint(ctx context.Context, companyID, userID, projectID int64) error
 	RunReviewStream(ctx context.Context, companyID, userID int64, req ReviewRunRequest, onEvent func(SSEEvent) error) error
+	RunConsistencyStream(ctx context.Context, companyID, userID int64, req ReviewConsistencyRequest, onEvent func(SSEEvent) error) error
 	RecheckReview(ctx context.Context, companyID, userID int64, req ReviewRecheckRequest) ([]ReviewItemEventPayload, error)
 	ResumeReview(ctx context.Context, companyID, userID int64, req ReviewResumeRequest) (*ReviewResumeResponse, error)
 	UpsertTenderBlocks(ctx context.Context, companyID, userID, projectID, runID int64, embCfg *EmbeddingConfig, blocks []TenderBlockIndexItem, replaceProject bool) (*TenderBlocksUpsertResult, error)
@@ -143,6 +145,7 @@ type Client interface {
 	RunBidGenStream(ctx context.Context, companyID, userID int64, req BidGenRunRequest, onEvent func(SSEEvent) error) error
 	ResumeBidGenStream(ctx context.Context, companyID, userID int64, req BidGenResumeRequest, onEvent func(SSEEvent) error) error
 	DeleteBidGenProjectState(ctx context.Context, companyID, userID, projectID int64) error
+	RunTenderInsightStream(ctx context.Context, companyID, userID int64, req TenderInsightRunRequest, onEvent func(SSEEvent) error) error
 	PostSSE(ctx context.Context, path string, companyID, userID int64, payload any, onEvent func(SSEEvent) error) error
 }
 

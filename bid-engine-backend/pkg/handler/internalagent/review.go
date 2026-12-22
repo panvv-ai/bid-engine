@@ -113,6 +113,58 @@ func (s *svcImpl) GetReviewTenderClause(c *gin.Context) {
 	})
 }
 
+// GetReviewFactLedger 供 bid-agent 的 query_fact_ledger 工具回调，按项目与分类查询全书事实账本。
+//
+// 路由：GET /internal/agent/review/fact-ledger?project_id=1&fact_category=schedule&fact_key=delivery_period&limit=60
+func (s *svcImpl) GetReviewFactLedger(c *gin.Context) {
+	projectID, err := strconv.ParseInt(strings.TrimSpace(c.Query("project_id")), 10, 64)
+	if err != nil || projectID <= 0 {
+		c.JSON(400, gin.H{"code": 400, "msg": "project_id 参数无效"})
+		return
+	}
+	limit := 60
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if v, pErr := strconv.Atoi(raw); pErr == nil && v > 0 && v <= 200 {
+			limit = v
+		}
+	}
+	ctx := c.Request.Context()
+	userID := middleware.GetInternalAgentUserID(c)
+	repo := bidreviewRepo.GetInstance()
+
+	proj, err := repo.GetProjectForUser(ctx, userID, projectID)
+	if err != nil || proj == nil {
+		c.JSON(404, gin.H{"code": 404, "msg": "审核项目不存在"})
+		return
+	}
+	rows, err := repo.ListFactLedger(ctx, projectID, c.Query("fact_category"), c.Query("fact_key"), limit)
+	if err != nil {
+		c.JSON(500, gin.H{"code": 500, "msg": "查询事实账本失败"})
+		return
+	}
+	items := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		items = append(items, map[string]any{
+			"id":               r.ID,
+			"fact_category":    r.FactCategory,
+			"fact_key":         r.FactKey,
+			"raw_value":        r.RawValue,
+			"normalized_value": r.NormalizedValue,
+			"file_id":          r.FileID,
+			"file_name":        r.FileName,
+			"page_no":          r.PageNo,
+			"quote":            r.Quote,
+			"section_hint":     r.SectionHint,
+			"source_engine":    r.SourceEngine,
+		})
+	}
+	handler.SendOKResp(c, map[string]any{
+		"project_id": projectID,
+		"total":      len(items),
+		"items":      items,
+	})
+}
+
 func extractSnapshotClauses(
 	ctx context.Context,
 	repo bidreviewRepo.Service,

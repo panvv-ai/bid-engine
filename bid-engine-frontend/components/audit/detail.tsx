@@ -1,4 +1,4 @@
-/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 
 "use client";
 
@@ -17,6 +17,7 @@ import {
   Button,
   IconButton,
   Spinner,
+  Tooltip,
   useToast,
   Alert,
   AlertIcon,
@@ -24,6 +25,7 @@ import {
   useDisclosure,
 } from "@chakra-ui/react";
 import {
+  FiAlertTriangle,
   FiChevronDown,
   FiChevronUp,
   FiDownload,
@@ -36,6 +38,7 @@ import { BackButton } from "@/components/common/header-controls";
 
 import {
   useReviewDetail,
+  useReviewTraces,
   useReviewItemUpdate,
   useReviewItemRecheck,
   useReviewItemResume,
@@ -53,15 +56,20 @@ import { buildReviewSourcePdfUrl } from "./source-pdf-url.mjs";
 import EdgeEar from "./edge-ear";
 import RemediationPanel from "./remediation-panel";
 import StagePanel from "./stage-panel";
+import ReviewAgentTracePanel from "./review-agent-trace-panel";
 import {
   ChecklistItem,
+  ConsistencyMetrics,
+  CoverageMetrics,
   DimensionStat,
   RecheckOptions,
   Remediation,
   ResumeItemPayload,
+  ReviewAgentTraceItem,
   ReviewDetail,
   ReviewFile,
   ReviewProject,
+  SEAL_READINESS_META,
   STAGE_LABELS,
   StageInfo,
   TraceRef,
@@ -153,6 +161,7 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
 
   const { detailData, detailError, detailLoading, fetchDetail } =
     useReviewDetail(projectId);
+  const { tracesData, fetchTraces } = useReviewTraces(projectId);
   const { fetchUpdate } = useReviewItemUpdate();
   const { fetchRecheck } = useReviewItemRecheck();
   const { fetchResume } = useReviewItemResume();
@@ -171,6 +180,8 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
   const [tenderCollapsed, setTenderCollapsed] = useState(false);
   const [bidCollapsed, setBidCollapsed] = useState(false);
   const [highlightItemId, setHighlightItemId] = useState<number | null>(null);
+  const [checklistTab, setChecklistTab] = useState<string>("__all__");
+  const [onlyBlocker, setOnlyBlocker] = useState<boolean>(false);
   // 头部默认折叠：只保留返回 + 项目名与右侧三个操作入口，释放垂直空间
   const [headerCollapsed, setHeaderCollapsed] = useState(true);
   const {
@@ -228,6 +239,35 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     }
   }, [fetchDetail]);
 
+  const safeFetchTraces = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      await fetchTraces();
+    } catch {
+      // 忽略轮询瞬时抖动
+    }
+  }, [fetchTraces, projectId]);
+
+  useEffect(() => {
+    void safeFetchTraces();
+  }, [safeFetchTraces]);
+
+  const traces: ReviewAgentTraceItem[] = useMemo(
+    () => (tracesData?.items || []) as ReviewAgentTraceItem[],
+    [tracesData?.items],
+  );
+
+  const tracesByItemId = useMemo(() => {
+    const map: Record<number, ReviewAgentTraceItem[]> = {};
+    for (const tr of traces) {
+      if (tr.checklist_item_id > 0) {
+        if (!map[tr.checklist_item_id]) map[tr.checklist_item_id] = [];
+        map[tr.checklist_item_id].push(tr);
+      }
+    }
+    return map;
+  }, [traces]);
+
   const scheduleQuickRefresh = useCallback(() => {
     if (quickRefreshTimerRef.current) {
       window.clearTimeout(quickRefreshTimerRef.current);
@@ -280,15 +320,28 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
     [files],
   );
 
-  // 审核中每 5s 刷新
+  // 审核中每 5s 刷新项目详情，每 2s 高频刷新 AI 取证过程轨迹
   const running = project?.status === "running";
   useEffect(() => {
     if (!running) return;
     const timer = window.setInterval(() => {
       safeFetchDetail();
     }, 5000);
-    return () => window.clearInterval(timer);
-  }, [running, safeFetchDetail]);
+    const traceTimer = window.setInterval(() => {
+      safeFetchTraces();
+    }, 2000);
+    return () => {
+      window.clearInterval(timer);
+      window.clearInterval(traceTimer);
+    };
+  }, [running, safeFetchDetail, safeFetchTraces]);
+
+  // 审核状态从运行变为完成/失败时补拉一次最终轨迹
+  useEffect(() => {
+    if (project?.status === "succeed" || project?.status === "failed") {
+      void safeFetchTraces();
+    }
+  }, [project?.status, safeFetchTraces]);
 
   // 切回页面时同步一次状态（兜底后台队列自动重试或他处操作导致的状态变更）
   const projectStatus = project?.status;
@@ -375,8 +428,10 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
           remediations: nextRemediations,
         };
       });
+      // 异步同步后端最新封标决策与三段分值汇总
+      void safeFetchDetail();
     },
-    [fetchUpdate],
+    [fetchUpdate, safeFetchDetail],
   );
 
   const handleRecheckItem = useCallback(
@@ -395,8 +450,9 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
         throw new Error(res?.data?.msg || "复检失败");
       }
       await safeFetchDetail();
+      void safeFetchTraces();
     },
-    [fetchRecheck, projectId, safeFetchDetail],
+    [fetchRecheck, projectId, safeFetchDetail, safeFetchTraces],
   );
 
   const handleResumeItem = useCallback(
@@ -417,8 +473,9 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
         throw new Error(res?.data?.msg || "恢复挂起项失败");
       }
       await safeFetchDetail();
+      void safeFetchTraces();
     },
-    [fetchResume, projectId, safeFetchDetail],
+    [fetchResume, projectId, safeFetchDetail, safeFetchTraces],
   );
 
   const handleAddItem = useCallback(
@@ -479,8 +536,9 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
           remediations: nextRemediations,
         };
       });
+      void safeFetchDetail();
     },
-    [fetchDeleteItem],
+    [fetchDeleteItem, safeFetchDetail],
   );
 
   const handleExport = useCallback(async () => {
@@ -548,8 +606,9 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
           remediations: nextRemediations,
         };
       });
+      void safeFetchDetail();
     },
-    [fetchRemediationUpdate],
+    [fetchRemediationUpdate, safeFetchDetail],
   );
 
   const handleAnonymousToggle = useCallback(
@@ -945,6 +1004,30 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
         </Flex>
       </Box>
 
+      {/* 封标决策看板：仅审核完成后显示，聚焦封标红绿灯、三层风险、一致性健康度、覆盖度与竞争力三段拆解 */}
+      {reviewCompleted && (
+        <SealDecisionBar
+          project={project}
+          consistency={
+            activeDetail?.consistency_metrics || project.consistency_metrics
+          }
+          coverage={activeDetail?.coverage_metrics || project.coverage_metrics}
+          scoreSecured={
+            activeDetail?.score_secured ?? project.score_secured ?? 0
+          }
+          scoreRecoverable={
+            activeDetail?.score_recoverable ?? project.score_recoverable ?? 0
+          }
+          scoreLost={activeDetail?.score_lost ?? project.score_lost ?? 0}
+          onlyBlocker={onlyBlocker}
+          onToggleBlocker={() => setOnlyBlocker((v) => !v)}
+          onJumpConsistency={() => {
+            setOnlyBlocker(false);
+            setChecklistTab("consistency");
+          }}
+        />
+      )}
+
       {/* 失败提示 */}
       {project.status === "failed" && (
         <Alert status="error" size="sm" py={2.5} px={5} borderRadius="10px">
@@ -984,6 +1067,16 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
         </Box>
       )}
 
+      {/* AI 取证与执行轨迹：运行中默认展开实时刷新，完成后自动收起可随时回放 */}
+      {(running || traces.length > 0) && (
+        <ReviewAgentTracePanel
+          traces={traces}
+          running={running}
+          activeStage={project.stage}
+          onJumpToItem={reviewCompleted ? jumpToItem : undefined}
+        />
+      )}
+
       {/* 主体：左检查清单 + 右双栏原文；两侧都折叠时预览区整体渐收、左栏平滑占满 */}
       <Flex
         ref={workspaceRef}
@@ -1014,9 +1107,14 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
         >
           <CheckListPanel
             items={visibleItems}
+            tracesByItemId={tracesByItemId}
             loading={detailLoading && !activeDetail}
             notCompleted={!reviewCompleted}
             highlightItemId={highlightItemId}
+            activeTab={checklistTab}
+            onTabChange={setChecklistTab}
+            onlyBlocker={onlyBlocker}
+            onOnlyBlockerChange={setOnlyBlocker}
             onTrace={handleTrace}
             onUpdate={handleUpdateItem}
             onRecheck={handleRecheckItem}
@@ -1091,6 +1189,288 @@ export default function AuditDetail({ projectId }: { projectId: string }) {
         onUpdate={handleRemediationUpdate}
         onJumpToItem={jumpToItem}
       />
+    </Flex>
+  );
+}
+
+/** Hallmark · component: seal-decision-bar · 紧凑型封标决策看板 */
+function SealDecisionBar({
+  project,
+  consistency,
+  coverage,
+  scoreSecured,
+  scoreRecoverable,
+  scoreLost,
+  onlyBlocker,
+  onToggleBlocker,
+  onJumpConsistency,
+}: {
+  project: ReviewProject;
+  consistency?: ConsistencyMetrics;
+  coverage?: CoverageMetrics;
+  scoreSecured: number;
+  scoreRecoverable: number;
+  scoreLost: number;
+  onlyBlocker: boolean;
+  onToggleBlocker: () => void;
+  onJumpConsistency: () => void;
+}) {
+  const readiness =
+    SEAL_READINESS_META[project.seal_readiness || ""] ||
+    SEAL_READINESS_META.ready;
+  const blockerCount = project.blocker_count ?? 0;
+  const deductionCount = project.deduction_count ?? 0;
+  const advisoryCount = project.advisory_count ?? 0;
+  const scoringMax = project.scoring_max || 0;
+  const securedPct =
+    scoringMax > 0 ? Math.min(100, (scoreSecured / scoringMax) * 100) : 0;
+  const recoverablePct =
+    scoringMax > 0
+      ? Math.min(100 - securedPct, (scoreRecoverable / scoringMax) * 100)
+      : 0;
+  const lostPct =
+    scoringMax > 0
+      ? Math.min(100 - securedPct - recoverablePct, (scoreLost / scoringMax) * 100)
+      : 0;
+
+  const conflictTotal =
+    (consistency?.conflict_count ?? 0) +
+    (consistency?.arithmetic_error_count ?? 0);
+  const imageOnlyPages = coverage?.image_only_pages ?? 0;
+  const imageOnlyPageNos = coverage?.image_only_page_nos || [];
+
+  return (
+    <Flex
+      bg="workbench.paper"
+      border="1px solid"
+      borderColor="workbench.line"
+      borderRadius="12px"
+      px={{ base: 3, md: 4 }}
+      py={2.5}
+      align="center"
+      gap={3}
+      flexWrap="wrap"
+      rowGap={2}
+      flexShrink={0}
+    >
+      {/* 1. 封标信号灯 */}
+      <Tooltip label={readiness.desc} hasArrow openDelay={180}>
+        <Flex
+          align="center"
+          gap={2}
+          px={3}
+          py={1}
+          borderRadius="full"
+          bg={readiness.bg}
+          border="1px solid"
+          borderColor={readiness.border}
+          color={readiness.color}
+          flexShrink={0}
+        >
+          <Box boxSize="8px" borderRadius="full" bg={readiness.dot} />
+          <Text fontSize="12px" fontWeight={700} lineHeight={1.2}>
+            {readiness.label}
+          </Text>
+        </Flex>
+      </Tooltip>
+
+      {/* 2. 风险三层计数 */}
+      <Flex align="center" gap={1.5} flexWrap="wrap">
+        <Tooltip
+          label="点击快速筛选未关闭的废标阻断项"
+          hasArrow
+          openDelay={180}
+        >
+          <Flex
+            as="button"
+            type="button"
+            onClick={onToggleBlocker}
+            align="center"
+            gap={1}
+            px={2.5}
+            py={1}
+            borderRadius="full"
+            border="1px solid"
+            borderColor={onlyBlocker ? "error.500" : "error.200"}
+            bg={onlyBlocker ? "error.600" : "error.50"}
+            color={onlyBlocker ? "white" : "error.700"}
+            fontSize="11px"
+            fontWeight={700}
+            cursor="pointer"
+            transition="background-color 0.15s ease, border-color 0.15s ease"
+            _hover={{ bg: onlyBlocker ? "error.700" : "error.100" }}
+            _focusVisible={{
+              outline: "2px solid",
+              outlineColor: "gold.400",
+              outlineOffset: "2px",
+            }}
+            style={{ fontVariantNumeric: "tabular-nums" }}
+          >
+            <Text as="span">阻断红线</Text>
+            <Text as="span">{blockerCount}</Text>
+          </Flex>
+        </Tooltip>
+        <Flex
+          align="center"
+          gap={1}
+          px={2.5}
+          py={1}
+          borderRadius="full"
+          bg="warning.50"
+          border="1px solid"
+          borderColor="warning.200"
+          color="warning.700"
+          fontSize="11px"
+          fontWeight={600}
+          style={{ fontVariantNumeric: "tabular-nums" }}
+        >
+          <Text as="span">扣分项</Text>
+          <Text as="span">{deductionCount}</Text>
+        </Flex>
+        <Flex
+          align="center"
+          gap={1}
+          px={2.5}
+          py={1}
+          borderRadius="full"
+          bg="neutral.100"
+          color="neutral.600"
+          fontSize="11px"
+          fontWeight={600}
+          style={{ fontVariantNumeric: "tabular-nums" }}
+        >
+          <Text as="span">优化提示</Text>
+          <Text as="span">{advisoryCount}</Text>
+        </Flex>
+      </Flex>
+
+      {/* 3. 一致性健康度 + 扫描覆盖度 */}
+      <Flex align="center" gap={2} flexWrap="wrap">
+        {consistency &&
+          (consistency.total_facts > 0 || conflictTotal > 0) && (
+            <Tooltip
+              label="点击跳转至“一致性”维度查看全书比对与算术验算结果"
+              hasArrow
+              openDelay={180}
+            >
+              <Flex
+                as="button"
+                type="button"
+                onClick={onJumpConsistency}
+                align="center"
+                gap={1.5}
+                px={2.5}
+                py={1}
+                borderRadius="full"
+                bg="teal.50"
+                border="1px solid"
+                borderColor="teal.200"
+                color="teal.700"
+                fontSize="11px"
+                fontWeight={600}
+                cursor="pointer"
+                transition="background-color 0.15s ease"
+                _hover={{ bg: "teal.100" }}
+                _focusVisible={{
+                  outline: "2px solid",
+                  outlineColor: "gold.400",
+                  outlineOffset: "2px",
+                }}
+                style={{ fontVariantNumeric: "tabular-nums" }}
+              >
+                <Text as="span">
+                  一致性：已提取 {consistency.total_facts} 条事实
+                </Text>
+                {conflictTotal > 0 ? (
+                  <Text as="span" color="error.600" fontWeight={700}>
+                    · 异常 {conflictTotal}
+                  </Text>
+                ) : (
+                  <Text as="span" color="success.600" fontWeight={700}>
+                    · 未发现冲突
+                  </Text>
+                )}
+              </Flex>
+            </Tooltip>
+          )}
+        {imageOnlyPages > 0 && (
+          <Tooltip
+            label={
+              imageOnlyPageNos.length > 0
+                ? `以下页面未提取到文本层，请人工核对扫描件：${imageOnlyPageNos
+                    .slice(0, 12)
+                    .map((p) => `P${p}`)
+                    .join("、")}${imageOnlyPageNos.length > 12 ? " 等" : ""}`
+                : "存在无文本层扫描图片页，请人工重点核对"
+            }
+            hasArrow
+            openDelay={180}
+          >
+            <Flex
+              align="center"
+              gap={1}
+              px={2.5}
+              py={1}
+              borderRadius="full"
+              bg="warning.50"
+              border="1px solid"
+              borderColor="warning.300"
+              color="warning.800"
+              fontSize="11px"
+              fontWeight={600}
+              style={{ fontVariantNumeric: "tabular-nums" }}
+            >
+              <FiAlertTriangle size={12} />
+              <Text as="span">扫描图片页 {imageOnlyPages} 页</Text>
+            </Flex>
+          </Tooltip>
+        )}
+      </Flex>
+
+      {/* 4. 竞争力三段分值拆解（仅存在评分办法时展示） */}
+      {scoringMax > 0 && (
+        <Flex
+          ml={{ base: 0, xl: "auto" }}
+          align="center"
+          gap={2.5}
+          flexWrap="wrap"
+          minW={0}
+        >
+          <Flex
+            align="center"
+            gap={2}
+            fontSize="11px"
+            style={{ fontVariantNumeric: "tabular-nums" }}
+          >
+            <Text color="neutral.500" fontWeight={600}>
+              竞争力拆解（满分 {Math.round(scoringMax)}）
+            </Text>
+            <Text color="success.700" fontWeight={700}>
+              稳拿 {scoreSecured.toFixed(1)}
+            </Text>
+            <Text color="warning.700" fontWeight={700}>
+              可挽回 {scoreRecoverable.toFixed(1)}
+            </Text>
+            <Text color="error.600" fontWeight={700}>
+              失分 {scoreLost.toFixed(1)}
+            </Text>
+          </Flex>
+          <Flex
+            w="108px"
+            h="6px"
+            borderRadius="full"
+            bg="neutral.100"
+            overflow="hidden"
+            flexShrink={0}
+          >
+            {securedPct > 0 && <Box w={`${securedPct}%`} bg="success.500" />}
+            {recoverablePct > 0 && (
+              <Box w={`${recoverablePct}%`} bg="warning.400" />
+            )}
+            {lostPct > 0 && <Box w={`${lostPct}%`} bg="error.500" />}
+          </Flex>
+        </Flex>
+      )}
     </Flex>
   );
 }

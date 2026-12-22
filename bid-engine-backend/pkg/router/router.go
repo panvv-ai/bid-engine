@@ -96,6 +96,7 @@ func registerInternalAgent(e *gin.Engine) {
 	g := e.Group("/internal/agent", middleware.InternalAgentAuth())
 	g.GET("/healthz", h.Healthz)
 	g.GET("/review/tender-clause", h.GetReviewTenderClause)
+	g.GET("/review/fact-ledger", h.GetReviewFactLedger)
 	// Stage 2: 评标 / 问标内部回调
 	g.GET("/ask/project-brief", h.GetAskProjectBrief)
 	g.GET("/ask/tender/tables", h.GetAskTenderTables)
@@ -241,6 +242,7 @@ func registerSmartBid(e gin.IRouter) {
 	e.GET("/zb/v3/projects", auth, v3.ListProjects)
 	e.GET("/zb/v3/projects/:id", auth, v3.GetProject)
 	e.GET("/zb/v3/projects/:id/progress", auth, v3.GetProgress)
+	e.GET("/zb/v3/projects/:id/traces", auth, v3.GetAgentTraces)
 	e.POST("/zb/v3/projects/:id/reparse", auth, v3.Reparse)
 	e.POST("/zb/v3/projects/:id/retry", auth, v3.Retry)
 	e.POST("/zb/v3/projects/:id/retry-stage", auth, v3.RetryStage)
@@ -421,6 +423,7 @@ func registerBidReview(e gin.IRouter) {
 	e.POST("/zb/review/project/create-from-gen", auth, r.CreateFromGen)     // 从标书生成项目发起
 	e.GET("/zb/review/project/list", auth, r.PageListProject)               // 项目列表
 	e.GET("/zb/review/project/detail", auth, r.GetProjectDetail)            // 项目详情
+	e.GET("/zb/review/project/traces", auth, r.GetAgentTraces)              // AI 执行过程轨迹
 	e.GET("/zb/review/project/delete-impact", auth, r.GetDeleteImpact)      // 删除前关联标书检查
 	e.DELETE("/zb/review/project/delete", auth, r.DeleteProject)            // 删除项目
 	e.POST("/zb/review/project/retry-stage/:id", auth, r.RetryStage)        // 阶段断点重跑（重置该阶段及后续）

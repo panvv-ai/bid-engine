@@ -282,9 +282,56 @@ func (s *Service) callInsightAgent(ctx context.Context, project *model.BidAnalys
 	defer release()
 	callCtx, cancel := context.WithTimeout(ctx, insightAgentTimeout)
 	defer cancel()
-	resp, err := agentclient.GetInstance().RunTenderInsight(callCtx, int64(project.UserCompanyID), project.UserID, req)
-	if err != nil {
-		return nil, nil, err
+	s.deleteInsightTracesByRun(ctx, project.ID, runID)
+
+	var resp *agentclient.TenderInsightRunResponse
+	streamErr := agentclient.GetInstance().RunTenderInsightStream(
+		callCtx,
+		int64(project.UserCompanyID),
+		project.UserID,
+		req,
+		func(evt agentclient.SSEEvent) error {
+			switch evt.Event {
+			case "agent_trace":
+				var traceEvt agentclient.AgentTraceEventPayload
+				if uErr := json.Unmarshal(evt.Data, &traceEvt); uErr == nil {
+					s.recordInsightTrace(ctx, project.ID, runID, traceEvt)
+				}
+			case "result":
+				var parsed agentclient.TenderInsightRunResponse
+				if uErr := json.Unmarshal(evt.Data, &parsed); uErr != nil {
+					return uErr
+				}
+				resp = &parsed
+			case "error":
+				var errPayload struct {
+					Message string `json:"message"`
+				}
+				_ = json.Unmarshal(evt.Data, &errPayload)
+				if strings.TrimSpace(errPayload.Message) != "" {
+					return errors.New(errPayload.Message)
+				}
+				return errors.New("tender insight stream failed")
+			}
+			return nil
+		},
+	)
+	if streamErr != nil {
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		// 兼容尚未升级的 bid-agent 实例：404 回退到非流式 /v1/tender-insight/run
+		if strings.Contains(streamErr.Error(), "HTTP 404") {
+			resp, err = agentclient.GetInstance().RunTenderInsight(callCtx, int64(project.UserCompanyID), project.UserID, req)
+			if err != nil {
+				return nil, nil, err
+			}
+		} else {
+			return nil, nil, streamErr
+		}
+	}
+	if resp == nil {
+		return nil, nil, errors.New("tender insight stream completed without result")
 	}
 	items := make(summaryRiskItems, 0, len(resp.Risks)+len(resp.Confirms))
 	for _, group := range [][]agentclient.TenderInsightItem{resp.Risks, resp.Confirms} {

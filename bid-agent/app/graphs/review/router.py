@@ -12,6 +12,7 @@ from langgraph.types import Command
 
 from app.core.auth import TenantContext, require_tenant_context, verify_internal_token
 from app.core.models import (
+    ReviewConsistencyRequest,
     ReviewRecheckRequest,
     ReviewResumeRequest,
     ReviewRunRequest,
@@ -23,6 +24,10 @@ from app.core.persistence import (
 )
 from app.core.sse import format_sse, heartbeat_sse
 from app.graphs.review.batch import compile_review_graphs, make_item_thread_id
+from app.graphs.review.consistency import (
+    build_consistency_graph,
+    make_consistency_thread_id,
+)
 from app.graphs.review.tools import ReviewRuntimeDeps
 from app.tools.go_client import GoInternalClient
 
@@ -109,6 +114,9 @@ async def run_review_stream(
                     if not isinstance(chunk, dict):
                         continue
                     evt_name = str(chunk.get("event") or "item_verdict")
+                    if evt_name == "agent_trace":
+                        await queue.put(("agent_trace", chunk))
+                        continue
                     if evt_name == "item_interrupted":
                         interrupted += 1
                         completed += 1
@@ -218,6 +226,7 @@ async def recheck_review_items(
             "deps": deps,
             "semaphore": semaphore,
             "subgraph": item_subgraph,
+            "trace_stage": "recheck",
         }
     }
 
@@ -251,10 +260,13 @@ async def resume_review_item(
         tags=[f"project:{payload.project_id}", f"item:{payload.item_id}", f"action:{payload.action}"],
         metadata={"project_id": payload.project_id, "item_id": payload.item_id, "action": payload.action},
     )
+    resume_traces: list[dict[str, Any]] = []
     child_config: dict[str, Any] = {
         "configurable": {
             "thread_id": thread_id,
             "deps": deps,
+            "trace_writer": resume_traces.append,
+            "trace_stage": "resume",
         }
     }
     if callbacks:
@@ -302,7 +314,140 @@ async def resume_review_item(
         "verdict": (final_state or {}).get("verdict") or {},
         "model": str((final_state or {}).get("model_name") or payload.llm_config.model),
         "latency_ms": int((final_state or {}).get("latency_ms") or 0),
+        "traces": resume_traces,
     }
+
+
+@router.post("/consistency")
+async def run_review_consistency_stream(
+    payload: ReviewConsistencyRequest,
+    request: Request,
+    tenant: TenantContext = Depends(require_tenant_context),
+) -> StreamingResponse:
+    """全书一致性审查 LangGraph SSE 接口（支持 AsyncPostgresSaver 断点续跑与实时进度推送）。"""
+    persistence = _get_persistence(request)
+    deps = _build_deps(persistence, payload.llm_config, payload.embedding_config)
+    thread_id = make_consistency_thread_id(payload.project_id)
+    if payload.reset_checkpoint:
+        await delete_checkpoints_by_thread_ids(persistence.pool, [thread_id])
+
+    graph = build_consistency_graph(checkpointer=persistence.checkpointer)
+    semaphore = asyncio.Semaphore(payload.max_concurrency)
+    callbacks = get_langfuse_callbacks(
+        trace_name="bid_review_consistency",
+        user_id=str(tenant.user_id),
+        session_id=f"review:{payload.project_id}",
+        tags=[f"project:{payload.project_id}", "consistency"],
+        metadata={"project_id": payload.project_id, "pages": len(payload.pages), "tables": len(payload.bid_tables)},
+    )
+    graph_config: dict[str, Any] = {
+        "configurable": {
+            "thread_id": thread_id,
+            "deps": deps,
+            "semaphore": semaphore,
+        },
+        "recursion_limit": 80,
+    }
+    if callbacks:
+        graph_config["callbacks"] = callbacks
+
+    async def event_stream() -> AsyncIterator[str]:
+        queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+        async def producer() -> None:
+            try:
+                existing = await graph.aget_state(graph_config)
+                next_nodes = getattr(existing, "next", None) or ()
+                if next_nodes:
+                    logger.info("resuming consistency checkpoint thread_id=%s", thread_id)
+                    graph_input: Any = None
+                else:
+                    graph_input = {
+                        "project_id": payload.project_id,
+                        "company_id": tenant.company_id,
+                        "user_id": tenant.user_id,
+                        "bidder_company_name": payload.bidder_company_name,
+                        "tender_baseline": payload.tender_baseline,
+                        "procurement_items": payload.procurement_items,
+                        "pages": [p.model_dump() for p in payload.pages],
+                        "bid_tables": [t.model_dump() for t in payload.bid_tables],
+                        "facts": [],
+                        "completed_windows": [],
+                        "extra_pages": [],
+                        "adjacent_retry_count": 0,
+                        "need_adjacent_pages": [],
+                        "findings": [],
+                        "procurement_finding": None,
+                        "citation_retry_count": 0,
+                        "citation_errors": [],
+                        "model_name": payload.llm_config.model,
+                    }
+
+                async for chunk in graph.astream(
+                    graph_input,
+                    config=graph_config,
+                    stream_mode="custom",
+                ):
+                    if not isinstance(chunk, dict):
+                        continue
+                    evt_name = str(chunk.get("event") or "progress")
+                    await queue.put((evt_name, chunk))
+
+                final_snap = await graph.aget_state(graph_config)
+                values = getattr(final_snap, "values", None) or {}
+                await queue.put(
+                    (
+                        "done",
+                        {
+                            "project_id": payload.project_id,
+                            "thread_id": thread_id,
+                            "model": str(values.get("model_name") or payload.llm_config.model),
+                            "facts_count": len(values.get("facts") or []),
+                            "findings_count": len(values.get("findings") or []),
+                        },
+                    )
+                )
+            except asyncio.CancelledError:
+                logger.info("consistency stream cancelled project=%s", payload.project_id)
+                raise
+            except Exception as exc:
+                logger.exception("consistency run failed project=%s", payload.project_id)
+                await queue.put(("error", {"message": str(exc)}))
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(producer())
+        try:
+            while True:
+                if await request.is_disconnected():
+                    task.cancel()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield heartbeat_sse()
+                    continue
+                if item is None:
+                    break
+                evt_name, data = item
+                yield format_sse(evt_name, data)
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.delete("/projects/{project_id}/checkpoints")
@@ -310,9 +455,10 @@ async def delete_review_checkpoints(
     project_id: int,
     request: Request,
     item_id: int | None = None,
+    scope: str | None = None,
     tenant: TenantContext = Depends(require_tenant_context),
 ) -> dict[str, Any]:
-    """清理审标项目（或指定检查项）在 agent-postgres Checkpointer 中的持久化状态。"""
+    """清理审标项目（或指定检查项/一致性图）在 agent-postgres Checkpointer 中的持久化状态。"""
     del tenant
     if project_id <= 0:
         raise HTTPException(
@@ -320,6 +466,10 @@ async def delete_review_checkpoints(
             detail="invalid project_id",
         )
     persistence = _get_persistence(request)
+    if scope == "consistency":
+        thread_id = make_consistency_thread_id(project_id)
+        deleted = await delete_checkpoints_by_thread_ids(persistence.pool, [thread_id])
+        return {"ok": True, "project_id": project_id, "scope": "consistency", "deleted": deleted}
     if item_id is not None and item_id > 0:
         thread_id = make_item_thread_id(project_id, item_id)
         deleted = await delete_checkpoints_by_thread_ids(persistence.pool, [thread_id])

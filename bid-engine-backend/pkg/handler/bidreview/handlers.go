@@ -47,17 +47,27 @@ type projectDTO struct {
 	TotalItems            int32             `json:"total_items"`
 	PassedItems           int32             `json:"passed_items"`
 	WarningItems          int32             `json:"warning_items"`
-	ErrorItems            int32             `json:"error_items"`
-	TodoItems             int32             `json:"todo_items"`
-	ScoringTotal          float64           `json:"scoring_total"`
-	ScoringMax            float64           `json:"scoring_max"`
-	CreatedAt             time.Time         `json:"created_at"`
-	UpdatedAt             time.Time         `json:"updated_at"`
+	ErrorItems            int32              `json:"error_items"`
+	TodoItems             int32              `json:"todo_items"`
+	BlockerCount          int32              `json:"blocker_count"`
+	DeductionCount        int32              `json:"deduction_count"`
+	AdvisoryCount         int32              `json:"advisory_count"`
+	SealReadiness         string             `json:"seal_readiness"`
+	ScoringTotal          float64            `json:"scoring_total"`
+	ScoringMax            float64            `json:"scoring_max"`
+	ScoreSecured          float64            `json:"score_secured"`
+	ScoreRecoverable      float64            `json:"score_recoverable"`
+	ScoreLost             float64            `json:"score_lost"`
+	ConsistencyMetrics    consistencyMetrics `json:"consistency_metrics"`
+	CoverageMetrics       coverageMetrics    `json:"coverage_metrics"`
+	CreatedAt             time.Time          `json:"created_at"`
+	UpdatedAt             time.Time          `json:"updated_at"`
 }
 
 func toProjectDTO(p *model.BidReviewV2Project) projectDTO {
 	stageStatus := parseStageStatusJSON(p.StageStatus)
 	currentStage := bidreviewRepo.NormalizeStage(p.Stage)
+	metrics := parseProjectMetricsJSON(p.MetricsJSON)
 	return projectDTO{
 		ID: p.ID, Name: p.Name, CreateType: p.CreateType, Status: p.Status,
 		Stage: currentStage, Progress: p.Progress, StageStatus: stageStatus,
@@ -76,8 +86,17 @@ func toProjectDTO(p *model.BidReviewV2Project) projectDTO {
 		WarningItems:          p.WarningItems,
 		ErrorItems:            p.ErrorItems,
 		TodoItems:             p.TodoItems,
+		BlockerCount:          p.BlockerCount,
+		DeductionCount:        p.DeductionCount,
+		AdvisoryCount:         p.AdvisoryCount,
+		SealReadiness:         p.SealReadiness,
 		ScoringTotal:          p.ScoringTotal,
 		ScoringMax:            p.ScoringMax,
+		ScoreSecured:          p.ScoreSecured,
+		ScoreRecoverable:      p.ScoreRecoverable,
+		ScoreLost:             p.ScoreLost,
+		ConsistencyMetrics:    metrics.Consistency,
+		CoverageMetrics:       metrics.Coverage,
 		CreatedAt:             p.CreatedAt,
 		UpdatedAt:             p.UpdatedAt,
 	}
@@ -93,6 +112,7 @@ type checklistItemDTO struct {
 	Requirement      string        `json:"requirement"`
 	ExpectedEvidence string        `json:"expected_evidence"`
 	Severity         string        `json:"severity"`
+	RiskTier         string        `json:"risk_tier"`
 	Source           string        `json:"source"`
 	RuleID           int64         `json:"rule_id"`
 	TenderPage       int32         `json:"tender_page"`
@@ -256,6 +276,7 @@ func (s *svcImpl) CreateProject(c *gin.Context) {
 		return
 	}
 	tenderFiles := form.File["tender_files"]
+	addendumFiles := form.File["tender_addendum_files"]
 	bidFiles := form.File["bid_files"]
 	if len(tenderFiles) == 0 || len(bidFiles) == 0 {
 		c.JSON(400, gin.H{"code": 400, "msg": "请同时上传招标文件与投标文件"})
@@ -269,7 +290,7 @@ func (s *svcImpl) CreateProject(c *gin.Context) {
 	proj := &model.BidReviewV2Project{
 		Name: name, CreateType: "manual", Status: bidreviewRepo.ProjectStatusRunning,
 		Stage: bidreviewRepo.StageTenderParse, StageStatus: "{}",
-		TenderFileCount: int32(len(tenderFiles)), BidFileCount: int32(len(bidFiles)),
+		TenderFileCount: int32(len(tenderFiles) + len(addendumFiles)), BidFileCount: int32(len(bidFiles)),
 		IsAnonymous: c.PostForm("is_anonymous") == "true" || c.PostForm("is_anonymous") == "1",
 		UserID:      userID,
 	}
@@ -280,11 +301,17 @@ func (s *svcImpl) CreateProject(c *gin.Context) {
 		c.JSON(500, gin.H{"code": 500, "msg": "创建失败: " + err.Error()})
 		return
 	}
-	if err := s.storeUploadedFiles(c, proj.ID, tenderFiles, "tender"); err != nil {
+	if err := s.storeUploadedFilesWithRole(c, proj.ID, tenderFiles, "tender", "main", 1); err != nil {
 		s.failProjectCreate(c, proj, err)
 		return
 	}
-	if err := s.storeUploadedFiles(c, proj.ID, bidFiles, "bid"); err != nil {
+	if len(addendumFiles) > 0 {
+		if err := s.storeUploadedFilesWithRole(c, proj.ID, addendumFiles, "tender", "addendum", len(tenderFiles)+1); err != nil {
+			s.failProjectCreate(c, proj, err)
+			return
+		}
+	}
+	if err := s.storeUploadedFilesWithRole(c, proj.ID, bidFiles, "bid", "main", 1); err != nil {
 		s.failProjectCreate(c, proj, err)
 		return
 	}
@@ -309,6 +336,7 @@ func (s *svcImpl) CreateFromGen(c *gin.Context) {
 	}
 	bidFiles := form.File["bid_files"]
 	extraTenderFiles := form.File["tender_files"]
+	addendumFiles := form.File["tender_addendum_files"]
 	if len(bidFiles) == 0 {
 		c.JSON(400, gin.H{"code": 400, "msg": "请上传投标文件"})
 		return
@@ -376,13 +404,24 @@ func (s *svcImpl) CreateFromGen(c *gin.Context) {
 		s.logger.Infow("审核项目复用标书生成项目自带招标文件", "project_id", proj.ID, "gen_project_id", genProjectID)
 	}
 	if len(extraTenderFiles) > 0 {
-		if err := s.storeUploadedFiles(c, proj.ID, extraTenderFiles, "tender"); err != nil {
+		role := "main"
+		if tenderCount > 0 {
+			role = "addendum"
+		}
+		if err := s.storeUploadedFilesWithRole(c, proj.ID, extraTenderFiles, "tender", role, tenderCount+1); err != nil {
 			s.failProjectCreate(c, proj, err)
 			return
 		}
 		tenderCount += len(extraTenderFiles)
 	}
-	if err := s.storeUploadedFiles(c, proj.ID, bidFiles, "bid"); err != nil {
+	if len(addendumFiles) > 0 {
+		if err := s.storeUploadedFilesWithRole(c, proj.ID, addendumFiles, "tender", "addendum", tenderCount+1); err != nil {
+			s.failProjectCreate(c, proj, err)
+			return
+		}
+		tenderCount += len(addendumFiles)
+	}
+	if err := s.storeUploadedFilesWithRole(c, proj.ID, bidFiles, "bid", "main", 1); err != nil {
 		s.failProjectCreate(c, proj, err)
 		return
 	}
@@ -488,7 +527,7 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 		dto := checklistItemDTO{
 			ID: it.ID, ProjectID: it.ProjectID, ItemKey: it.ItemKey, Dimension: it.Dimension,
 			Category: it.Category, Title: it.Title, Requirement: it.Requirement,
-			ExpectedEvidence: it.ExpectedEvidence, Severity: it.Severity, Source: it.Source,
+			ExpectedEvidence: it.ExpectedEvidence, Severity: it.Severity, RiskTier: firstNonEmpty(it.RiskTier, defaultRiskTierForItem(it)), Source: it.Source,
 			RuleID: it.RuleID, TenderPage: it.TenderPage, TenderQuote: it.TenderQuote,
 			FullScore:    itemFullScore(it),
 			ReviewStatus: it.ReviewStatus, HITLStatus: it.HITLStatus,
@@ -524,17 +563,29 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 		})
 	}
 
+	facts, _ := s.repo.ListFactLedger(ctx, projectID, "", "", 200)
+	if facts == nil {
+		facts = []*model.BidReviewV2FactLedger{}
+	}
+	projDTO := toProjectDTO(proj)
+
 	c.JSON(200, gin.H{"code": 200, "data": gin.H{
-		"project":       toProjectDTO(proj),
-		"files":         files,
-		"dimensions":    stats,
-		"scoring_total": scoreTotal,
-		"scoring_max":   scoreMax,
-		"items":         itemDTOs,
-		"remediations":  remediationDTOs,
-		"stages":        buildStageDTOs(proj, stageRuns),
-		"stage_runs":    stageRuns,
-		"op_logs":       opLogs,
+		"project":             projDTO,
+		"files":               files,
+		"dimensions":          stats,
+		"scoring_total":       scoreTotal,
+		"scoring_max":         scoreMax,
+		"score_secured":       projDTO.ScoreSecured,
+		"score_recoverable":   projDTO.ScoreRecoverable,
+		"score_lost":          projDTO.ScoreLost,
+		"consistency_metrics": projDTO.ConsistencyMetrics,
+		"coverage_metrics":    projDTO.CoverageMetrics,
+		"fact_ledger":         facts,
+		"items":               itemDTOs,
+		"remediations":        remediationDTOs,
+		"stages":              buildStageDTOs(proj, stageRuns),
+		"stage_runs":          stageRuns,
+		"op_logs":             opLogs,
 	}})
 }
 
@@ -867,9 +918,12 @@ func (s *svcImpl) failProjectCreate(c *gin.Context, proj *model.BidReviewV2Proje
 	c.JSON(500, gin.H{"code": 500, "msg": "创建失败: " + err.Error()})
 }
 
-func (s *svcImpl) storeUploadedFiles(c *gin.Context, projectID int64, files []*multipart.FileHeader, fileType string) error {
+func (s *svcImpl) storeUploadedFilesWithRole(c *gin.Context, projectID int64, files []*multipart.FileHeader, fileType, forcedRole string, startOrder int) error {
 	if len(files) == 0 {
 		return nil
+	}
+	if startOrder <= 0 {
+		startOrder = 1
 	}
 	_ = os.MkdirAll("./tmp", 0o777)
 	rows := make([]*model.BidReviewV2File, 0, len(files))
@@ -888,14 +942,17 @@ func (s *svcImpl) storeUploadedFiles(c *gin.Context, projectID int64, files []*m
 			return fmt.Errorf("上传文件失败: %w", err)
 		}
 		_ = os.Remove(tmpPath)
-		role := "main"
-		if i > 0 && fileType == "tender" {
-			role = "addendum"
+		role := forcedRole
+		if role == "" {
+			role = "main"
+			if i > 0 && fileType == "tender" {
+				role = "addendum"
+			}
 		}
 		rows = append(rows, &model.BidReviewV2File{
 			ProjectID: projectID, FileType: fileType, FileRole: role, FileName: fh.Filename,
 			FileBucket: s.oss.GetDefaultBucketName(), FileObject: objectKey, FileURL: objectKey,
-			SortOrder: int32(i + 1), ParseStatus: "pending",
+			SortOrder: int32(startOrder + i), ParseStatus: "pending",
 		})
 	}
 	return s.repo.BatchCreateFiles(c.Request.Context(), rows)

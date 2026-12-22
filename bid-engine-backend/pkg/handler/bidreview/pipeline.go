@@ -159,32 +159,21 @@ func (s *svcImpl) startAsyncPipeline(ctx context.Context, projID, userID int64, 
 		return fmt.Errorf("存在失败阶段，流水线未完成")
 	}
 
-	stats, scoreTotal, scoreMax, statErr := s.buildScorecard(flowCtx, projID)
+	summary, statErr := s.recomputeProjectMetrics(flowCtx, projID)
 	if statErr != nil {
-		s.logger.Warnw("汇总维度结论失败", "project_id", projID, "err", statErr)
+		s.logger.Warnw("汇总项目决策指标失败", "project_id", projID, "err", statErr)
 	}
-	todoItems, _ := s.repo.CountTodoRemediations(flowCtx, projID)
-	total, passed, warning, errCount := int64(0), int64(0), int64(0), int64(0)
-	for _, st := range stats {
-		total += int64(st.Total)
-		passed += int64(st.Passed)
-		warning += int64(st.Warning)
-		errCount += int64(st.Error + st.NotFound)
+	total, scoreTotal, scoreMax := int64(0), 0.0, 0.0
+	if summary != nil {
+		total, scoreTotal, scoreMax = summary.TotalItems, summary.ScoringTotal, summary.ScoringMax
 	}
 
 	_ = s.repo.UpdateProjectFields(flowCtx, projID, map[string]interface{}{
-		"status":        bidreviewRepo.ProjectStatusSucceed,
-		"progress":      100,
-		"stage":         bidreviewRepo.StageCompleted,
-		"finished_at":   time.Now(),
-		"last_error":    "",
-		"total_items":   total,
-		"passed_items":  passed,
-		"warning_items": warning,
-		"error_items":   errCount,
-		"todo_items":    todoItems,
-		"scoring_total": scoreTotal,
-		"scoring_max":   scoreMax,
+		"status":      bidreviewRepo.ProjectStatusSucceed,
+		"progress":    100,
+		"stage":       bidreviewRepo.StageCompleted,
+		"finished_at": time.Now(),
+		"last_error":  "",
 	})
 	s.logger.Infow("审核流水线完成", "project_id", projID, "items", total, "score", scoreTotal, "score_max", scoreMax)
 	return nil
@@ -199,6 +188,8 @@ func (s *svcImpl) executeStage(ctx context.Context, proj *model.BidReviewV2Proje
 		return s.stageBidParse(ctx, proj)
 	case bidreviewRepo.StageChecklistBuild:
 		return s.stageChecklistBuild(ctx, proj)
+	case bidreviewRepo.StageConsistencyScan:
+		return s.stageConsistencyScan(ctx, proj)
 	case bidreviewRepo.StageAgentVerdict:
 		return s.stageAgentVerdict(ctx, proj)
 	case bidreviewRepo.StageFormatScan:
@@ -288,7 +279,7 @@ func (s *svcImpl) stageBidParse(ctx context.Context, proj *model.BidReviewV2Proj
 		"total": total, "completed": done, "progress": 0,
 	})
 	for fileIndex, f := range files {
-		target := &parseTarget{FileID: f.ID, FileName: f.FileName, FileObject: f.FileObject, PdfObject: f.PdfObject}
+		target := &parseTarget{FileID: f.ID, FileName: f.FileName, FileObject: f.FileObject, PdfObject: f.PdfObject, IncludeTables: true}
 		if err := s.setParsingProgress(ctx, proj.ID, bidreviewRepo.StageBidParse, int32(fileIndex*100/len(files)), "转换投标文件"); err != nil {
 			return err
 		}
@@ -411,25 +402,18 @@ func (s *svcImpl) stageFormatScan(ctx context.Context, proj *model.BidReviewV2Pr
 	return nil
 }
 
-// stageScoring 竞争力评分对标汇总
+// stageScoring 竞争力评分对标与得分拆解汇总
 func (s *svcImpl) stageScoring(ctx context.Context, proj *model.BidReviewV2Project) error {
-	stats, total, maxScore, err := s.buildScorecard(ctx, proj.ID)
+	summary, err := s.recomputeProjectMetrics(ctx, proj.ID)
 	if err != nil {
 		return err
 	}
-	if err := s.repo.UpdateProjectFields(ctx, proj.ID, map[string]interface{}{
-		"scoring_total": total,
-		"scoring_max":   maxScore,
-	}); err != nil {
-		return err
-	}
 	detail := "{}"
-	if raw, mErr := jsonMarshal(stats); mErr == nil {
+	if raw, mErr := jsonMarshal(summary.Stats); mErr == nil {
 		detail = raw
 	}
-	// total 用"本轮对标的评分项数量"，让前端能描述工作量（而不是一个没有意义的 1）
 	scoringItems := int32(0)
-	for _, st := range stats {
+	for _, st := range summary.Stats {
 		if st.Dimension == bidreviewRepo.DimensionCompetitiveness {
 			scoringItems = st.Total
 			break
@@ -438,28 +422,14 @@ func (s *svcImpl) stageScoring(ctx context.Context, proj *model.BidReviewV2Proje
 	_ = s.repo.UpdateStageRun(ctx, proj.ID, bidreviewRepo.StageScoring, map[string]interface{}{
 		"total": scoringItems, "completed": scoringItems, "detail_json": detail,
 	})
-	s.logger.Infow("竞争力评分对标完成", "project_id", proj.ID, "score", total, "score_max", maxScore)
+	s.logger.Infow("竞争力评分对标完成", "project_id", proj.ID, "score", summary.ScoringTotal, "score_max", summary.ScoringMax, "recoverable", summary.ScoreRecoverable)
 	return nil
 }
 
-// stageFinalize 汇总项目统计
+// stageFinalize 汇总封标决策指标与项目统计
 func (s *svcImpl) stageFinalize(ctx context.Context, proj *model.BidReviewV2Project) error {
-	stats, _, _, err := s.buildScorecard(ctx, proj.ID)
-	if err != nil {
-		return err
-	}
-	total, passed, warning, errCount := int64(0), int64(0), int64(0), int64(0)
-	for _, st := range stats {
-		total += int64(st.Total)
-		passed += int64(st.Passed)
-		warning += int64(st.Warning)
-		errCount += int64(st.Error + st.NotFound)
-	}
-	todo, _ := s.repo.CountTodoRemediations(ctx, proj.ID)
-	return s.repo.UpdateProjectFields(ctx, proj.ID, map[string]interface{}{
-		"total_items": total, "passed_items": passed, "warning_items": warning,
-		"error_items": errCount, "todo_items": todo,
-	})
+	_, err := s.recomputeProjectMetrics(ctx, proj.ID)
+	return err
 }
 
 // ── 阶段数据清理（重跑幂等）──────────────────────────────────────
@@ -503,18 +473,33 @@ func (s *svcImpl) clearStageData(ctx context.Context, proj *model.BidReviewV2Pro
 		}); err != nil {
 			s.logger.Warnw("清理 bid-agent 审标 Checkpointer 失败（已重试，继续）", "project_id", proj.ID, "err", err)
 		}
+		_ = s.repo.DeleteFactLedgerByProject(ctx, proj.ID)
+		_ = s.repo.DeleteAgentTracesByStage(ctx, proj.ID, "")
 		return s.repo.DeleteChecklistItemsBySource(ctx, proj.ID,
-			[]string{SourcePreset, SourceAnalysis, SourceRule, SourceFormat})
-	case bidreviewRepo.StageAgentVerdict:
+			[]string{SourcePreset, SourceAnalysis, SourceRule, SourceFormat, SourceConsistency})
+	case bidreviewRepo.StageConsistencyScan:
 		if err := agentclient.RetryBestEffort(ctx, 3, 300*time.Millisecond, func(callCtx context.Context) error {
-			return s.agentClient.DeleteReviewCheckpoints(callCtx, int64(proj.UserCompanyID), proj.UserID, proj.ID, 0)
+			return s.agentClient.DeleteConsistencyCheckpoint(callCtx, int64(proj.UserCompanyID), proj.UserID, proj.ID)
 		}); err != nil {
-			s.logger.Warnw("清理 bid-agent 审标 Checkpointer 失败（已重试，继续）", "project_id", proj.ID, "err", err)
+			s.logger.Warnw("清理 bid-agent 一致性 Checkpointer 失败（已重试，继续）", "project_id", proj.ID, "err", err)
 		}
-		if err := s.repo.ResetChecklistHITLByProject(ctx, proj.ID); err != nil {
+		if err := s.repo.DeleteFactLedgerByProject(ctx, proj.ID); err != nil {
+			return err
+		}
+		_ = s.repo.DeleteAgentTracesByStage(ctx, proj.ID, bidreviewRepo.StageConsistencyScan)
+		_ = s.repo.ResetChecklistHITLByDimensions(ctx, proj.ID, []string{bidreviewRepo.DimensionConsistency})
+		return s.repo.DeleteFindingsByDimension(ctx, proj.ID, bidreviewRepo.DimensionConsistency)
+	case bidreviewRepo.StageAgentVerdict:
+		agentDims := []string{
+			bidreviewRepo.DimensionCompliance,
+			bidreviewRepo.DimensionCompleteness,
+			bidreviewRepo.DimensionCompetitiveness,
+		}
+		_ = s.repo.DeleteAgentTracesByStage(ctx, proj.ID, bidreviewRepo.StageAgentVerdict)
+		if err := s.repo.ResetChecklistHITLByDimensions(ctx, proj.ID, agentDims); err != nil {
 			s.logger.Warnw("重置 HITL 挂起状态失败（继续）", "project_id", proj.ID, "err", err)
 		}
-		return s.repo.DeleteFindingsByProject(ctx, proj.ID)
+		return s.repo.DeleteFindingsByDimensions(ctx, proj.ID, agentDims)
 	case bidreviewRepo.StageFormatScan:
 		return s.repo.DeleteFindingsByDimension(ctx, proj.ID, bidreviewRepo.DimensionFormat)
 	}

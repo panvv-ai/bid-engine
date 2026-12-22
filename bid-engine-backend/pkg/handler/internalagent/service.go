@@ -16,6 +16,7 @@ import (
 type Service interface {
 	Healthz(c *gin.Context)
 	GetReviewTenderClause(c *gin.Context)
+	GetReviewFactLedger(c *gin.Context)
 	GetAskProjectBrief(c *gin.Context)
 	GetAskTenderTables(c *gin.Context)
 	GetAskIntelNotice(c *gin.Context)

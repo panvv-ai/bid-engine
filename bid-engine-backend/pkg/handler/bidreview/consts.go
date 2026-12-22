@@ -8,9 +8,18 @@ import bidreviewRepo "bid-engine/pkg/repo/bidreview"
 
 const (
 	DimensionCompliance      = bidreviewRepo.DimensionCompliance
+	DimensionConsistency     = bidreviewRepo.DimensionConsistency
 	DimensionCompleteness    = bidreviewRepo.DimensionCompleteness
 	DimensionCompetitiveness = bidreviewRepo.DimensionCompetitiveness
 	DimensionFormat          = bidreviewRepo.DimensionFormat
+
+	RiskTierBlocker   = bidreviewRepo.RiskTierBlocker
+	RiskTierDeduction = bidreviewRepo.RiskTierDeduction
+	RiskTierAdvisory  = bidreviewRepo.RiskTierAdvisory
+
+	SealReadinessBlocked = bidreviewRepo.SealReadinessBlocked
+	SealReadinessCaution = bidreviewRepo.SealReadinessCaution
+	SealReadinessReady   = bidreviewRepo.SealReadinessReady
 
 	FindingPass     = bidreviewRepo.FindingPass
 	FindingWarning  = bidreviewRepo.FindingWarning
@@ -31,11 +40,12 @@ const (
 	RemediationDone    = bidreviewRepo.RemediationDone
 	RemediationIgnored = bidreviewRepo.RemediationIgnored
 
-	SourcePreset   = bidreviewRepo.SourcePreset
-	SourceAnalysis = bidreviewRepo.SourceAnalysis
-	SourceRule     = bidreviewRepo.SourceRule
-	SourceUser     = bidreviewRepo.SourceUser
-	SourceFormat   = bidreviewRepo.SourceFormat
+	SourcePreset      = bidreviewRepo.SourcePreset
+	SourceAnalysis    = bidreviewRepo.SourceAnalysis
+	SourceRule        = bidreviewRepo.SourceRule
+	SourceUser        = bidreviewRepo.SourceUser
+	SourceFormat      = bidreviewRepo.SourceFormat
+	SourceConsistency = bidreviewRepo.SourceConsistency
 )
 
 // Dimensions 维度展示顺序

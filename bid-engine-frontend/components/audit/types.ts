@@ -2,6 +2,55 @@
 // 标书审核模块（V2）：类型与展示元数据
 // ================================================================
 
+export interface ConsistencyMetrics {
+  checked_categories: number;
+  total_facts: number;
+  conflict_count: number;
+  arithmetic_error_count: number;
+  residual_count: number;
+}
+
+export interface CoverageMetrics {
+  total_pages: number;
+  text_pages: number;
+  image_only_pages: number;
+  image_only_page_nos?: number[];
+  high_confidence_rate: number;
+  hitl_waiting_count: number;
+}
+
+export interface FactLedgerItem {
+  id: number;
+  project_id: number;
+  fact_category: string;
+  fact_key: string;
+  raw_value: string;
+  normalized_value: string;
+  file_id: number;
+  file_name: string;
+  page_no: number;
+  quote: string;
+  section_hint: string;
+  source_engine: string;
+  created_at?: string;
+}
+
+export interface ReviewAgentTraceItem {
+  id: number;
+  project_id: number;
+  stage: string; // consistency_scan / agent_verdict / recheck / resume
+  checklist_item_id: number;
+  item_title: string;
+  step_key: string;
+  node: string;
+  tool_name: string;
+  title: string;
+  status: string; // running / done / warning / error
+  detail?: Record<string, any>;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ReviewProject {
   id: number;
   name: string;
@@ -25,8 +74,17 @@ export interface ReviewProject {
   warning_items: number;
   error_items: number;
   todo_items: number;
+  blocker_count?: number;
+  deduction_count?: number;
+  advisory_count?: number;
+  seal_readiness?: "blocked" | "caution" | "ready" | string;
   scoring_total: number;
   scoring_max: number;
+  score_secured?: number;
+  score_recoverable?: number;
+  score_lost?: number;
+  consistency_metrics?: ConsistencyMetrics;
+  coverage_metrics?: CoverageMetrics;
   created_at: string;
   updated_at: string;
 }
@@ -125,13 +183,14 @@ export interface ChecklistItem {
   id: number;
   project_id: number;
   item_key: string;
-  dimension: string; // compliance / completeness / competitiveness / format
+  dimension: string; // compliance / consistency / completeness / competitiveness / format
   category: string;
   title: string;
   requirement: string;
   expected_evidence: string;
   severity: string;
-  source: string; // preset / analysis / rule / user / format
+  risk_tier?: "blocker" | "deduction" | "advisory" | string;
+  source: string; // preset / analysis / rule / user / format / consistency
   rule_id: number;
   tender_page: number;
   tender_quote: string;
@@ -227,6 +286,12 @@ export interface ReviewDetail {
   dimensions: DimensionStat[];
   scoring_total: number;
   scoring_max: number;
+  score_secured?: number;
+  score_recoverable?: number;
+  score_lost?: number;
+  consistency_metrics?: ConsistencyMetrics;
+  coverage_metrics?: CoverageMetrics;
+  fact_ledger?: FactLedgerItem[];
   items: ChecklistItem[];
   remediations: Remediation[];
   stage_runs: StageRun[];
@@ -248,8 +313,9 @@ export const STAGE_LABELS: Record<string, string> = {
   tender_parse: "招标文件解析",
   bid_parse: "投标文件解析",
   checklist_build: "清单生成",
+  consistency_scan: "一致性与算术复核",
   agent_verdict: "智能取证判定",
-  format_scan: "暗标版式检查",
+  format_scan: "规范与版式检查",
   scoring: "评分对标",
   finalize: "汇总完成",
 };
@@ -258,6 +324,7 @@ export const STAGE_ORDER = [
   "tender_parse",
   "bid_parse",
   "checklist_build",
+  "consistency_scan",
   "agent_verdict",
   "format_scan",
   "scoring",
@@ -321,6 +388,13 @@ export const DIMENSION_META: Record<
     bg: "error.50",
     tone: "error",
   },
+  consistency: {
+    label: "一致性",
+    short: "一致",
+    color: "teal.700",
+    bg: "teal.50",
+    tone: "teal",
+  },
   completeness: {
     label: "完整性",
     short: "完整",
@@ -336,8 +410,8 @@ export const DIMENSION_META: Record<
     tone: "gold",
   },
   format: {
-    label: "暗标版式",
-    short: "暗标",
+    label: "规范与版式",
+    short: "版式",
     color: "purple.600",
     bg: "purple.50",
     tone: "purple",
@@ -346,6 +420,7 @@ export const DIMENSION_META: Record<
 
 export const DIMENSION_ORDER = [
   "compliance",
+  "consistency",
   "completeness",
   "competitiveness",
   "format",
@@ -378,7 +453,65 @@ export const SOURCE_LABELS: Record<string, string> = {
   analysis: "解析依据",
   rule: "企业规则",
   user: "自定义",
-  format: "暗标版式",
+  format: "规范与版式",
+  consistency: "一致性引擎",
+};
+
+export const RISK_TIER_META: Record<
+  string,
+  { label: string; short: string; color: string; bg: string; border: string }
+> = {
+  blocker: {
+    label: "废标阻断",
+    short: "阻断",
+    color: "error.700",
+    bg: "error.50",
+    border: "error.200",
+  },
+  deduction: {
+    label: "扣分项",
+    short: "扣分",
+    color: "warning.700",
+    bg: "warning.50",
+    border: "warning.200",
+  },
+  advisory: {
+    label: "优化提示",
+    short: "提示",
+    color: "neutral.600",
+    bg: "neutral.100",
+    border: "neutral.200",
+  },
+};
+
+export const SEAL_READINESS_META: Record<
+  string,
+  { label: string; desc: string; color: string; bg: string; border: string; dot: string }
+> = {
+  blocked: {
+    label: "暂不建议封标",
+    desc: "存在未关闭的废标阻断项，请优先核验整改",
+    color: "error.700",
+    bg: "error.50",
+    border: "error.200",
+    dot: "error.500",
+  },
+  caution: {
+    label: "建议整改后封标",
+    desc: "无废标阻断项，但存在待处理的扣分风险",
+    color: "warning.700",
+    bg: "warning.50",
+    border: "warning.200",
+    dot: "warning.500",
+  },
+  ready: {
+    label: "可封标",
+    desc: "阻断红线与扣分项已全部通过或人工确认关闭",
+    color: "success.700",
+    bg: "success.50",
+    border: "success.200",
+    dot: "success.500",
+  },
 };
 
 export const REVIEW_STATUS_META: Record<

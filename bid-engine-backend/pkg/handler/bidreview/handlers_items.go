@@ -19,7 +19,7 @@ var validReviewStatus = map[string]bool{
 }
 
 var validDimensions = map[string]bool{
-	DimensionCompliance: true, DimensionCompleteness: true,
+	DimensionCompliance: true, DimensionConsistency: true, DimensionCompleteness: true,
 	DimensionCompetitiveness: true, DimensionFormat: true,
 }
 
@@ -59,6 +59,7 @@ func (s *svcImpl) AddChecklistItem(c *gin.Context) {
 		Source:   SourceUser, ReviewStatus: CheckPending, SortOrder: int32(len(items) + 1),
 		OriginJSON: "{}", IsUserEdited: true,
 	}
+	item.RiskTier = defaultRiskTierForItem(item)
 	if err := s.repo.BatchCreateChecklistItems(ctx, []*model.BidReviewV2ChecklistItem{item}); err != nil {
 		s.logger.Errorw("添加自定义检查项失败", "err", err)
 		c.JSON(500, gin.H{"code": 500, "msg": "添加失败: " + err.Error()})
@@ -166,9 +167,26 @@ func (s *svcImpl) RecheckChecklistItem(c *gin.Context) {
 			if !formatRan {
 				formatRan = true
 				if _, fErr := s.runFormatScanStage(ctx, proj); fErr != nil {
-					s.logger.Warnw("暗标版式复检失败", "project_id", proj.ID, "err", fErr)
+					s.logger.Warnw("规范与版式复检失败", "project_id", proj.ID, "err", fErr)
 					failed++
 				}
+			}
+			continue
+		}
+		if item.ItemKey == "consistency:price_arithmetic" {
+			snap, _ := s.loadFrozenSnapshot(ctx, proj.ID)
+			bidFiles, _ := s.repo.GetFilesByProjectAndType(ctx, proj.ID, "bid")
+			fileMap := make(map[int64]*model.BidReviewV2File, len(bidFiles))
+			for _, f := range bidFiles {
+				fileMap[f.ID] = f
+			}
+			pages, _, _ := s.loadBidPages(ctx, bidFiles)
+			tableBlocks, _ := s.repo.GetBlocksByProjectType(ctx, proj.ID, "table", 200)
+			verdict, evs, _ := runArithmeticScan(proj.ID, pages, tableBlocks, fileMap, snap)
+			verdict.Severity = firstNonEmpty(verdict.Severity, item.Severity)
+			if pErr := s.persistVerdict(ctx, proj, item, verdict, evs...); pErr != nil {
+				s.logger.Warnw("报价算术复检落库失败", "project_id", proj.ID, "err", pErr)
+				failed++
 			}
 			continue
 		}
@@ -209,6 +227,9 @@ func (s *svcImpl) RecheckChecklistItem(c *gin.Context) {
 			item := agentTargetByID[res.ItemID]
 			if item == nil {
 				continue
+			}
+			for _, tr := range res.Traces {
+				s.recordAgentTraceEvent(ctx, proj.ID, "recheck", tr, item.Title)
 			}
 			switch res.Event {
 			case "item_interrupted":
@@ -306,6 +327,9 @@ func (s *svcImpl) ResumeChecklistItem(c *gin.Context) {
 	if resp == nil || resp.Verdict == nil {
 		c.JSON(500, gin.H{"code": 500, "msg": "恢复挂起项未返回有效结论"})
 		return
+	}
+	for _, tr := range resp.Traces {
+		s.recordAgentTraceEvent(ctx, proj.ID, "resume", tr, item.Title)
 	}
 
 	if err := s.persistAgentVerdict(ctx, proj, item, resp.Verdict, resp.Model, resp.LatencyMS, HITLStatusResumed); err != nil {
@@ -578,23 +602,8 @@ func (s *svcImpl) SaveRuleFromItem(c *gin.Context) {
 // 统计刷新
 // ================================================================
 
-// refreshProjectStats 重算项目结论快照
+// refreshProjectStats 重算项目封标决策指标与结论快照
 func (s *svcImpl) refreshProjectStats(ctx context.Context, projectID int64) error {
-	stats, scoreTotal, scoreMax, err := s.buildScorecard(ctx, projectID)
-	if err != nil {
-		return err
-	}
-	total, passed, warning, errCount := int64(0), int64(0), int64(0), int64(0)
-	for _, st := range stats {
-		total += int64(st.Total)
-		passed += int64(st.Passed)
-		warning += int64(st.Warning)
-		errCount += int64(st.Error + st.NotFound)
-	}
-	todo, _ := s.repo.CountTodoRemediations(ctx, projectID)
-	return s.repo.UpdateProjectFields(ctx, projectID, map[string]interface{}{
-		"total_items": total, "passed_items": passed, "warning_items": warning,
-		"error_items": errCount, "todo_items": todo,
-		"scoring_total": scoreTotal, "scoring_max": scoreMax,
-	})
+	_, err := s.recomputeProjectMetrics(ctx, projectID)
+	return err
 }

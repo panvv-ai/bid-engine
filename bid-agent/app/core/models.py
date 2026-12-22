@@ -163,6 +163,68 @@ class ReviewResumeRequest(BaseModel):
     item: Optional[ReviewChecklistItemInput] = None
 
 
+class ReviewConsistencyPageInput(BaseModel):
+    file_id: int = 0
+    file_name: str = ""
+    page_no: int = Field(ge=1)
+    content: str = ""
+
+
+class ReviewConsistencyTableInput(BaseModel):
+    file_id: int = 0
+    file_name: str = ""
+    page_no: int = 0
+    headers: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
+
+    @field_validator("headers", mode="before")
+    @classmethod
+    def _coerce_headers(cls, v: Any) -> Any:
+        if v is None:
+            return []
+        if isinstance(v, list):
+            return ["" if cell is None else str(cell) for cell in v]
+        return v
+
+    @field_validator("rows", mode="before")
+    @classmethod
+    def _coerce_rows(cls, v: Any) -> Any:
+        if v is None:
+            return []
+        if isinstance(v, list):
+            out: list[list[str]] = []
+            for row in v:
+                if row is None:
+                    continue
+                if isinstance(row, list):
+                    out.append(["" if cell is None else str(cell) for cell in row])
+            return out
+        return v
+
+
+class ReviewConsistencyRequest(BaseModel):
+    project_id: int = Field(gt=0)
+    llm_config: LLMConfig
+    embedding_config: Optional[EmbeddingConfig] = None
+    bidder_company_name: str = ""
+    tender_baseline: dict[str, Any] = Field(default_factory=dict)
+    procurement_items: list[dict[str, Any]] = Field(default_factory=list)
+    pages: list[ReviewConsistencyPageInput] = Field(default_factory=list)
+    bid_tables: list[ReviewConsistencyTableInput] = Field(default_factory=list)
+    max_concurrency: int = Field(default=4, ge=1, le=8)
+    reset_checkpoint: bool = False
+
+    @field_validator("procurement_items", "pages", "bid_tables", mode="before")
+    @classmethod
+    def _coerce_none_lists(cls, v: Any) -> Any:
+        return [] if v is None else v
+
+    @field_validator("tender_baseline", mode="before")
+    @classmethod
+    def _coerce_none_dict(cls, v: Any) -> Any:
+        return {} if v is None else v
+
+
 # ================================================================
 # Stage 2: 招标块向量索引（idx_tender_blocks）& 评标/问标（bid-ask）契约模型
 # ================================================================

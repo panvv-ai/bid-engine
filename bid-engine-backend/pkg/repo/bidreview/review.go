@@ -71,6 +71,7 @@ type Service interface {
 	GetChecklistItemByID(ctx context.Context, id int64) (*model.BidReviewV2ChecklistItem, error)
 	UpdateChecklistItem(ctx context.Context, id int64, fields map[string]interface{}) error
 	ResetChecklistHITLByProject(ctx context.Context, projectID int64) error
+	ResetChecklistHITLByDimensions(ctx context.Context, projectID int64, dimensions []string) error
 	DeleteChecklistItem(ctx context.Context, id int64) error
 	DeleteChecklistItemsBySource(ctx context.Context, projectID int64, sources []string) error
 	CountChecklistItems(ctx context.Context, projectID int64) (total, passed, warning, errCount int64, err error)
@@ -83,6 +84,19 @@ type Service interface {
 	GetEvidencesByProject(ctx context.Context, projectID int64) ([]*model.BidReviewV2Evidence, error)
 	DeleteFindingsByProject(ctx context.Context, projectID int64) error
 	DeleteFindingsByDimension(ctx context.Context, projectID int64, dimension string) error
+	DeleteFindingsByDimensions(ctx context.Context, projectID int64, dimensions []string) error
+
+	// ===== 全书事实账本 =====
+	ReplaceFactLedger(ctx context.Context, projectID int64, rows []*model.BidReviewV2FactLedger) error
+	AppendFactLedger(ctx context.Context, rows []*model.BidReviewV2FactLedger) error
+	ListFactLedger(ctx context.Context, projectID int64, category, factKey string, limit int) ([]*model.BidReviewV2FactLedger, error)
+	DeleteFactLedgerByProject(ctx context.Context, projectID int64) error
+
+	// ===== AI 执行过程轨迹 =====
+	UpsertAgentTrace(ctx context.Context, trace *model.BidReviewV2AgentTrace) error
+	ListAgentTraces(ctx context.Context, projectID int64, stage string, itemID int64, limit int) ([]*model.BidReviewV2AgentTrace, error)
+	DeleteAgentTracesByStage(ctx context.Context, projectID int64, stage string) error
+	DeleteAgentTracesByItem(ctx context.Context, projectID, itemID int64) error
 
 	// ===== 整改 =====
 	UpsertRemediation(ctx context.Context, r *model.BidReviewV2Remediation) error

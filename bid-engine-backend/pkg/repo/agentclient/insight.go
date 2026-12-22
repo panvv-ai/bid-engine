@@ -108,3 +108,8 @@ func (c *clientImpl) RunTenderInsight(ctx context.Context, companyID, userID int
 	}
 	return &out, nil
 }
+
+// RunTenderInsightStream 调用 bid-agent 洞察整编 SSE 流式接口，实时推送 agent_trace 与最终 result。
+func (c *clientImpl) RunTenderInsightStream(ctx context.Context, companyID, userID int64, req TenderInsightRunRequest, onEvent func(SSEEvent) error) error {
+	return c.PostSSE(ctx, "/v1/tender-insight/run-stream", companyID, userID, req, onEvent)
+}

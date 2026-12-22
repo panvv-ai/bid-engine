@@ -200,6 +200,34 @@ export const useAnalysisDeleteImpact = () => {
   return { loading, error, execute };
 };
 
+export interface AnalysisAgentTraceItem {
+  id: number;
+  project_id: number;
+  run_id: number;
+  stage: string;
+  step_key: string;
+  node: string;
+  tool_name: string;
+  title: string;
+  status: string; // running / done / warning / error
+  detail?: Record<string, any>;
+  created_at: string;
+  updated_at: string;
+}
+
+export const useAnalysisTraces = (projectId: string) => {
+  const [{ data, loading, error }, execute] = useAxios(
+    { url: `/zb/v3/projects/${projectId}/traces`, method: "GET" },
+    { manual: true, useCache: false },
+  );
+  return {
+    traces: (data?.data?.items || []) as AnalysisAgentTraceItem[],
+    loading,
+    error,
+    execute,
+  };
+};
+
 export const useAnalysisMutation = () => {
   const [{ loading, error }, execute] = useAxios({}, { manual: true });
   return { loading, error, execute };

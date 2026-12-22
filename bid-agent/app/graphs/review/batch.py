@@ -90,10 +90,20 @@ async def _run_single_item_node(
         },
     )
 
+    collected_traces: list[dict[str, Any]] = []
+    trace_stage = str(configurable.get("trace_stage") or "agent_verdict")
+
+    def _trace_writer(evt: dict[str, Any]) -> None:
+        collected_traces.append(evt)
+        if writer:
+            writer(evt)
+
     child_config: dict[str, Any] = {
         "configurable": {
             "thread_id": thread_id,
             "deps": deps,
+            "trace_writer": _trace_writer,
+            "trace_stage": trace_stage,
         },
     }
     if callbacks:
@@ -154,6 +164,7 @@ async def _run_single_item_node(
                     "verdict": intr_val.get("verdict") or verdict_dict,
                     "model": model_name,
                     "latency_ms": latency_ms,
+                    "traces": collected_traces,
                 }
                 if writer:
                     writer(payload)
@@ -166,6 +177,7 @@ async def _run_single_item_node(
                 "verdict": verdict_dict,
                 "model": model_name,
                 "latency_ms": latency_ms,
+                "traces": collected_traces,
             }
             if writer:
                 writer(payload)

@@ -59,6 +59,17 @@ class ReadTenderClauseArgs(BaseModel):
     item_id: int = Field(ge=1, description="审核清单项 ID")
 
 
+class QueryFactLedgerArgs(BaseModel):
+    fact_category: str = Field(
+        default="",
+        description="事实类别过滤：identity/price/schedule/warranty/validity/team/deviation/external_entity，留空查全部",
+    )
+    fact_key: str = Field(
+        default="",
+        description="可选规范化字段键过滤，如 delivery_period、warranty_period、project_manager、bid_total_price",
+    )
+
+
 @dataclass
 class ToolBundle:
     tools: list[StructuredTool]
@@ -247,6 +258,33 @@ def build_review_tools(
         text = "\n\n".join(parts) if parts else "未查到更多招标原文信息。"
         return {"text": text, "pages": [], "materials": [], "tender_clause": text}
 
+    async def _query_fact_ledger(
+        fact_category: str = "",
+        fact_key: str = "",
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"project_id": project_id, "limit": 60}
+        if fact_category.strip():
+            params["fact_category"] = fact_category.strip()
+        if fact_key.strip():
+            params["fact_key"] = fact_key.strip()
+        resp = await deps.go_client.get(
+            "/internal/agent/review/fact-ledger",
+            company_id=company_id,
+            user_id=user_id,
+            params=params,
+        )
+        data = resp.get("data") if isinstance(resp, dict) else {}
+        items = data.get("items") if isinstance(data, dict) else []
+        if not items:
+            return {"text": "全书事实账本中暂无匹配记录，可继续使用 hybrid_search_bid_pages 检索。", "pages": [], "materials": []}
+        lines = [f"全书事实账本命中 {len(items)} 条（可直接按页码调用 read_bid_pages 精读）："]
+        for row in items[:40]:
+            lines.append(
+                f"- [{row.get('fact_category', '')}/{row.get('fact_key', '')}] P{row.get('page_no', 0)} ({row.get('file_name', '')}) "
+                f"值={row.get('normalized_value') or row.get('raw_value', '')} | 章节={row.get('section_hint', '')} | 原文：{row.get('quote', '')}"
+            )
+        return {"text": "\n".join(lines), "pages": [], "materials": []}
+
     # 为 LLM bind_tools 构造工具声明（实际执行由 custom tool_node 走 executors 以采集完整页与素材）
     async def _noop(**kwargs: Any) -> str:
         return ""
@@ -282,6 +320,12 @@ def build_review_tools(
             description="读取该检查项对应的完整招标文件条款、评分细则与原表全文（未截断）。",
             args_schema=ReadTenderClauseArgs,
         ),
+        StructuredTool.from_function(
+            coroutine=_noop,
+            name="query_fact_ledger",
+            description="0-Token 查询全书事实账本，直接获取报价、工期、质保期、项目经理、项目身份等关键实体在投标文件全书中的所有出现页码与原文摘要。",
+            args_schema=QueryFactLedgerArgs,
+        ),
     ]
     executors = {
         "hybrid_search_bid_pages": _hybrid_search_bid_pages,
@@ -289,5 +333,6 @@ def build_review_tools(
         "read_bid_pages": _read_bid_pages,
         "search_company_materials": _search_company_materials,
         "read_tender_clause": _read_tender_clause,
+        "query_fact_ledger": _query_fact_ledger,
     }
     return ToolBundle(tools=tools, executors=executors)

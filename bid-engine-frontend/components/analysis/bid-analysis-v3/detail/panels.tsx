@@ -79,6 +79,8 @@ import {
 } from "./model.mjs";
 import { BlueprintTree } from "./blueprint-tree";
 import { InsightRiskSections } from "./insight-sections";
+import { InsightTracePanel } from "./insight-trace-panel";
+import type { AnalysisAgentTraceItem } from "@/service/bid-analysis";
 import type {
   BlueprintPanelProps,
   Category,
@@ -181,6 +183,7 @@ function renderHighlighted(text: string) {
 
 export function OverviewPanel({
   summary,
+  insightTraces = [],
   categories,
   clauseCount,
   warningCount,
@@ -201,6 +204,7 @@ export function OverviewPanel({
   onOpenEvidence,
 }: {
   summary: Summary;
+  insightTraces?: AnalysisAgentTraceItem[];
   categories: Category[];
   clauseCount: number;
   warningCount: number;
@@ -646,6 +650,10 @@ export function OverviewPanel({
             )}
           </DataSurface>
         )}
+
+      {insightTraces.length > 0 && (
+        <InsightTracePanel traces={insightTraces} />
+      )}
 
       {insightGroups && (
         <InsightRiskSections

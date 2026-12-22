@@ -2,7 +2,7 @@
 
 /* Hallmark · component: check-list-panel (bid-audit V2) · genre: modern-minimal · theme: BidEngine deep-sea/gold
  * states: default · hover · focus-visible · active · loading · empty · disabled(not-completed)
- * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4
+ * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5
  */
 
 import React, { useCallback, useMemo, useRef, useState } from "react";
@@ -26,7 +26,7 @@ import {
   useDisclosure,
   useToast,
 } from "@chakra-ui/react";
-import { FiAlertCircle, FiFilter, FiPlus } from "react-icons/fi";
+import { FiAlertCircle, FiFilter, FiPlus, FiShield } from "react-icons/fi";
 import DeleteConfirmModal from "@/components/common/delete-confirm-modal";
 import ThemedSelect from "@/components/common/themed-select";
 import {
@@ -35,6 +35,7 @@ import {
   DIMENSION_ORDER,
   RecheckOptions,
   ResumeItemPayload,
+  ReviewAgentTraceItem,
   SEVERITY_META,
   TraceRef,
   isAlertFinding,
@@ -44,10 +45,15 @@ import ClueModal, { ClueModalMode } from "./clue-modal";
 
 interface Props {
   items: ChecklistItem[];
+  tracesByItemId?: Record<number, ReviewAgentTraceItem[]>;
   loading?: boolean;
   /** 审核未成功完成（running/failed）：列表区仅提示，不展示检查项与添加按钮 */
   notCompleted?: boolean;
   highlightItemId?: number | null;
+  activeTab?: string;
+  onTabChange?: (tab: string) => void;
+  onlyBlocker?: boolean;
+  onOnlyBlockerChange?: (next: boolean) => void;
   onTrace: (refs: TraceRef[], side: "tender" | "bid") => void;
   onUpdate: (
     itemId: number,
@@ -72,9 +78,14 @@ const TAB_ALL = "__all__";
 
 export default function CheckListPanel({
   items,
+  tracesByItemId,
   loading,
   notCompleted,
   highlightItemId,
+  activeTab,
+  onTabChange,
+  onlyBlocker: controlledOnlyBlocker,
+  onOnlyBlockerChange,
   onTrace,
   onUpdate,
   onRecheck,
@@ -83,9 +94,35 @@ export default function CheckListPanel({
   onSaveRule,
   onAddItem,
 }: Props) {
-  const [tab, setTab] = useState<string>(TAB_ALL);
+  const [internalTab, setInternalTab] = useState<string>(TAB_ALL);
+  const [internalOnlyBlocker, setInternalOnlyBlocker] = useState(false);
   const [onlyAlert, setOnlyAlert] = useState(false);
   const [onlyHITL, setOnlyHITL] = useState(false);
+  const tab = activeTab !== undefined ? activeTab : internalTab;
+  const setTab = useCallback(
+    (next: string) => {
+      if (onTabChange) {
+        onTabChange(next);
+      } else {
+        setInternalTab(next);
+      }
+    },
+    [onTabChange],
+  );
+  const onlyBlocker =
+    controlledOnlyBlocker !== undefined
+      ? controlledOnlyBlocker
+      : internalOnlyBlocker;
+  const setOnlyBlocker = useCallback(
+    (next: boolean) => {
+      if (onOnlyBlockerChange) {
+        onOnlyBlockerChange(next);
+      } else {
+        setInternalOnlyBlocker(next);
+      }
+    },
+    [onOnlyBlockerChange],
+  );
   const { isOpen, onOpen, onClose } = useDisclosure();
   const toast = useToast();
 
@@ -126,6 +163,17 @@ export default function CheckListPanel({
     [items],
   );
 
+  const openBlockerCount = useMemo(
+    () =>
+      items.filter(
+        (it) =>
+          it.risk_tier === "blocker" &&
+          it.review_status !== "confirmed" &&
+          isAlertFinding(it.finding?.status),
+      ).length,
+    [items],
+  );
+
   const hitlCount = useMemo(
     () => items.filter((it) => it.hitl_status === "waiting_input").length,
     [items],
@@ -134,12 +182,19 @@ export default function CheckListPanel({
   const filtered = useMemo(() => {
     let list = items;
     if (tab !== TAB_ALL) list = list.filter((it) => it.dimension === tab);
+    if (onlyBlocker)
+      list = list.filter(
+        (it) =>
+          it.risk_tier === "blocker" &&
+          it.review_status !== "confirmed" &&
+          isAlertFinding(it.finding?.status),
+      );
     if (onlyAlert)
       list = list.filter((it) => isAlertFinding(it.finding?.status));
     if (onlyHITL)
       list = list.filter((it) => it.hitl_status === "waiting_input");
     return list;
-  }, [items, tab, onlyAlert, onlyHITL]);
+  }, [items, tab, onlyBlocker, onlyAlert, onlyHITL]);
 
   const openRecheckModal = useCallback(
     (it: ChecklistItem) => {
@@ -260,6 +315,24 @@ export default function CheckListPanel({
             )}
             <Button
               size="xs"
+              variant={onlyBlocker ? "solid" : "outline"}
+              bg={onlyBlocker ? "error.600" : "error.50"}
+              color={onlyBlocker ? "white" : "error.700"}
+              borderColor="error.300"
+              leftIcon={<FiShield size={11} />}
+              onClick={() => setOnlyBlocker(!onlyBlocker)}
+              _hover={{ bg: onlyBlocker ? "error.700" : "error.100" }}
+              _active={{ transform: "translateY(0.5px)" }}
+              _focusVisible={{
+                outline: "2px solid",
+                outlineColor: "gold.400",
+                outlineOffset: "2px",
+              }}
+            >
+              仅看阻断红线 {openBlockerCount}
+            </Button>
+            <Button
+              size="xs"
               variant={onlyAlert ? "solid" : "outline"}
               colorScheme="error"
               leftIcon={<FiFilter size={11} />}
@@ -291,7 +364,7 @@ export default function CheckListPanel({
               审核未完成，暂无清单
             </Text>
             <Text fontSize="xs" color="neutral.400">
-              审核完成后会按合规性/完整性/竞争力逐条给出结论与证据
+              审核完成后会按合规性、一致性、完整性、竞争力与规范版式逐条给出结论与证据
             </Text>
           </Flex>
         ) : loading && items.length === 0 ? (
@@ -315,6 +388,7 @@ export default function CheckListPanel({
               <CheckItemCard
                 key={it.id}
                 item={it}
+                traces={tracesByItemId?.[it.id]}
                 highlighted={highlightItemId === it.id}
                 onTrace={onTrace}
                 onUpdate={onUpdate}

@@ -7,9 +7,9 @@ import (
 	bidreviewRepo "bid-engine/pkg/repo/bidreview"
 )
 
-func TestSevenStagePipelineWeightsSumTo100(t *testing.T) {
-	if len(bidreviewRepo.StageDefinitions) != 7 {
-		t.Fatalf("expected 7 stages, got %d", len(bidreviewRepo.StageDefinitions))
+func TestEightStagePipelineWeightsSumTo100(t *testing.T) {
+	if len(bidreviewRepo.StageDefinitions) != 8 {
+		t.Fatalf("expected 8 stages, got %d", len(bidreviewRepo.StageDefinitions))
 	}
 	var sum int32
 	for _, def := range bidreviewRepo.StageDefinitions {
@@ -18,8 +18,11 @@ func TestSevenStagePipelineWeightsSumTo100(t *testing.T) {
 	if sum != 100 {
 		t.Fatalf("expected stage weights sum = 100, got %d", sum)
 	}
-	if bidreviewRepo.StageIndex(bidreviewRepo.StageAgentVerdict) != 3 {
-		t.Fatalf("expected agent_verdict at index 3, got %d", bidreviewRepo.StageIndex(bidreviewRepo.StageAgentVerdict))
+	if bidreviewRepo.StageIndex(bidreviewRepo.StageConsistencyScan) != 3 {
+		t.Fatalf("expected consistency_scan at index 3, got %d", bidreviewRepo.StageIndex(bidreviewRepo.StageConsistencyScan))
+	}
+	if bidreviewRepo.StageIndex(bidreviewRepo.StageAgentVerdict) != 4 {
+		t.Fatalf("expected agent_verdict at index 4, got %d", bidreviewRepo.StageIndex(bidreviewRepo.StageAgentVerdict))
 	}
 	if bidreviewRepo.StageIndex("evidence_match") != -1 {
 		t.Fatalf("legacy stage evidence_match should be removed")

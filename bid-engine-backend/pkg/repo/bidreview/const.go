@@ -23,18 +23,20 @@ const (
 	StageStatusSkipped   = "skipped"
 )
 
-// 审核流水线阶段（7 阶段 + 终态 completed）
+// 审核流水线阶段（8 阶段 + 终态 completed）
 //
-// 阶段顺序与业务语义对齐：先分别解析招标文件与投标文件（并同步投标页向量索引），再由 LangGraph Agent 完成取证与判定。
+// 阶段顺序与业务语义对齐：先分别解析招标（含补遗）与投标（含精准表格及向量索引），生成五维清单，
+// 先执行全局一致性与算术扫描构建全书事实账本，再由 LangGraph Agent 完成其余维度多跳取证与判定。
 const (
-	StageTenderParse    = "tender_parse"    // 1 招标文件解析（绑定/触发解析 + 冻结审核依据）
-	StageBidParse       = "bid_parse"       // 2 投标文件解析（逐页入库 + 同步 pgvector 向量索引）
-	StageChecklistBuild = "checklist_build" // 3 审核清单生成（解析依据 + 规则库）
-	StageAgentVerdict   = "agent_verdict"   // 4 AI 智能取证与判定（LangGraph 多跳取证 + 引文防幻觉 + 高危 HITL）
-	StageFormatScan     = "format_scan"     // 5 暗标/版式确定性扫描
-	StageScoring        = "scoring"         // 6 竞争力评分对标
-	StageFinalize       = "finalize"        // 7 汇总与整改清单
-	StageCompleted      = "completed"       // 终态
+	StageTenderParse     = "tender_parse"     // 1 招标文件解析（主文件 + 补遗覆盖 + 冻结基准快照）
+	StageBidParse        = "bid_parse"        // 2 投标文件解析（逐页/精准表格入库 + pgvector 向量索引）
+	StageChecklistBuild  = "checklist_build"  // 3 审核清单生成（MECE 五维清单 + 规则库）
+	StageConsistencyScan = "consistency_scan" // 4 全书一致性与算术复核（事实账本 + 确定性验算 + LangGraph 消歧对表）
+	StageAgentVerdict    = "agent_verdict"    // 5 AI 智能取证与判定（LangGraph 多跳取证 + 引文防幻觉 + 高危 HITL）
+	StageFormatScan      = "format_scan"      // 6 规范与版式确定性扫描（明暗标通用规范 + 暗标防泄露）
+	StageScoring         = "scoring"          // 7 竞争力评分对标与得分拆解
+	StageFinalize        = "finalize"         // 8 封标决策指标汇总与整改清单
+	StageCompleted       = "completed"        // 终态
 )
 
 // StageOrder 阶段顺序（断点续跑判断用）
@@ -42,6 +44,7 @@ var StageOrder = []string{
 	StageTenderParse,
 	StageBidParse,
 	StageChecklistBuild,
+	StageConsistencyScan,
 	StageAgentVerdict,
 	StageFormatScan,
 	StageScoring,
@@ -59,13 +62,14 @@ type StageDefinition struct {
 
 // StageDefinitions 阶段目录（顺序 + 权重 + 中文名，总权重 = 100）
 var StageDefinitions = []StageDefinition{
-	{Name: StageTenderParse, Label: "招标文件解析", Weight: 35, Order: 1},
-	{Name: StageBidParse, Label: "投标文件解析", Weight: 25, Order: 2},
+	{Name: StageTenderParse, Label: "招标文件解析", Weight: 25, Order: 1},
+	{Name: StageBidParse, Label: "投标文件解析", Weight: 20, Order: 2},
 	{Name: StageChecklistBuild, Label: "审核清单生成", Weight: 5, Order: 3},
-	{Name: StageAgentVerdict, Label: "智能取证判定", Weight: 29, Order: 4},
-	{Name: StageFormatScan, Label: "暗标版式检查", Weight: 2, Order: 5},
-	{Name: StageScoring, Label: "评分对标", Weight: 2, Order: 6},
-	{Name: StageFinalize, Label: "汇总完成", Weight: 2, Order: 7},
+	{Name: StageConsistencyScan, Label: "一致性与算术复核", Weight: 18, Order: 4},
+	{Name: StageAgentVerdict, Label: "智能取证判定", Weight: 24, Order: 5},
+	{Name: StageFormatScan, Label: "规范与版式检查", Weight: 4, Order: 6},
+	{Name: StageScoring, Label: "评分对标", Weight: 2, Order: 7},
+	{Name: StageFinalize, Label: "汇总完成", Weight: 2, Order: 8},
 }
 
 // StageProgressWeights 各阶段进度权重（总和 = 100）
@@ -192,21 +196,37 @@ func ResetStageStatusFrom(stageStatus map[string]string, stage string) map[strin
 	return out
 }
 
-// 审核维度
+// 审核维度（MECE 五维体系）
 const (
-	DimensionCompliance      = "compliance"      // 合规性（资格/否决项/响应性）
-	DimensionCompleteness    = "completeness"    // 完整性（材料齐套/章节覆盖）
+	DimensionCompliance      = "compliance"      // 合规性（资格/否决项/实质性响应）
+	DimensionConsistency     = "consistency"     // 一致性（招投标基准/内部前后/串项目/算术/清单对表）
+	DimensionCompleteness    = "completeness"    // 完整性（材料齐套/章节覆盖/时效有效）
 	DimensionCompetitiveness = "competitiveness" // 竞争力（评分对标）
-	DimensionFormat          = "format"          // 版式/暗标
+	DimensionFormat          = "format"          // 规范与版式（明暗标通用规范 + 暗标防泄露）
 )
 
 // Dimensions 维度展示顺序
 var Dimensions = []string{
 	DimensionCompliance,
+	DimensionConsistency,
 	DimensionCompleteness,
 	DimensionCompetitiveness,
 	DimensionFormat,
 }
+
+// 风险阻断层级
+const (
+	RiskTierBlocker   = "blocker"   // 废标阻断级红线
+	RiskTierDeduction = "deduction" // 扣分级缺陷
+	RiskTierAdvisory  = "advisory"  // 规范提示级
+)
+
+// 封标就绪状态
+const (
+	SealReadinessBlocked = "blocked" // 存在未闭环废标阻断项，暂不建议封标
+	SealReadinessCaution = "caution" // 无阻断项但存在待整改扣分项
+	SealReadinessReady   = "ready"   // 可封标
+)
 
 // 判定结论
 const (
@@ -241,11 +261,12 @@ const (
 
 // 清单项来源
 const (
-	SourcePreset   = "preset"
-	SourceAnalysis = "analysis"
-	SourceRule     = "rule"
-	SourceUser     = "user"
-	SourceFormat   = "format"
+	SourcePreset      = "preset"
+	SourceAnalysis    = "analysis"
+	SourceRule        = "rule"
+	SourceUser        = "user"
+	SourceFormat      = "format"
+	SourceConsistency = "consistency"
 )
 
 // DimensionLabel 维度中文名
@@ -253,12 +274,14 @@ func DimensionLabel(dimension string) string {
 	switch dimension {
 	case DimensionCompliance:
 		return "合规性"
+	case DimensionConsistency:
+		return "一致性"
 	case DimensionCompleteness:
 		return "完整性"
 	case DimensionCompetitiveness:
 		return "竞争力"
 	case DimensionFormat:
-		return "暗标版式"
+		return "规范与版式"
 	default:
 		return dimension
 	}

@@ -25,9 +25,34 @@ var findingStatusLabels = map[string]string{
 
 var dimensionSheetNames = map[string]string{
 	DimensionCompliance:      "合规性",
+	DimensionConsistency:     "一致性",
 	DimensionCompleteness:    "完整性",
 	DimensionCompetitiveness: "竞争力",
-	DimensionFormat:          "暗标版式",
+	DimensionFormat:          "规范与版式",
+}
+
+func riskTierLabel(tier string) string {
+	switch tier {
+	case RiskTierBlocker:
+		return "废标阻断红线"
+	case RiskTierAdvisory:
+		return "规范提示"
+	default:
+		return "扣分级缺陷"
+	}
+}
+
+func sealReadinessLabel(status string) string {
+	switch status {
+	case SealReadinessBlocked:
+		return "暂不建议封标（存在废标阻断红线）"
+	case SealReadinessCaution:
+		return "建议整改后封标（存在扣分级缺陷）"
+	case SealReadinessReady:
+		return "可封标"
+	default:
+		return "待评估"
+	}
 }
 
 // ExportReport 导出审核报告（多 sheet Excel）
@@ -52,7 +77,10 @@ func (s *svcImpl) ExportReport(c *gin.Context) {
 	findings, _ := s.repo.GetLatestFindings(ctx, projectID)
 	evidences, _ := s.repo.GetEvidencesByProject(ctx, projectID)
 	remediations, _ := s.repo.GetRemediations(ctx, projectID)
+	facts, _ := s.repo.ListFactLedger(ctx, projectID, "", "", 0)
 	stats, scoreTotal, scoreMax, _ := s.buildScorecard(ctx, projectID)
+	metrics := parseProjectMetricsJSON(proj.MetricsJSON)
+	snap, _ := s.loadFrozenSnapshot(ctx, projectID)
 
 	f := excelize.NewFile()
 	defer func() { _ = f.Close() }()
@@ -69,11 +97,15 @@ func (s *svcImpl) ExportReport(c *gin.Context) {
 	overviewRows := [][]interface{}{
 		{"项目名称", proj.Name},
 		{"审核状态", projectStatusLabel(proj.Status)},
+		{"封标就绪状态", sealReadinessLabel(proj.SealReadiness)},
+		{"废标阻断 / 扣分级 / 规范提示", fmt.Sprintf("%d / %d / %d", proj.BlockerCount, proj.DeductionCount, proj.AdvisoryCount)},
 		{"暗标评审", boolLabel(proj.IsAnonymous)},
 		{"检查项总数", proj.TotalItems},
 		{"通过 / 需整改 / 高风险", fmt.Sprintf("%d / %d / %d", proj.PassedItems, proj.WarningItems, proj.ErrorItems)},
 		{"未闭环整改", proj.TodoItems},
-		{"竞争力预估得分", fmt.Sprintf("%.1f / %.1f", scoreTotal, scoreMax)},
+		{"竞争力预估得分", fmt.Sprintf("%.1f / %.1f（稳拿 %.1f / 可挽回 %.1f / 失分 %.1f）", scoreTotal, scoreMax, proj.ScoreSecured, proj.ScoreRecoverable, proj.ScoreLost)},
+		{"一致性健康度", fmt.Sprintf("覆盖 %d 类 / %d 条全书事实，冲突 %d 处，算术异常 %d 处，残留 %d 处", metrics.Consistency.CheckedCategories, metrics.Consistency.TotalFacts, metrics.Consistency.ConflictCount, metrics.Consistency.ArithmeticErrorCount, metrics.Consistency.ResidualCount)},
+		{"审标覆盖度", fmt.Sprintf("共 %d 页（文本页 %d / 无文本层扫描页 %d），高置信度 %.1f%%，待人工介入 %d 项", metrics.Coverage.TotalPages, metrics.Coverage.TextPages, metrics.Coverage.ImageOnlyPages, metrics.Coverage.HighConfidenceRate, metrics.Coverage.HITLWaitingCount)},
 		{"报告生成时间", time.Now().Format("2006-01-02 15:04:05")},
 		{},
 		{"维度", "检查项", "通过", "需整改", "高风险", "未找到依据", "不适用", "预估得分", "满分"},
@@ -97,7 +129,7 @@ func (s *svcImpl) ExportReport(c *gin.Context) {
 	}
 
 	// ── 各维度明细 ──
-	headers := []string{"序号", "分类", "检查项", "判定口径", "期望证据", "风险级别", "审核结论", "判定理由", "整改建议", "来源", "招标页码", "投标页码", "人工确认"}
+	headers := []string{"序号", "分类", "检查项", "阻断层级", "判定口径", "期望证据", "风险级别", "审核结论", "判定理由", "整改建议", "来源", "招标页码", "投标页码", "人工确认"}
 	for _, dim := range bidreviewRepo.Dimensions {
 		sheet := dimensionSheetNames[dim]
 		if sheet == "" {
@@ -119,28 +151,55 @@ func (s *svcImpl) ExportReport(c *gin.Context) {
 				reason = finding.Reason
 				suggestion = finding.Suggestion
 			}
-			bidPages := make([]string, 0, 3)
+			bidPages := make([]string, 0, 6)
+			seenPage := map[int32]bool{}
 			for _, e := range evidencesByItem[item.ID] {
-				if e.Side == "bid" && e.PageNo > 0 {
+				if e.Side == "bid" && e.PageNo > 0 && !seenPage[e.PageNo] {
+					seenPage[e.PageNo] = true
 					bidPages = append(bidPages, fmt.Sprintf("P%d", e.PageNo))
 				}
 			}
 			rows = append(rows, []interface{}{
-				idx, item.Category, item.Title, item.Requirement, item.ExpectedEvidence,
+				idx, item.Category, item.Title, riskTierLabel(firstNonEmpty(item.RiskTier, defaultRiskTierForItem(item))),
+				item.Requirement, item.ExpectedEvidence,
 				severityLabel(severity), status, reason, suggestion, sourceLabel(item.Source),
 				pageLabel(item.TenderPage), strings.Join(bidPages, "、"), reviewStatusLabel(item.ReviewStatus),
 			})
 		}
 		if idx == 0 {
-			rows = append(rows, []interface{}{"-", "-", "本维度无检查项", "", "", "", "", "", "", "", "", "", ""})
+			rows = append(rows, []interface{}{"-", "-", "本维度无检查项", "", "", "", "", "", "", "", "", "", "", ""})
 		}
 		writeRows(f, sheet, rows)
 		_ = f.SetCellStyle(sheet, "A1", mustCellName(len(headers), 1), headerStyle)
-		widths := []float64{6, 12, 34, 44, 26, 10, 10, 40, 34, 10, 10, 12, 10}
+		widths := []float64{6, 12, 34, 14, 44, 26, 10, 10, 42, 34, 10, 10, 16, 10}
 		for i, w := range widths {
 			colName, _ := excelize.ColumnNumberToName(i + 1)
 			_ = f.SetColWidth(sheet, colName, colName, w)
 		}
+	}
+
+	// ── 全书事实与冲突台账 ──
+	ledgerSheet := "全书事实与冲突台账"
+	ledgerRows := [][]interface{}{stringsToInterfaces([]string{"序号", "事实类别", "字段键", "招标基准值", "投标抽取原文", "规范化取值", "来源文件", "页码", "章节位置", "引擎", "引文摘录"})}
+	for i, fl := range facts {
+		baselineVal := ""
+		if snap != nil {
+			baselineVal = snapshotBaselineValue(snap, fl.FactKey)
+		}
+		ledgerRows = append(ledgerRows, []interface{}{
+			i + 1, fl.FactCategory, fl.FactKey, baselineVal, fl.RawValue, fl.NormalizedValue,
+			fl.FileName, pageLabel(fl.PageNo), fl.SectionHint, fl.SourceEngine, fl.Quote,
+		})
+	}
+	if len(facts) == 0 {
+		ledgerRows = append(ledgerRows, []interface{}{"-", "-", "暂无全书事实记录", "", "", "", "", "", "", "", ""})
+	}
+	writeRows(f, ledgerSheet, ledgerRows)
+	_ = f.SetCellStyle(ledgerSheet, "A1", "K1", headerStyle)
+	ledgerWidths := []float64{6, 14, 22, 26, 28, 22, 24, 10, 16, 10, 42}
+	for i, w := range ledgerWidths {
+		colName, _ := excelize.ColumnNumberToName(i + 1)
+		_ = f.SetColWidth(ledgerSheet, colName, colName, w)
 	}
 
 	// ── 整改清单 ──
@@ -277,7 +336,9 @@ func sourceLabel(source string) string {
 	case bidreviewRepo.SourceUser:
 		return "自定义"
 	case bidreviewRepo.SourceFormat:
-		return "暗标版式"
+		return "规范版式"
+	case bidreviewRepo.SourceConsistency:
+		return "一致性引擎"
 	default:
 		return source
 	}

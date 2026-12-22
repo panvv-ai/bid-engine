@@ -2,6 +2,7 @@
 
 /* Hallmark · component: audit-create-form · genre: modern-minimal · theme: BidEngine deep-sea/gold
  * states: default · hover · focus-visible · active · disabled · loading · error · success
+ * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5
  */
 
 import React, { useCallback, useRef, useState } from "react";
@@ -41,6 +42,8 @@ function FileDropzone({
   files,
   error,
   disabled,
+  compact,
+  orderPrefix,
   onAdd,
   onRemove,
 }: {
@@ -49,6 +52,8 @@ function FileDropzone({
   files: File[];
   error?: string;
   disabled?: boolean;
+  compact?: boolean;
+  orderPrefix?: string;
   // eslint-disable-next-line no-unused-vars
   onAdd: (files: File[]) => void;
   // eslint-disable-next-line no-unused-vars
@@ -77,12 +82,12 @@ function FileDropzone({
         role="button"
         tabIndex={disabled ? -1 : 0}
         w="full"
-        minH="150px"
+        minH={compact ? "84px" : "150px"}
         border="1px dashed"
         borderColor={dropBorderColor}
         borderRadius="10px"
         bg={files.length ? "primary.50" : "workbench.paper"}
-        p={4}
+        p={compact ? 3 : 4}
         textAlign="center"
         cursor={disabled ? "not-allowed" : "pointer"}
         opacity={disabled ? 0.6 : 1}
@@ -109,8 +114,8 @@ function FileDropzone({
         }}
       >
         <Flex direction="column" align="center" gap={1}>
-          <FiUploadCloud size={22} color="var(--chakra-colors-primary-500)" />
-          <Text fontWeight="600" color="primary.700" fontSize="sm">
+          <FiUploadCloud size={compact ? 18 : 22} color="var(--chakra-colors-primary-500)" />
+          <Text fontWeight="600" color="primary.700" fontSize={compact ? "xs" : "sm"}>
             {title}
           </Text>
           <Text fontSize="xs" color="neutral.400">
@@ -132,6 +137,24 @@ function FileDropzone({
               px={2.5}
               py={1.5}
             >
+              {orderPrefix && (
+                <Text
+                  as="span"
+                  fontSize="10px"
+                  fontWeight="700"
+                  px={1.5}
+                  py="1px"
+                  borderRadius="full"
+                  bg="gold.50"
+                  color="gold.700"
+                  border="1px solid"
+                  borderColor="gold.200"
+                  flexShrink={0}
+                  style={{ fontVariantNumeric: "tabular-nums" }}
+                >
+                  {orderPrefix} {i + 1}
+                </Text>
+              )}
               <FiFile size={13} color="var(--chakra-colors-primary-500)" />
               <Text fontSize="xs" flex={1} noOfLines={1} title={f.name}>
                 {f.name}
@@ -174,6 +197,7 @@ export default function CreateAuditModal({
 
   const [name, setName] = useState("");
   const [tenderFiles, setTenderFiles] = useState<File[]>([]);
+  const [tenderAddendumFiles, setTenderAddendumFiles] = useState<File[]>([]);
   const [bidFiles, setBidFiles] = useState<File[]>([]);
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -181,6 +205,7 @@ export default function CreateAuditModal({
   const reset = useCallback(() => {
     setName("");
     setTenderFiles([]);
+    setTenderAddendumFiles([]);
     setBidFiles([]);
     setIsAnonymous(false);
     setSubmitted(false);
@@ -200,6 +225,9 @@ export default function CreateAuditModal({
     if (name.trim()) formData.append("name", name.trim());
     formData.append("is_anonymous", isAnonymous ? "true" : "false");
     tenderFiles.forEach((f) => formData.append("tender_files", f));
+    tenderAddendumFiles.forEach((f) =>
+      formData.append("tender_addendum_files", f),
+    );
     bidFiles.forEach((f) => formData.append("bid_files", f));
     try {
       const res = await fetchCreate({ data: formData });
@@ -215,6 +243,7 @@ export default function CreateAuditModal({
     }
   }, [
     tenderFiles,
+    tenderAddendumFiles,
     bidFiles,
     name,
     isAnonymous,
@@ -305,7 +334,7 @@ export default function CreateAuditModal({
             <Box flex={1} minW={0}>
               <FileDropzone
                 title="招标文件"
-                hint="点击选择 PDF、DOC 或 DOCX，可添加补遗文件"
+                hint="点击选择主招标 PDF、DOC 或 DOCX"
                 files={tenderFiles}
                 error={
                   submitted && !tenderFiles.length
@@ -335,6 +364,39 @@ export default function CreateAuditModal({
               />
             </Box>
           </Flex>
+          <Box mt={4}>
+            <Flex align="center" justify="space-between" mb={1.5} gap={2} flexWrap="wrap">
+              <Text fontSize="sm" fontWeight="600" color="workbench.text">
+                招标澄清 / 补遗文件{" "}
+                <Text as="span" fontWeight="400" color="neutral.500">
+                  （可选）
+                </Text>
+              </Text>
+              <Text fontSize="11px" color="neutral.500">
+                按上传先后顺序高优覆盖原招标基准（预算、最高限价、工期等）
+              </Text>
+            </Flex>
+            <FileDropzone
+              title={
+                tenderAddendumFiles.length > 0
+                  ? `已添加 ${tenderAddendumFiles.length} 份澄清 / 补遗文件（点击继续追加）`
+                  : "上传招标澄清、答疑或补遗公告"
+              }
+              hint="支持多份 PDF、DOC 或 DOCX，后上传的补遗优先级更高"
+              files={tenderAddendumFiles}
+              disabled={createLoading}
+              compact
+              orderPrefix="补遗"
+              onAdd={(fs) =>
+                setTenderAddendumFiles((prev) => [...prev, ...fs])
+              }
+              onRemove={(i) =>
+                setTenderAddendumFiles((prev) =>
+                  prev.filter((_, idx) => idx !== i),
+                )
+              }
+            />
+          </Box>
           <FormControl mt={5}>
             <Flex
               align="center"

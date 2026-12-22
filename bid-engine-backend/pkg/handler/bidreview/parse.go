@@ -35,11 +35,19 @@ type parsedBlock struct {
 	PageNo    int
 	Type      string
 	Content   string
+	TableJSON string
 	Left      float64
 	Top       float64
 	Width     float64
 	Height    float64
 	SortOrder int32
+}
+
+// StructuredTablePayload 持久化在 bid_review_v2_document_block.table_json 中的结构化表格网格。
+type StructuredTablePayload struct {
+	PageNo  int        `json:"page_no"`
+	Headers []string   `json:"headers"`
+	Rows    [][]string `json:"rows"`
 }
 
 type parsedPage struct {
@@ -188,7 +196,7 @@ func (s *svcImpl) parseLocalDoc(ctx context.Context, t *parseTarget, localPath s
 			}
 		}
 		if t.IncludeTables {
-			appendTenderTables(doc, parsed.Tables)
+			appendParsedTables(doc, parsed.Tables)
 		}
 		// 页眉/页脚/水印等 furniture 文本单独落块（暗标版式检查需要）
 		for _, item := range parsed.Texts {
@@ -263,7 +271,7 @@ func buildDocumentPayload(projectID, fileID int64, doc *parsedDoc, chunkChars, o
 		for _, b := range p.Blocks {
 			payload.Blocks = append(payload.Blocks, &model.BidReviewV2DocumentBlock{
 				ProjectID: projectID, FileID: fileID, PageNo: int32(b.PageNo), BlockType: b.Type,
-				Content: b.Content, BBoxLeft: b.Left, BBoxTop: b.Top, BBoxWidth: b.Width, BBoxHeight: b.Height,
+				Content: b.Content, TableJSON: b.TableJSON, BBoxLeft: b.Left, BBoxTop: b.Top, BBoxWidth: b.Width, BBoxHeight: b.Height,
 				SortOrder: b.SortOrder,
 			})
 		}
