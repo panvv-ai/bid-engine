@@ -29,7 +29,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="PolyForm Noncommercial 1.0.0"></a>
 </p>
 
-![Tender analysis demo: jump directly from extracted fields to PDF source evidence](./images/readme/demo-analysis-evidence.gif)
+![BidEngine product tour: Tender Intelligence, Bid Evaluation & Q&A, Tender Analysis, Bid Generation, Bid Review, Material Library, and System Settings](./images/readme/demo-bidengine-overview.gif)
 
 BidEngine connects the fragmented work of tender discovery, pre-bid Go/No-Go evaluation and Q&A, document analysis, agent-driven bid drafting, compliance review, and enterprise knowledge reuse into one traceable workflow.
 
@@ -46,7 +46,7 @@ The Chinese [README](./README.md) is the canonical version. This English documen
 - **Connected workflow**: Intelligence, evaluation, analysis, drafting, review, and materials share context continuously without repeated uploads or manual copying.
 - **Agent orchestration**: LangGraph and `pgvector` hybrid retrieval power bid evaluation, chapter drafting, and deep compliance review with multi-step evidence gathering, human-in-the-loop approval, and checkpoint recovery.
 - **Verifiable output**: Fields, clauses, risks, Q&A citations, and review findings retain page-level source evidence linked straight to the original PDF.
-- **Reusable knowledge**: Qualifications, project experience, templates, and images are automatically indexed for hybrid search alongside persistent no-bid redline memory and review rules.
+- **Reusable knowledge**: Qualifications, project experience, key personnel, products & IP, and bid templates are automatically indexed for hybrid search alongside persistent no-bid redline memory and review rules.
 - **Deployment and model control**: The full stack runs locally via Docker, with OpenAI-compatible Chat and Embedding endpoints configurable per module.
 
 ---
@@ -55,14 +55,14 @@ The Chinese [README](./README.md) is the canonical version. This English documen
 
 | Module | Problem | Key Capabilities & Outcome |
 |---|---|---|
-| BidEngine Cockpit | Progress and risks are scattered across parallel projects | Live queue status, risk alerts, lifecycle shortcuts, and bid funnel |
-| Tender Intelligence | Opportunities are scattered across many sources | Multi-source collection, semantic subscriptions, alerts, and embedded pre-bid evaluation |
+| BidEngine Cockpit | Progress and risks are scattered across parallel projects | Live queue status, risk alerts, six lifecycle shortcuts, and bid funnel |
+| Tender Intelligence | Opportunities are scattered across many sources | Multi-source collection, multi-facet filters, semantic alerts, and embedded pre-bid copilot |
 | Bid Evaluation & Q&A | Pre-bid feasibility is hard to judge and Q&A lacks citations | Go/No-Go assessment, material gap checks, redline memory, and cited Q&A |
-| Tender Analysis | Long documents are difficult to inspect thoroughly | Structured extraction, block-level vector indexing, PDF evidence sync, and built-in Q&A assistant |
-| Bid Generation | Writing from scratch is slow and cross-chapter consistency is hard | LangGraph chapter graphs, guided drafting, blind-bid mode, quality verification, and export |
-| Bid Review | Manual requirement-by-requirement checks miss issues | LangGraph deep-check agents, bid-page hybrid search, human-in-the-loop rechecks, and remediation |
-| Material Library | Enterprise evidence is fragmented and hard for AI to retrieve | Qualifications, experience, templates, images, OCR tagging, and `pgvector` hybrid indexing |
-| Operations & Collaboration | Models, roles, sources, and AI tracing need governance | Per-module LLM config, failover, Feishu integration, and optional Langfuse tracing |
+| Tender Analysis | Long documents are difficult to inspect thoroughly | Structured extraction, PDF evidence sync, blueprint planning, and built-in Q&A assistant |
+| Bid Generation | Writing from scratch is slow and cross-chapter consistency is hard | Chat outline assistant, LangGraph chapter graphs, four length tiers, blind-bid mode, and pre-export material checks |
+| Bid Review | Manual requirement-by-requirement checks miss issues | Five-dimension deep review, full-book consistency & arithmetic checks, dual-pane PDF view, and remediation |
+| Material Library | Enterprise evidence is fragmented and hard for AI to retrieve | Unified asset center (qualifications, experience, personnel, products/IP, templates), expiry filters, OCR auto-fill, and `pgvector` hybrid indexing |
+| System Settings | Models, roles, sources, and collaboration need governance | Separate Chat & Embedding LLM config, automatic failover, source governance, Feishu binding, and optional Langfuse tracing |
 
 > Screenshots are for product illustration. Sensitive business content has been redacted or comes from public procurement notices.
 
@@ -70,22 +70,36 @@ The Chinese [README](./README.md) is the canonical version. This English documen
 
 Monitor active bidding work from a single command center without jumping across modules.
 
-- Displays running queues, pending/risk items, monthly progress, and unread tender alerts at a glance, with day/7-day/month/year filters.
+- Displays running queues, pending/risk items, period progress, and unread tender alerts at a glance, with day/7-day/month/year filters.
 - Provides six lifecycle cards showing live counts and one-click entry to each workspace.
-- Lists recent work across modules with failed and action-required tasks pinned to the top, paired with activity trend charts and an end-to-end bid conversion funnel.
+- Lists recent work across modules with incomplete, running, and failed tasks pinned to the top, paired with activity trend charts and an end-to-end bid conversion funnel.
 
-![BidEngine Cockpit: live task status, workflow overview, and bid funnel](./images/readme/hero-workbench.png)
+<table>
+  <tr>
+    <td width="50%"><img src="./images/readme/cockpit-1.png" alt="BidEngine Cockpit: live queue status, lifecycle shortcuts, and recent work" /><br /><sub>Live queue status, six lifecycle modules, and recent work</sub></td>
+    <td width="50%"><img src="./images/readme/cockpit-2.png" alt="BidEngine Cockpit: activity trend chart and bid conversion funnel" /><br /><sub>Recent activity trend chart and end-to-end bid funnel</sub></td>
+  </tr>
+</table>
 
 ### Tender Intelligence
 
 Replace manual browsing with continuous opportunity discovery and inline pre-bid screening.
 
-- Collect public tender notices from multiple sources and filter by keyword, region, industry, budget, and publication date.
-- Describe subscription criteria in natural language and receive in-app alerts, with optional Feishu push delivery.
-- Run Go/No-Go pre-bid evaluation directly inside the notice detail page before handing the project off to Tender Analysis.
+- Collect public tender notices from multiple sources and filter by keyword, region, notice type, source site, collection time, publication date, budget range, multi-select industries, and favorites.
+- Define subscription criteria to continuously match incoming notices and receive in-app unread alerts, with optional Feishu push delivery.
+- Use the embedded **Pre-bid Evaluation & Q&A Copilot** inside the notice detail page to run one-click Go/No-Go screening, check qualification expiry and contract thresholds, and hand off to Tender Analysis.
 - Manage collection sources, inspect runs, retry failures, and trigger manual collection.
 
-![Tender Intelligence: notice filtering and subscriptions](./images/readme/feature-intel.png)
+<table>
+  <tr>
+    <td width="50%"><img src="./images/readme/intelligence-station-1.png" alt="Tender Intelligence: multi-source public tender notice feed" /><br /><sub>Intelligence hall: multi-source notice cards with industry and budget tags</sub></td>
+    <td width="50%"><img src="./images/readme/intelligence-station-2.png" alt="Tender Intelligence: multi-dimensional filter panel" /><br /><sub>Multi-facet filtering by region, notice type, budget range, and industries</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./images/readme/intelligence-station-3.png" alt="Tender Intelligence: subscriptions and hit alerts" /><br /><sub>Subscriptions and alerts: custom criteria and hit tracking</sub></td>
+    <td width="50%"><img src="./images/readme/bid-intelligence-detail-1.png" alt="Tender Intelligence: notice detail with embedded pre-bid Go/No-Go copilot" /><br /><sub>Notice detail: embedded pre-bid copilot for one-click Go/No-Go screening</sub></td>
+  </tr>
+</table>
 
 ### Bid Evaluation & Q&A
 
@@ -93,70 +107,104 @@ Before investing effort in drafting, run pre-bid Go/No-Go assessments, enterpris
 
 - Works across three scopes—the global evaluation workbench, embedded inside tender notices, and as a drawer inside tender analysis—with unified multi-turn session history.
 - **Pre-bid Go/No-Go evaluation**: Cross-checks eligibility thresholds, contract values, budget, and risks against your material library to flag expired certificates and experience gaps in a structured comparison table.
-- **Long-term redline memory**: Persists cross-project no-bid redlines and review preferences in LangGraph Store and automatically warns during future evaluations.
+- **Long-term redline memory**: Persists cross-project no-bid redlines and review preferences (such as financing caps or minimum budgets) in LangGraph Store and automatically warns during future evaluations.
 - **Human-in-the-loop actions**: Pauses for explicit confirmation before executing write actions such as adding watch items, starting tender analysis, or creating a bid project from an outline.
 
-![Bid Evaluation & Q&A: pre-bid feasibility assessment and material inventory](./images/readme/feature-bid-ask.png)
+<table>
+  <tr>
+    <td width="50%"><img src="./images/readme/bid-ask-1.png" alt="Bid Evaluation & Q&A: pre-bid Go/No-Go report and session management" /><br /><sub>Global workbench: multi-scope sessions and structured Go/No-Go report</sub></td>
+    <td width="50%"><img src="./images/readme/bid-intelligence-detail-2.png" alt="Bid Evaluation & Q&A: persistent no-bid redline and preference memory" /><br /><sub>Long-term no-bid redlines and preference memory for automatic warnings</sub></td>
+  </tr>
+</table>
 
-### Tender Document Analysis
+### Tender Analysis
 
 Upload a PDF, DOC, or DOCX to produce verifiable structured data and automatically build block-level hybrid indexes for deep follow-up Q&A.
 
-- Pipeline covers normalization, chapter detection, field extraction, clause extraction, risk assessment, bid outline generation, and summarization, preserving source page numbers, coordinates, and multiple evidence links.
-- Supports multi-value fields, cross-page tables, warning resolution, custom focus areas, pause, stage retries, and direct bid project creation from an approved outline.
+- Pipeline covers normalization, chapter detection, field extraction, clause extraction, risk assessment, bid blueprint planning, and summarization, preserving source page numbers, coordinates, and multiple evidence links with whole-table binding and drag-to-bind selection.
+- Supports multi-value fields, cross-page tables, warning resolution, custom focus areas, pause, and stage retries, with workspace cards summarizing page coverage, fields, clauses, evidence, tables, and alerts.
+- **Bid blueprint planning & outline assistant**: Uses LangGraph multi-step planning to check scoring-criteria coverage, mandatory items, original-format template attachment, and material readiness (ready vs. missing), with conversational outline refinement and one-click handoff to Bid Generation.
 - **Built-in document Q&A assistant**: Open the side drawer inside any analysis project to sync `idx_tender_blocks` and run multi-step agent searches over scoring tables, payment milestones, and disqualification clauses, with clickable page citations linked to the PDF viewer.
+
+![Tender Analysis: structured fields, AI interpretation, and linked PDF source evidence](./images/readme/bid-analysis-3.png)
 
 <table>
   <tr>
-    <td width="50%"><img src="./images/readme/feature-analysis.png" alt="Tender analysis: structured fields linked to PDF source evidence" /><br /><sub>Structured fields linked to PDF source evidence</sub></td>
-    <td width="50%"><img src="./images/readme/feature-analysis-qa.png" alt="Tender analysis: side drawer Q&A and multi-step evidence assistant" /><br /><sub>Built-in Q&A assistant with multi-step retrieval</sub></td>
+    <td width="50%"><img src="./images/readme/bid-analysis-1.png" alt="Tender Analysis workbench: full-page coverage and extraction metrics" /><br /><sub>Workbench: full-page coverage and field/clause/table metrics</sub></td>
+    <td width="50%"><img src="./images/readme/bid-analysis-2.png" alt="Tender Analysis overview: AI summary and key facts" /><br /><sub>Analysis overview: AI tender summary and extracted key points</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./images/readme/bid-analysis-4.png" alt="Tender Analysis: bid blueprint planning and conversational outline assistant" /><br /><sub>Bid blueprint: scoring coverage, material pre-check, and outline assistant</sub></td>
+    <td width="50%"><img src="./images/readme/bid-analysis-5.png" alt="Tender Analysis: side drawer Q&A and multi-step evidence retrieval" /><br /><sub>Built-in Q&A drawer: multi-step search over scoring tables and redline clauses</sub></td>
   </tr>
 </table>
 
-### Bid Document Generation
+### Bid Generation
 
 Powered by LangGraph parent and chapter subgraphs, bid drafting evolves from raw text generation into an evidence-backed writing workflow.
 
-- Create a blank bid, generate from a tender document, or start from a template; edit, reorder, review outline nodes, or sync headings back from the document.
-- **Flexible agent drafting**: Generate full documents, draft or rewrite individual chapters, choose among Concise (3k+), Standard (5k+), and Detailed (8k+) length tiers, and toggle **guided confirmation** or **blind-bid mode** on demand.
-- **Transparent evidence & quality checks**: Automatically retrieves tender clauses and enterprise materials during drafting, displays live AI reasoning and evidence steps, and checks blind-bid compliance, factual grounding, scoring coverage, and cross-chapter consistency.
-- Includes TipTap rich-text editing, selection AI rewrite, one-click review project creation, and DOCX/PDF export with page-number pagination pass.
+- Create a blank bid, generate from Tender Analysis, or start from a template; includes a **conversational outline assistant** to plan and iterate commercial bid outlines from scratch via multi-turn chat, with industry quick-starts and heading sync.
+- **Flexible agent drafting**: Generate full documents, draft or rewrite individual chapters, choose among four length tiers—**Quick Draft (5k+)**, **Concise (8k+)**, **Standard (20k+)**, and **Detailed (40k+)**—and toggle **guided confirmation** or **blind-bid mode** on demand.
+- **Transparent evidence & quality checks**: Automatically retrieves tender clauses and enterprise materials during drafting, displays live AI reasoning and evidence steps, and verifies blind-bid compliance, factual grounding, scoring coverage, and cross-chapter consistency.
+- **Pre-export readiness check & export**: Includes TipTap rich-text editing, selection AI rewrite, one-click Bid Review creation, and paginated DOCX/PDF export, with pre-export missing-material placeholder detection to locate gaps or keep visible placeholders in exported files.
 
 <table>
   <tr>
-    <td width="50%"><img src="./images/readme/feature-file-gen.png" alt="Bid generation: outline, editor, and chapter materials" /><br /><sub>Outline editing, rich-text editor, and chapter materials</sub></td>
-    <td width="50%"><img src="./images/readme/feature-file-gen-res.png" alt="Bid generation: AI evidence verification and drafting controls" /><br /><sub>AI evidence verification, length tiers, and blind-bid controls</sub></td>
+    <td width="50%"><img src="./images/readme/bid-gen-1.png" alt="Bid Generation workbench: project cards and chapter progress" /><br /><sub>Workbench: multi-source bid projects and chapter progress tracking</sub></td>
+    <td width="50%"><img src="./images/readme/bid-gen-2.png" alt="Bid Generation: outline blueprint confirmation with conversational outline assistant" /><br /><sub>Outline confirmation: plan commercial bid structure from scratch via chat</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./images/readme/bid-gen-3.png" alt="Bid Generation: AI reasoning trace, length tiers, and drafting control panel" /><br /><sub>Bid editor: AI evidence trace, four length tiers, and drafting controls</sub></td>
+    <td width="50%"><img src="./images/readme/bid-gen-4.png" alt="Bid Generation: pre-export missing-material placeholder guard" /><br /><sub>Pre-export check: detect missing material placeholders before export</sub></td>
   </tr>
 </table>
 
-### Bid Document Review
+### Bid Review
 
 Bring requirements, responses, enterprise materials, and remediation into one workflow powered by LangGraph batch and per-item deep-check agents.
 
-- Upload tender and bid files, attach an existing analysis project, or launch directly from a generated bid; automatically builds page-level hybrid indexes (`idx_bid_pages`) for bid documents.
-- Generates structured checklists across compliance, completeness, and competitiveness, cross-checking bid pages, citations, and enterprise material facts.
-- Supports human-in-the-loop hints and rechecks, confirmation, rejection, source-page jumping, owner assignment, reusable enterprise review rules, and multi-sheet Excel export.
+- Upload tender and bid files, attach an existing analysis project, or launch directly from Bid Generation; automatically builds page-level hybrid indexes (`idx_bid_pages`) and displays 8-stage execution progress and timings.
+- **Five-dimension deep review & full-book consistency**: Evaluates **Compliance, Consistency, Completeness, Competitiveness, and Formatting**, supports a **blind-bid review** toggle, and builds a full-book fact ledger to catch cross-page contradictions, stray text from other projects, and arithmetic discrepancies.
+- **Dual-pane source sync & human-in-the-loop remediation**: Synchronizes tender and bid PDF viewers side by side, categorizes disqualification blockers, point deductions, and remediation items, and supports human hints, confirmation, rejection, notes, and single-item rechecks.
+- Maintain a reusable enterprise review rule library and export findings as multi-sheet Excel reports.
 
-![Bid review: checklist compared with the bid document](./images/readme/feature-audit.png)
+![Bid Review: five-dimension checklist, stage progress board, and dual-pane tender/bid PDF comparison](./images/readme/bid-review-2.png)
+
+<table>
+  <tr>
+    <td width="50%"><img src="./images/readme/bid-review-1.png" alt="Bid Review workbench: risk breakdown, sealing advice, and rule library" /><br /><sub>Workbench: risk severity summary, sealing recommendation, and rule library</sub></td>
+    <td width="50%"><img src="./images/readme/bid-review-3.png" alt="Bid Review detail: full-book consistency ledger and human-in-the-loop sign-off" /><br /><sub>Check item detail: full-book fact consistency verification and manual review</sub></td>
+  </tr>
+</table>
 
 ### Material Library
 
-Turn scattered enterprise records into a searchable, AI-ready bidding asset library.
+Turn scattered enterprise records into a unified, AI-ready bidding asset center.
 
-- Organize qualifications, project experience, templates, and images with upload, preview, download, reorder, move, and edit actions.
-- Review, confirm, or retry automatic tags, image descriptions, and OCR results.
-- **Hybrid vector indexing**: Automatically syncs materials into `agent-postgres` (`pgvector` semantic + keyword hybrid search) with one-click rebuild, powering pre-bid eligibility checks, bid drafting citations, and compliance cross-verification.
+- Manage five structured asset categories—**Enterprise Qualifications, Project Experience, Key Personnel, Products & IP, and Bid Templates**—with validity filters (valid, expiring within 30 days, expired) alongside upload, preview, download, and editing.
+- Upload certificates, software copyrights, patents, test reports, or scanned proofs for automatic tagging, image captioning, and OCR extraction that auto-fills structured attributes (brand, model/version, registration number, issuer, expiry date, and search tags).
+- **Hybrid vector indexing**: Automatically syncs materials into `agent-postgres` (`pgvector` semantic + keyword hybrid search), displays live vector index readiness with one-click rebuild, and powers pre-bid checks, blueprint pre-checks, drafting citations, and compliance cross-verification.
 
-![Material library: qualifications and parsed content](./images/readme/feature-material.png)
+<table>
+  <tr>
+    <td width="50%"><img src="./images/readme/material-repo-1.png" alt="Material Library: enterprise qualifications, validity filters, and vector index status" /><br /><sub>Unified asset center: qualifications, expiry filters, and vector index readiness</sub></td>
+    <td width="50%"><img src="./images/readme/material-repo-2.png" alt="Material Library: add product and IP with automatic OCR attribute extraction" /><br /><sub>Add Products & IP: upload proof files for automatic OCR structured auto-fill</sub></td>
+  </tr>
+</table>
 
-### System Management and Collaboration
+### System Settings
 
-- Configure OpenAI-compatible Chat and Embedding providers per business module (Base URL, API key, model ID, response type) with connectivity testing.
-- Maintain platform-level fallback models with ordering and automatic failover for background tasks.
-- Manage companies, users, roles, tender sources, collection runs, subscription matching, Feishu sign-in/alerts, and screenshot-based feedback.
+- **Personal and system-level LLM governance**: Separate personal **Model Configuration** from platform-level **System Model Configuration**, configuring OpenAI-compatible **Chat** and **Embedding** models independently with connectivity testing, priority ordering, and automatic failover for background jobs.
+- **Organization and source administration**: Manage companies, users, system roles, tender collection sources, runs, and subscription matching tasks.
+- **Profile and Feishu collaboration**: Edit user profiles, generate one-click binding codes to link Feishu accounts for QR sign-in and tender alerts, and submit screenshot-backed issue feedback.
 - Protect OpenAPI endpoints with an independent token (disabled by default); optionally connect Langfuse to trace LangGraph node execution and prompts.
 
-![Model configuration: per-module LLM settings](./images/readme/feature-system.png)
+<table>
+  <tr>
+    <td width="50%"><img src="./images/readme/system-config-1.png" alt="System Settings: Chat and Embedding model configuration with automatic failover" /><br /><sub>System model configuration: separate Chat & Embedding models with failover</sub></td>
+    <td width="50%"><img src="./images/readme/user-info-edit.png" alt="System Settings: user profile editing and Feishu account binding" /><br /><sub>Profile & Feishu integration: edit user profile and bind Feishu with one-click code</sub></td>
+  </tr>
+</table>
 
 ---
 
@@ -220,7 +268,7 @@ Open `http://localhost:8080/signin` (frontend `8080`, backend `8081`).
 ### 4. Sign Up and Configure an LLM
 
 1. Register your first account and company on the sign-up page (no SMS gateway is needed locally; the verification code is shown in the page toast or API `debugCode`).
-2. Open **System Management > Model Configuration**, enter an OpenAI-compatible provider (Base URL, API key, model ID), click **Test Connection**, and save.
+2. Open **System Settings > Model Configuration**, enter an OpenAI-compatible provider (Base URL, API key, model ID), click **Test Connection**, and save.
 
 ### Additional Notes
 
@@ -310,7 +358,7 @@ pytest
 
 - The project currently targets local development and test environments. Internet-facing production deployments require HTTPS, a reverse proxy, backups, monitoring, and secret management.
 - The repository ships the schema only. It does not include demo users or business data.
-- Some capabilities, including the material product library, are still under development. Features marked as planned or in progress in the UI are not finished product commitments.
+- Some advanced capabilities are still evolving. Features marked as planned or in progress in the UI are not finished product commitments.
 - AI-generated analysis, compliance findings, risk assessments, and bid content are advisory. Qualified personnel must verify all output before submission.
 - Tender intelligence comes from public websites. Always verify against the official announcement and source tender documents before bidding.
 
