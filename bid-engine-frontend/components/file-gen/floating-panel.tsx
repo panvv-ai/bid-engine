@@ -125,11 +125,12 @@ type Props = {
 const DOCX_COLOR = "#2B579A";
 const PDF_COLOR = "#E0403C";
 
-// 篇幅档位：口径为全篇字数下限，同时作用于整篇生成与按章节生成
+// 篇幅档位：口径为全篇商业标书字数下限，同时作用于整篇生成与按章节生成
 const LENGTH_OPTIONS = [
-  { key: "concise", label: "精简", desc: "3000 字+" },
-  { key: "standard", label: "标准", desc: "5000 字+" },
-  { key: "detailed", label: "详细", desc: "8000 字+" },
+  { key: "draft", label: "快速草稿", desc: "5,000 字+" },
+  { key: "concise", label: "精简", desc: "8,000 字+" },
+  { key: "standard", label: "标准", desc: "20,000 字+" },
+  { key: "detailed", label: "详细", desc: "40,000 字+" },
 ];
 
 const SCOPE_OPTIONS: Array<{ key: PanelGenScope; label: string }> = [
@@ -825,7 +826,13 @@ export default function FloatingPanel(props: Props) {
           {/* ===== Step 2: 篇幅档位（整篇展示字数下限，按章仅展示档位名） ===== */}
           <Box>
             <StepHeading step="2" title="篇幅档位" />
-            <Flex gap={1.5} role="radiogroup" aria-label="篇幅档位">
+            <Box
+              display="grid"
+              gridTemplateColumns="repeat(2, minmax(0, 1fr))"
+              gap={1.5}
+              role="radiogroup"
+              aria-label="篇幅档位"
+            >
               {LENGTH_OPTIONS.map((opt) => {
                 const selected = length === opt.key;
                 const showWordHint = genScope === "full";
@@ -833,7 +840,7 @@ export default function FloatingPanel(props: Props) {
                   <Button
                     key={opt.key}
                     size="sm"
-                    flex="1"
+                    w="full"
                     h={showWordHint ? "auto" : "34px"}
                     py={showWordHint ? 1.5 : 0}
                     role="radio"
@@ -843,6 +850,7 @@ export default function FloatingPanel(props: Props) {
                     color={selected ? "white" : "gray.700"}
                     borderColor={selected ? "primary.600" : "primary.200"}
                     borderRadius="lg"
+                    whiteSpace="nowrap"
                     isDisabled={generating}
                     _hover={{ opacity: 0.92 }}
                     _focusVisible={{
@@ -869,7 +877,7 @@ export default function FloatingPanel(props: Props) {
                   </Button>
                 );
               })}
-            </Flex>
+            </Box>
           </Box>
 
           {/* ===== Step 3: 精写确认与暗标模式开关 ===== */}

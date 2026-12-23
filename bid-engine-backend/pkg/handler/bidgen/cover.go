@@ -19,6 +19,8 @@ type bidCoverData struct {
 	LotLabel      string `json:"lotLabel"`
 	TendererName  string `json:"tendererName"`
 	BidderName    string `json:"bidderName"`
+	CopyType      string `json:"copyType,omitempty"`
+	VolumeLabel   string `json:"volumeLabel,omitempty"`
 	Date          string `json:"date"`
 }
 
@@ -30,6 +32,7 @@ func (s *svcImpl) buildCoverData(c *gin.Context, proj *model.BidGenProject) *bid
 	cover := &bidCoverData{
 		DocTitle:    "投 标 文 件",
 		ProjectName: strings.TrimSpace(proj.Name),
+		CopyType:    "正本",
 		Date:        formatCoverDate(time.Now()),
 	}
 	if facts := s.coverFacts(c, proj); len(facts) > 0 {

@@ -67,7 +67,7 @@ class MaterialNeed(TypedDict, total=False):
     need_id: str
     need_key: str
     name: str
-    material_type: Literal["qualification", "performance", "template", ""]
+    material_type: Literal["qualification", "performance", "personnel", "product", "template", ""]
     reason: str
     necessity: Literal["required", "recommended"]
     need_image: bool

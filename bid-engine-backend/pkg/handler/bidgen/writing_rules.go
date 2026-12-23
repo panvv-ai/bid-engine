@@ -10,27 +10,33 @@ import (
 	"bid-engine/pkg/service/biddoc"
 )
 
-// 篇幅档位（与前端三档一一对应）→ 全篇最低字数。
-// 标书是详实的正式文书，字数下限以“全篇”为口径，不再使用相对比例。
+// 篇幅档位（与前端四档一一对应）→ 全篇最低字数。
+// 面向真实商业标书体量，同时保留“快速草稿”档位便于日常试写与快速出稿。
 const (
-	minWordsConcise  = 3000
-	minWordsStandard = 5000
-	minWordsDetailed = 8000
+	minWordsDraft    = 5000
+	minWordsConcise  = 8000
+	minWordsStandard = 20000
+	minWordsDetailed = 40000
 )
 
 // 章节字数分配边界
 const (
 	minChapterWords = 300
-	maxChapterWords = 2500
+	maxChapterWords = 4500
 	// 单章硬上限：当叶子章节过少、按常规上限无法满足全篇下限时放宽到该值
-	hardMaxChapterWords = 6000
+	hardMaxChapterWords = 9000
 	// 父章节（含子章节）只写承上启下的章节概述
 	overviewChapterWords = 300
+	// 固定格式函件类（投标函/授权书/声明函）与证明类章节保持精炼，不随总字数暴涨
+	formatFormFixedWords = 350
+	proofFixedWords      = 450
 )
 
 // fullDocMinWords 档位对应的全篇最低字数。
 func fullDocMinWords(length string) int {
 	switch length {
+	case LengthDraft:
+		return minWordsDraft
 	case LengthConcise:
 		return minWordsConcise
 	case LengthDetailed:
@@ -40,16 +46,18 @@ func fullDocMinWords(length string) int {
 	}
 }
 
-// docAllocationBaseWords 用于分摊到章节的全篇目标总量：下限 × 1.15 后向上取整到百位，
+// docAllocationBaseWords 用于分摊到章节的全篇目标总量：下限 × 1.12 后向上取整到百位，
 // 留出余量避免实际产出刚好卡在下限之下。
 func docAllocationBaseWords(length string) int {
-	raw := float64(fullDocMinWords(length)) * 1.15
+	raw := float64(fullDocMinWords(length)) * 1.12
 	return int(math.Ceil(raw/100.0)) * 100
 }
 
 // lengthTierLabel 篇幅档位的中文说明（写入 prompt 的绝对字数口径）。
 func lengthTierLabel(length string) string {
 	switch length {
+	case LengthDraft:
+		return fmt.Sprintf("快速草稿（全篇不少于 %d 字）", minWordsDraft)
 	case LengthConcise:
 		return fmt.Sprintf("精简（全篇不少于 %d 字）", minWordsConcise)
 	case LengthDetailed:
@@ -59,10 +67,20 @@ func lengthTierLabel(length string) string {
 	}
 }
 
-// allocateChapterWords 按章节树把全篇目标总量确定性地分摊到各章节。
-// 父章节只写承上启下概述，取固定字数；叶子章节按层级权重分配，
-// 必交材料类叶子（IsRequiredFile）加权，因为需要逐项举证。
+// allocateChapterWords 按章节树把全篇目标总量确定性地分摊到各章节（无富规格时的兼容入口）。
 func allocateChapterWords(nodes []*model.BidGenOutline, length string) map[int64]int {
+	return allocateChapterWordsWithSpecs(nodes, nil, length)
+}
+
+// allocateChapterWordsWithSpecs 结合标书蓝图章节角色（chapter_type）与评分分值权重（score_weight）分配篇幅：
+//   - 父章节（含子章节）：固定 300 字承上启下概述；
+//   - 固定格式函件（format_form）与资质/业绩证明类（qualification_proof / performance_proof）：固定精炼字数，不参与长篇幅摊派；
+//   - 方案论述与偏离类叶节点：按“层级基础权重 + 评分分值权重”动态分摊，高分技术方案重点倾斜。
+func allocateChapterWordsWithSpecs(
+	nodes []*model.BidGenOutline,
+	specByOutlineID map[int64]*model.BidGenOutlineSpec,
+	length string,
+) map[int64]int {
 	result := make(map[int64]int)
 	ordered, err := biddoc.OrderOutlineTree(nodes)
 	if err != nil || len(ordered) == 0 {
@@ -77,15 +95,27 @@ func allocateChapterWords(nodes []*model.BidGenOutline, length string) map[int64
 	}
 
 	var leaves []*model.BidGenOutline
-	parentWords := 0
+	fixedWords := 0
 	for _, node := range ordered {
 		if biddoc.IsDocumentRoot(node) {
 			continue
 		}
 		if hasChild[node.ID] {
 			result[node.ID] = overviewChapterWords
-			parentWords += overviewChapterWords
+			fixedWords += overviewChapterWords
 			continue
+		}
+		if sp := specByOutlineID[node.ID]; sp != nil {
+			switch sp.ChapterType {
+			case "format_form":
+				result[node.ID] = formatFormFixedWords
+				fixedWords += formatFormFixedWords
+				continue
+			case "qualification_proof", "performance_proof":
+				result[node.ID] = proofFixedWords
+				fixedWords += proofFixedWords
+				continue
+			}
 		}
 		leaves = append(leaves, node)
 	}
@@ -93,7 +123,7 @@ func allocateChapterWords(nodes []*model.BidGenOutline, length string) map[int64
 		return result
 	}
 
-	budget := docAllocationBaseWords(length) - parentWords
+	budget := docAllocationBaseWords(length) - fixedWords
 	if floorTotal := minChapterWords * len(leaves); budget < floorTotal {
 		budget = floorTotal
 	}
@@ -109,12 +139,11 @@ func allocateChapterWords(nodes []*model.BidGenOutline, length string) map[int64
 	weights := make([]float64, len(leaves))
 	totalWeight := 0.0
 	for i, node := range leaves {
-		weight := leafWordWeight(node)
+		weight := leafWordWeightWithSpec(node, specByOutlineID[node.ID])
 		weights[i] = weight
 		totalWeight += weight
 	}
 
-	assigned := 0
 	for i, node := range leaves {
 		words := int(math.Round(float64(budget) * weights[i] / totalWeight))
 		if words < minChapterWords {
@@ -124,30 +153,33 @@ func allocateChapterWords(nodes []*model.BidGenOutline, length string) map[int64
 			words = capWords
 		}
 		result[node.ID] = words
-		assigned += words
 	}
 
-	// 按权重分配与夹逼会引入偏差，用确定性规则收敛到目标总量：
-	// 先补齐缺口（按权重降序加字），再裁剪溢出（按权重降序减字）。
 	rebalanceChapterWords(result, leaves, weights, budget, capWords)
 	return result
 }
 
-func leafWordWeight(node *model.BidGenOutline) float64 {
+func leafWordWeightWithSpec(node *model.BidGenOutline, sp *model.BidGenOutlineSpec) float64 {
 	weight := 2.0
 	switch node.Level {
-	case 1:
-		weight = 3.0
-	case 2:
+	case 1, 2:
 		weight = 3.0
 	case 3:
 		weight = 2.0
 	case 4:
-		weight = 1.0
+		weight = 1.2
 	}
-	if node.IsRequiredFile {
-		// 必交材料/证明类章节需要逐项举证与罗列，加权
-		weight *= 1.5
+	if sp != nil {
+		if sp.ChapterType == "technical_proposal" {
+			weight *= 1.35
+		} else if sp.ChapterType == "commercial_service" || sp.ChapterType == "deviation_table" {
+			weight *= 1.1
+		}
+		// 评分分值权重直接驱动篇幅分配：占 20 分的核心章明显获得更充沛的字数预算
+		if sp.ScoreWeight > 0 {
+			weight += sp.ScoreWeight * 0.45
+		}
+		return weight
 	}
 	return weight
 }
@@ -183,6 +215,12 @@ func rebalanceChapterWords(result map[int64]int, leaves []*model.BidGenOutline, 
 			step := budget - total
 			if step > 50 {
 				step = 50
+			}
+			if remain := capWords - result[id]; step > remain {
+				step = remain
+			}
+			if step <= 0 {
+				continue
 			}
 			result[id] += step
 			total += step

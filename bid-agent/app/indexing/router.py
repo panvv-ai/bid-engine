@@ -73,7 +73,7 @@ async def delete_material_endpoint(
     request: Request,
     tenant: TenantContext = Depends(require_tenant_context),
 ) -> dict:
-    if material_type not in ("qualification", "performance", "template"):
+    if material_type not in ("qualification", "performance", "personnel", "product", "template"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="invalid material_type",

@@ -47,7 +47,15 @@ export const NAVIGATION_LIST = [
         href: "/material/performance",
       },
       {
-        label: "文档模板",
+        label: "核心人员",
+        href: "/material/personnel",
+      },
+      {
+        label: "产品与知产",
+        href: "/material/products",
+      },
+      {
+        label: "标书模板",
         href: "/material/template",
       },
     ],

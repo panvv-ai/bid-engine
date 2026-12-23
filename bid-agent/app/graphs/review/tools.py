@@ -48,10 +48,10 @@ class ReadBidPagesArgs(BaseModel):
 
 
 class SearchCompanyMaterialsArgs(BaseModel):
-    query: str = Field(description="要核验的资质名称、证书编号、业绩项目名或关键词")
+    query: str = Field(description="要核验的资质名称、证书编号、业绩项目名、核心人员职称/社保或产品设备/软著检测报告关键词")
     material_type: str = Field(
         default="",
-        description="素材类型过滤：qualification（企业资质）/ performance（企业业绩）/ template（文档模板），留空查全部",
+        description="素材类型过滤：qualification（企业资质）/ performance（企业业绩）/ personnel（核心人员）/ product（产品与知产）/ template（标书模板），留空查全部",
     )
 
 
@@ -176,7 +176,7 @@ def build_review_tools(
         material_type: str = "",
     ) -> dict[str, Any]:
         mt = (material_type or "").strip().lower()
-        if mt not in ("qualification", "performance", "template"):
+        if mt not in ("qualification", "performance", "personnel", "product", "template"):
             mt = ""
         hits = await hybrid_search_materials(
             deps.pool,

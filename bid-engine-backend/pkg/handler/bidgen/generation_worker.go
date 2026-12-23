@@ -364,7 +364,9 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 		forbiddenTerms = make([]string, 0)
 	}
 
-	wordTargets := allocateChapterWords(ordered, task.LengthTier)
+	// 一次性加载本项目大纲富规格表（无 N+1），用于差异化字数分配与写标引擎上下文注入
+	specByOutlineID := s.loadOutlineSpecMap(ctx, proj.ID)
+	wordTargets := allocateChapterWordsWithSpecs(ordered, specByOutlineID, task.LengthTier)
 	allScoring := s.loadScoringRows(ctx, proj)
 
 	// 实时消费 bid-agent SSE 事件并桥接至现有 Redis SSE 流与 MySQL 落库
@@ -691,12 +693,34 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 			})
 		}
 
-		// 一次性加载本项目大纲富规格表（无 N+1），把蓝图沉淀的章节角色、预绑评分项、原样格式模板、写作要点与素材需求无损传入写标引擎
-		specByOutlineID := map[int64]*model.BidGenOutlineSpec{}
-		var outlineSpecs []*model.BidGenOutlineSpec
-		if err := s.repo.DB().WithContext(ctx).Where("project_id=?", proj.ID).Find(&outlineSpecs).Error; err == nil {
-			for _, sp := range outlineSpecs {
-				specByOutlineID[sp.OutlineID] = sp
+		// 一次性批量查询所有目标章节绑定的招标关键条款（避免 N+1，将蓝图沉淀的 ★/▲ 必响应条款硬注入证据池）
+		clauseIDSet := make(map[int64]struct{})
+		parsedClauseIDsByNode := make(map[int64][]int64, len(targets))
+		for _, node := range targets {
+			cids := make([]int64, 0)
+			if strings.TrimSpace(node.ClauseIds) != "" {
+				_ = json.Unmarshal([]byte(node.ClauseIds), &cids)
+			}
+			parsedClauseIDsByNode[node.ID] = cids
+			for _, cid := range cids {
+				if cid > 0 {
+					clauseIDSet[cid] = struct{}{}
+				}
+			}
+		}
+		clauseByID := make(map[int64]*model.BidAnalysisV3Clause, len(clauseIDSet))
+		if len(clauseIDSet) > 0 && s.repo.DB() != nil {
+			allClauseIDs := make([]int64, 0, len(clauseIDSet))
+			for cid := range clauseIDSet {
+				allClauseIDs = append(allClauseIDs, cid)
+			}
+			var boundClauseRows []*model.BidAnalysisV3Clause
+			if err := s.repo.DB().WithContext(ctx).
+				Where("id IN ?", allClauseIDs).
+				Find(&boundClauseRows).Error; err == nil {
+				for _, cr := range boundClauseRows {
+					clauseByID[cr.ID] = cr
+				}
 			}
 		}
 
@@ -721,11 +745,19 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 			if tw <= 0 {
 				tw = minChapterWords
 			}
-			clauseIDs := make([]int64, 0)
-			if strings.TrimSpace(node.ClauseIds) != "" {
-				_ = json.Unmarshal([]byte(node.ClauseIds), &clauseIDs)
-				if clauseIDs == nil {
-					clauseIDs = make([]int64, 0)
+			clauseIDs := parsedClauseIDsByNode[node.ID]
+			if clauseIDs == nil {
+				clauseIDs = make([]int64, 0)
+			}
+			boundClauses := make([]map[string]any, 0, len(clauseIDs))
+			for _, cid := range clauseIDs {
+				if cr := clauseByID[cid]; cr != nil {
+					boundClauses = append(boundClauses, map[string]any{
+						"id":         cr.ID,
+						"title":      cr.Title,
+						"content":    truncateRunes(strings.TrimSpace(cr.Content), 1000),
+						"importance": cr.Importance,
+					})
 				}
 			}
 			children := directChildTitles(ordered, node.ID)
@@ -759,18 +791,6 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 				if strings.TrimSpace(sp.RequiredMaterialsJSON) != "" {
 					_ = json.Unmarshal([]byte(sp.RequiredMaterialsJSON), &preboundMaterials)
 				}
-				if sp.SuggestedWords > 0 && len(children) == 0 {
-					scaled := float64(sp.SuggestedWords)
-					switch task.LengthTier {
-					case LengthConcise:
-						scaled *= 0.72
-					case LengthDetailed:
-						scaled *= 1.35
-					}
-					if int(scaled) >= minChapterWords {
-						tw = int(scaled)
-					}
-				}
 			}
 
 			agentTargets = append(agentTargets, agentclient.BidGenOutlineNodeInput{
@@ -781,6 +801,7 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 				TargetWords:         tw,
 				Children:            children,
 				ClauseIDs:           clauseIDs,
+				BoundClauses:        boundClauses,
 				ExistingContent:     existingText,
 				IsRequiredFile:      node.IsRequiredFile,
 				ChapterType:         chapterType,

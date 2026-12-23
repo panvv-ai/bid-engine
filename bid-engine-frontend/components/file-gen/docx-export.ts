@@ -11,13 +11,33 @@ import {
   Paragraph,
   SectionType,
   ShadingType,
+  Table,
+  TableCell,
   TableOfContents,
+  TableRow,
   TextRun,
+  VerticalAlign,
+  WidthType,
 } from "docx";
 import { isDocumentRootOutline, type BidGenOutlineNode } from "./types";
 
 const FONT_SONG = "宋体";
 const FONT_HEI = "黑体";
+
+const COMMERCIAL_TABLE_BORDER = {
+  style: BorderStyle.SINGLE,
+  size: 4,
+  color: "BFBFBF",
+};
+
+const COMMERCIAL_TABLE_BORDERS = {
+  top: COMMERCIAL_TABLE_BORDER,
+  bottom: COMMERCIAL_TABLE_BORDER,
+  left: COMMERCIAL_TABLE_BORDER,
+  right: COMMERCIAL_TABLE_BORDER,
+  insideHorizontal: COMMERCIAL_TABLE_BORDER,
+  insideVertical: COMMERCIAL_TABLE_BORDER,
+};
 
 export type BidDocxCover = {
   docTitle?: string;
@@ -26,6 +46,9 @@ export type BidDocxCover = {
   lotLabel?: string;
   tendererName?: string;
   bidderName?: string;
+  copyType?: string;
+  volumeLabel?: string;
+  isAnonymous?: boolean;
   date?: string;
 };
 
@@ -34,6 +57,15 @@ export type BidDocxTocEntry = {
   outlineId: number;
   title: string;
   level: number;
+  page?: number;
+};
+
+export type BidDocxScoringIndexRow = {
+  scoreId: string;
+  item: string;
+  score?: string;
+  chapterTitle: string;
+  outlineId: number;
   page?: number;
 };
 
@@ -240,6 +272,49 @@ export function buildTocEntries(
   return entries;
 }
 
+/** 从大纲节点的蓝图富规格汇总《评标得分点响应导引表》数据行 */
+export function buildScoringIndexRows(
+  ordered: BidGenOutlineNode[],
+  pageMap?: Map<number, number>,
+): BidDocxScoringIndexRow[] {
+  const byScoreId = new Map<string, BidDocxScoringIndexRow>();
+  for (const node of ordered) {
+    if (isDocumentRootOutline(node)) continue;
+    const refs = node.spec?.scoringRefs;
+    if (!Array.isArray(refs) || refs.length === 0) continue;
+    for (const ref of refs) {
+      const scoreId = String(ref?.score_id ?? ref?.scoreId ?? "").trim();
+      const item = String(ref?.item ?? "").trim();
+      if (!scoreId && !item) continue;
+      const key = scoreId || `${node.id}:${item}`;
+      if (byScoreId.has(key)) continue;
+      const rawScore = ref?.score;
+      const score =
+        rawScore !== undefined && rawScore !== null && String(rawScore).trim() !== ""
+          ? String(rawScore).trim()
+          : undefined;
+      byScoreId.set(key, {
+        scoreId: scoreId || "—",
+        item: item || scoreId,
+        score,
+        chapterTitle: String(node.title || "").trim(),
+        outlineId: node.id,
+        page: pageMap?.get(node.id),
+      });
+    }
+  }
+  const rows = Array.from(byScoreId.values());
+  const parseNumeric = (sid: string): number => {
+    const m = sid.match(/\d+/);
+    return m ? Number(m[0]) : Number.MAX_SAFE_INTEGER;
+  };
+  rows.sort((a, b) => {
+    const diff = parseNumeric(a.scoreId) - parseNumeric(b.scoreId);
+    return diff !== 0 ? diff : a.scoreId.localeCompare(b.scoreId);
+  });
+  return rows;
+}
+
 /**
  * Word 层级映射：大纲标题 1-4 级 → Heading 1-4（进目录）；
  * 正文内小标题（无 outlineId）→ Heading 5/6，仅供视觉分层，不污染目录。
@@ -299,12 +374,34 @@ function coverParagraph(
 
 function buildCoverChildren(cover: BidDocxCover): Paragraph[] {
   const projectName = String(cover.projectName || "").trim();
-  const children: Paragraph[] = [
+  const copyType = String(cover.copyType || "").trim();
+  const volumeLabel = String(cover.volumeLabel || "").trim();
+  const children: Paragraph[] = [];
+
+  if (copyType) {
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.RIGHT,
+        indent: { firstLine: 0 },
+        spacing: { before: 0, after: 400 },
+        children: [
+          new TextRun({
+            text: copyType.split("").join(" "),
+            bold: true,
+            size: 28,
+            font: { ascii: FONT_HEI, eastAsia: FONT_HEI, hAnsi: FONT_HEI },
+          }),
+        ],
+      }),
+    );
+  }
+
+  children.push(
     coverParagraph(projectName || " ", {
       font: FONT_HEI,
       size: 32,
       bold: true,
-      before: 2400,
+      before: copyType ? 1800 : 2400,
       after: 400,
     }),
     coverParagraph(String(cover.docTitle || "投 标 文 件"), {
@@ -313,16 +410,31 @@ function buildCoverChildren(cover: BidDocxCover): Paragraph[] {
       bold: true,
       spacing: 60,
       before: 800,
-      after: 1600,
+      after: volumeLabel ? 400 : 1600,
     }),
-  ];
+  );
+
+  if (volumeLabel) {
+    children.push(
+      coverParagraph(`（${volumeLabel}）`, {
+        font: FONT_HEI,
+        size: 36,
+        bold: true,
+        before: 0,
+        after: 1200,
+      }),
+    );
+  }
 
   const fields: Array<[string, string | undefined]> = [
     ["项目编号", cover.projectNumber],
     ["标　　段", cover.lotLabel],
     ["招 标 人", cover.tendererName],
-    ["投 标 人", cover.bidderName],
   ];
+  // 暗标模式严禁在封面露出投标人身份信息
+  if (!cover.isAnonymous) {
+    fields.push(["投 标 人", cover.bidderName]);
+  }
   let first = true;
   for (const [label, value] of fields) {
     const text = String(value || "").trim();
@@ -346,6 +458,103 @@ function buildCoverChildren(cover: BidDocxCover): Paragraph[] {
     }),
   );
   return children;
+}
+
+function buildScoringIndexChildren(
+  rows: BidDocxScoringIndexRow[],
+): Array<Paragraph | Table> {
+  const cellMargins = { top: 80, bottom: 80, left: 100, right: 100 };
+  const makeCell = (
+    text: string,
+    opts: {
+      bold?: boolean;
+      align?: (typeof AlignmentType)[keyof typeof AlignmentType];
+      shading?: string;
+      widthPct?: number;
+    } = {},
+  ) =>
+    new TableCell({
+      verticalAlign: VerticalAlign.CENTER,
+      margins: cellMargins,
+      width: opts.widthPct
+        ? { size: opts.widthPct, type: WidthType.PERCENTAGE }
+        : undefined,
+      shading: opts.shading
+        ? { type: ShadingType.CLEAR, color: "auto", fill: opts.shading }
+        : undefined,
+      children: [
+        new Paragraph({
+          alignment: opts.align ?? AlignmentType.LEFT,
+          indent: { firstLine: 0 },
+          spacing: { before: 40, after: 40, line: 280, lineRule: LineRuleType.AUTO },
+          children: [
+            new TextRun({
+              text,
+              bold: opts.bold,
+              size: 21,
+              font: { ascii: FONT_SONG, eastAsia: FONT_SONG, hAnsi: FONT_SONG },
+            }),
+          ],
+        }),
+      ],
+    });
+
+  const headerRow = new TableRow({
+    tableHeader: true,
+    cantSplit: true,
+    children: [
+      makeCell("编号", { bold: true, align: AlignmentType.CENTER, shading: "F2F4F7", widthPct: 10 }),
+      makeCell("评标得分点 / 评审项", { bold: true, align: AlignmentType.CENTER, shading: "F2F4F7", widthPct: 36 }),
+      makeCell("分值", { bold: true, align: AlignmentType.CENTER, shading: "F2F4F7", widthPct: 10 }),
+      makeCell("对应响应章节", { bold: true, align: AlignmentType.CENTER, shading: "F2F4F7", widthPct: 32 }),
+      makeCell("所在页码", { bold: true, align: AlignmentType.CENTER, shading: "F2F4F7", widthPct: 12 }),
+    ],
+  });
+
+  const bodyRows = rows.map(
+    (row) =>
+      new TableRow({
+        cantSplit: true,
+        children: [
+          makeCell(row.scoreId || "—", { align: AlignmentType.CENTER, widthPct: 10 }),
+          makeCell(row.item || "—", { align: AlignmentType.LEFT, widthPct: 36 }),
+          makeCell(row.score || "—", { align: AlignmentType.CENTER, widthPct: 10 }),
+          makeCell(row.chapterTitle || "—", { align: AlignmentType.LEFT, widthPct: 32 }),
+          makeCell(row.page ? `第 ${row.page} 页` : "见目录", {
+            align: AlignmentType.CENTER,
+            widthPct: 12,
+          }),
+        ],
+      }),
+  );
+
+  return [
+    coverParagraph("评标得分点响应导引表", {
+      font: FONT_HEI,
+      size: 32,
+      bold: true,
+      before: 240,
+      after: 160,
+    }),
+    new Paragraph({
+      alignment: AlignmentType.LEFT,
+      indent: { firstLine: 0 },
+      spacing: { before: 0, after: 200, line: 320, lineRule: LineRuleType.AUTO },
+      children: [
+        new TextRun({
+          text: "为便于评标专家快速核查，下表汇总招标文件评标得分点与本投标文件响应章节及对应页码。",
+          size: 21,
+          color: "4A5568",
+          font: { ascii: FONT_SONG, eastAsia: FONT_SONG, hAnsi: FONT_SONG },
+        }),
+      ],
+    }),
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: COMMERCIAL_TABLE_BORDERS,
+      rows: [headerRow, ...bodyRows],
+    }),
+  ];
 }
 
 function buildTocChildren(
@@ -373,6 +582,10 @@ function buildTocChildren(
 }
 
 function buildBodyHeader(cover: BidDocxCover): Header {
+  // 暗标模式下页眉保持空白，防止任何项目或投标人识别标记违规
+  if (cover.isAnonymous) {
+    return new Header({ children: [new Paragraph({ children: [] })] });
+  }
   const parts = [cover.projectName, cover.projectNumber]
     .map((value) => String(value || "").trim())
     .filter(Boolean);
@@ -445,6 +658,9 @@ export async function buildBidDocxBlob(options: {
   docNode: any;
   cover: BidDocxCover;
   toc: BidDocxTocEntry[];
+  /** 评标得分点响应导引表行数据（非空且 includeScoringIndex !== false 时插入在目录后、正文前） */
+  scoringIndex?: BidDocxScoringIndexRow[];
+  includeScoringIndex?: boolean;
   /** 编辑器正文内容区宽度（px）：用于把图片的像素宽度换算成 DOCX 列宽百分比 */
   contentWidthPx?: number;
 }): Promise<Blob> {
@@ -490,13 +706,104 @@ export async function buildBidDocxBlob(options: {
       state.closeBlock(node);
     },
     paragraph(state: any, node: any, parent: any, index: number) {
-      const text = String(node.textContent || "").trim();
-      if (CAPTION_PATTERN.test(text)) {
-        state.addParagraphOptions({ style: "BidCaption" });
+      const parentName = String(parent?.type?.name || "");
+      const inTableCell =
+        parentName === "tableCell" ||
+        parentName === "table_cell" ||
+        parentName === "tableHeader" ||
+        parentName === "table_header";
+      const inTableHeader =
+        parentName === "tableHeader" || parentName === "table_header";
+      if (inTableCell) {
+        state.addParagraphOptions({
+          indent: { firstLine: 0 },
+          spacing: { before: 40, after: 40, line: 280, lineRule: LineRuleType.AUTO },
+          alignment: inTableHeader ? AlignmentType.CENTER : AlignmentType.LEFT,
+        });
+        if (inTableHeader) {
+          state.addRunOptions({ bold: true, size: 21 });
+        } else {
+          state.addRunOptions({ size: 21 });
+        }
+      } else {
+        const text = String(node.textContent || "").trim();
+        if (CAPTION_PATTERN.test(text)) {
+          state.addParagraphOptions({ style: "BidCaption" });
+        }
       }
       const alignment = docxAlignment(node.attrs?.textAlign);
       if (alignment) state.addParagraphOptions({ alignment });
       return baseParagraph(state, node, parent, index);
+    },
+    // 商业标书级表格序列化：修复 TipTap tableHeader camelCase 导致跨页表头不重复的缺陷，
+    // 并统一补充细灰实线边框、表头底纹 #F2F4F7、100% 宽度、单元格内边距与 cantSplit 防跨页断行
+    async table(state: any, node: any) {
+      const actualChildren = state.children;
+      const prevMaxImageWidth = state.maxImageWidth;
+      const rows: TableRow[] = [];
+      for (let rowIndex = 0; rowIndex < node.content.childCount; rowIndex += 1) {
+        const row = node.content.child(rowIndex);
+        const cells: TableCell[] = [];
+        let isHeaderRow = row.content.childCount > 0;
+        for (let cellIndex = 0; cellIndex < row.content.childCount; cellIndex += 1) {
+          const cell = row.content.child(cellIndex);
+          const cname = String(cell.type?.name || "");
+          if (cname !== "tableHeader" && cname !== "table_header") {
+            isHeaderRow = false;
+          }
+        }
+        if (prevMaxImageWidth && row.content.childCount > 0) {
+          state.maxImageWidth = prevMaxImageWidth / row.content.childCount;
+        }
+        for (let cellIndex = 0; cellIndex < row.content.childCount; cellIndex += 1) {
+          const cell = row.content.child(cellIndex);
+          const cname = String(cell.type?.name || "");
+          const isHeaderCell = cname === "tableHeader" || cname === "table_header";
+          state.children = [];
+          await state.renderContent(cell);
+          const cellChildren =
+            state.children.length > 0
+              ? state.children
+              : [
+                  new Paragraph({
+                    indent: { firstLine: 0 },
+                    children: [],
+                  }),
+                ];
+          const colspan = Number(cell.attrs?.colspan ?? 1);
+          const rowspan = Number(cell.attrs?.rowspan ?? 1);
+          cells.push(
+            new TableCell({
+              children: cellChildren,
+              columnSpan: colspan > 1 ? colspan : undefined,
+              rowSpan: rowspan > 1 ? rowspan : undefined,
+              verticalAlign: VerticalAlign.CENTER,
+              margins: { top: 80, bottom: 80, left: 110, right: 110 },
+              shading:
+                isHeaderRow || isHeaderCell
+                  ? { type: ShadingType.CLEAR, color: "auto", fill: "F2F4F7" }
+                  : undefined,
+            }),
+          );
+        }
+        rows.push(
+          new TableRow({
+            children: cells,
+            tableHeader: isHeaderRow,
+            cantSplit: true,
+          }),
+        );
+      }
+      state.maxImageWidth = prevMaxImageWidth;
+      actualChildren.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          borders: COMMERCIAL_TABLE_BORDERS,
+          rows,
+        }),
+      );
+      actualChildren.push(new Paragraph({ indent: { firstLine: 0 }, children: [] }));
+      state.children = actualChildren;
     },
     heading(state: any, node: any, parent: any, index: number) {
       const alignment = docxAlignment(node.attrs?.textAlign);
@@ -598,6 +905,22 @@ export async function buildBidDocxBlob(options: {
           },
           children: buildTocChildren(options.toc || []),
         },
+        ...(options.includeScoringIndex !== false &&
+        Array.isArray(options.scoringIndex) &&
+        options.scoringIndex.length > 0
+          ? [
+              {
+                properties: {
+                  type: SectionType.NEXT_PAGE,
+                  page: {
+                    margin: { top: 1440, bottom: 1440, left: 1800, right: 1800 },
+                    pageNumbers: { formatType: NumberFormat.LOWER_ROMAN },
+                  },
+                },
+                children: buildScoringIndexChildren(options.scoringIndex),
+              },
+            ]
+          : []),
         {
           properties: {
             type: SectionType.NEXT_PAGE,

@@ -63,5 +63,7 @@ export const HOME_MODULE_LABELS = {
 export const MATERIAL_LINKS = [
   { id: "qualification", label: "资质", href: "/material/qualification" },
   { id: "performance", label: "业绩", href: "/material/performance" },
+  { id: "personnel", label: "人员", href: "/material/personnel" },
+  { id: "product", label: "产品与知产", href: "/material/products" },
   { id: "template", label: "模板", href: "/material/template" },
 ];

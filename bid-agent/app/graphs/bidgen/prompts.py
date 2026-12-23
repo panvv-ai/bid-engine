@@ -44,9 +44,11 @@ BID_PROHIBITED_LIST = """禁止事项：
 4. 禁止为凑字数堆砌套话；需要充实篇幅时，只能补充技术细节、实施流程、验收机制、应急预案与举证说明。"""
 
 _MATERIAL_TYPE_LABELS = {
-    "qualification": "资质",
-    "performance": "业绩",
-    "template": "模板",
+    "qualification": "企业资质",
+    "performance": "企业业绩",
+    "personnel": "核心人员",
+    "product": "产品与知产",
+    "template": "标书模板",
 }
 
 _CLAIM_CATEGORY_LABELS = {
@@ -59,10 +61,30 @@ _CLAIM_CATEGORY_LABELS = {
 }
 
 _LENGTH_TIER_LABELS = {
-    "concise": "精简（全篇不少于 3000 字）",
-    "standard": "标准（全篇不少于 5000 字）",
-    "detailed": "详细（全篇不少于 8000 字）",
+    "draft": "快速草稿（全篇不少于 5000 字）",
+    "concise": "精简（全篇不少于 8000 字）",
+    "standard": "标准（全篇不少于 20000 字）",
+    "detailed": "详细（全篇不少于 40000 字）",
 }
+
+BID_FORMAT_FORM_CONTRACT = """商务格式函件与表格编制规范（适用于固定格式类章节）：
+1. 本章属于法定/商务格式文件（如投标函、开标一览表、法定代表人身份证明、授权委托书、资格声明函、承诺书等），严禁写成冗长散文或强行凑字数。
+2. 若提供了招标文件原样格式模板，必须逐栏按原样表格/函件结构填空；若招标文件未提供原样模板，必须按行业通用商务标准格式编制（包含标准函件抬头、项目名称与编号、逐条实质性承诺/声明条款、以及规范落款签章留白位）。
+3. 事实数据严格取自“招标关键事实”与“企业素材卡片”；上下文未提供的具体报价数字、签署人姓名、身份证号、日期与印章处统一清晰标注“（待填）”或“（盖章）”，方便用户导出 Word 后直接补填盖章。
+4. 全部中文标点使用中文双引号“”，禁止直角引号。"""
+
+BID_PROOF_CONTRACT = """资格与业绩举证类章节规范：
+1. 本章重在客观举证而非长篇论述：开篇直接用 Markdown 汇总表列明相关资质证书或类似项目业绩的核心要素（名称、编号/业主、有效期/合同金额、核验说明），再配简明核验说明与对应 [[图:Mx]] / [[待补:Px]] 标记。
+2. 严禁虚构任何证书编号、合同金额、发证机关或完工日期；若素材缺失且已列在待补占位清单中，直接输出对应 [[待补:Px]]。
+3. 保持精炼客观，不堆砌空泛套话。"""
+
+BID_DEVIATION_CONTRACT = """商务/技术偏离与响应对照类章节规范：
+1. 必须以点对点 Markdown 响应对照表为主体（列如：序号 | 招标文件要求 | 投标响应情况 | 偏离说明），优先覆盖全部带“★”“▲”或高重要级的实质性条款。
+2. 响应结论使用 **完全响应**、**正偏离**、**无偏离** 等加粗明确结论，并辅以具体量化承诺与保障措施。"""
+
+BID_TECHNICAL_ENHANCE_CONTRACT = """技术与商业实施方案深度要求：
+1. 必须具备可直接落地的商业标书深度：涵盖总体架构/设计思路、分阶段实施步骤与交付物清单、关键技术参数/SLA 量化对照表、质量与安全管控机制、验收标准及应急响应预案。
+2. 对核心响应结论、关键量化指标（如 **完全响应**、**2 小时内到场**、**7×24 小时值守**、**99.9% 可用性**）使用 **加粗** 突出，便于评标专家快速捕捉得分点。"""
 
 _FIELD_LABELS = {
     "cert_type": "证书类型",
@@ -317,9 +339,9 @@ def build_spec_planner_prompts(
 规划规则：
 1. 要点数量与目标字数匹配：有直接子章节时只写承上启下概述（给 2 个要点）；叶节点 300-600 字给 2-3 个要点，600-1200 字给 3-5 个要点，1200 字以上给 5-8 个要点。
 2. scoring_refs 只能从全量评分标准表中挑选与本章职责直接相关的 S# 编号；纯概述章或不相干的不要强行认领。
-3. material_needs 仅当本章的招标要求、认领评分项或行文内容**确实需要具体企业资质证书、营业执照、财务审计报告、类似项目业绩合同/验收证明等真实证明素材**时才列出（最多 5 项）；纯概述章、纯技术架构/流程方案/售后管理方法论章节如不需要企业证明材料，必须返回空数组 []，切忌硬凑素材需求！每项包含：
-   - name: 具体素材名称（如“营业执照副本扫描件”“ISO27001 信息安全管理体系认证证书”“近三年 300 万元以上智慧政务软件开发业绩合同”）
-   - material_type: "qualification" | "performance" | "template" | ""
+3. material_needs 仅当本章的招标要求、认领评分项或行文内容**确实需要具体企业资质证书、营业执照、财务审计报告、类似项目业绩合同/验收证明、核心人员简历/职称执业证/社保证明、或产品设备参数/软著专利/CMA-CNAS检测报告/原厂授权函等真实证明素材**时才列出（最多 5 项）；纯概述章、纯技术架构/流程方案/售后管理方法论章节如不需要企业证明材料，必须返回空数组 []，切忌硬凑素材需求！每项包含：
+   - name: 具体素材名称（如“营业执照副本扫描件”“项目经理简历及高项/一建证书与社保证明”“软著证书及 CMA 检测报告”“近三年 300 万元以上智慧政务业绩合同”）
+   - material_type: "qualification" | "performance" | "personnel" | "product" | "template" | ""
    - reason: 需要该素材的简短依据（如“评分项 S2 要求提供有效 ISO27001 证书”）
    - necessity: "required"（招标资格/评分明确要求或必交材料）或 "recommended"（建议举证增强说服力）
    - need_image: true（通常需要附证明扫描件/截图）或 false（仅文字信息即可）
@@ -496,16 +518,27 @@ def build_writer_prompts(
         task_line = "任务：精简压缩该章节现有正文，保留全部核心评分响应、关键数据与承诺，删除冗余与空泛套话。"
         opening = "请精简压缩以下标书章节的现有正文。"
 
+    chapter_type = str(outline_node.get("chapter_type") or "").strip().lower()
+    fmt_tpl = str(outline_node.get("format_template_text") or "").strip()
+
+    if chapter_type == "format_form":
+        style_contracts = [BID_FORMAT_FORM_CONTRACT, BID_EVIDENCE_CONTRACT, BID_PROHIBITED_LIST]
+    elif chapter_type in ("qualification_proof", "performance_proof"):
+        style_contracts = [BID_PROOF_CONTRACT, BID_EVIDENCE_CONTRACT, BID_FIGURE_TABLE_CONTRACT, BID_PROHIBITED_LIST]
+    elif chapter_type == "deviation_table":
+        style_contracts = [BID_DEVIATION_CONTRACT, BID_STYLE_CONTRACT, BID_EVIDENCE_CONTRACT, BID_FIGURE_TABLE_CONTRACT, BID_PROHIBITED_LIST]
+    elif chapter_type in ("technical_proposal", "commercial_service"):
+        style_contracts = [BID_STYLE_CONTRACT, BID_TECHNICAL_ENHANCE_CONTRACT, BID_EVIDENCE_CONTRACT, BID_FIGURE_TABLE_CONTRACT, BID_PROHIBITED_LIST]
+    else:
+        style_contracts = [BID_STYLE_CONTRACT, BID_EVIDENCE_CONTRACT, BID_FIGURE_TABLE_CONTRACT, BID_PROHIBITED_LIST]
+
     system_parts = [
         BID_WRITING_SAFETY_PREFIX,
         "你是资深投标文件撰写专家，精通商务标书与技术标书编制，熟悉招投标评审规则。" + task_line,
-        BID_STYLE_CONTRACT,
-        BID_EVIDENCE_CONTRACT,
-        BID_FIGURE_TABLE_CONTRACT,
-        BID_PROHIBITED_LIST,
+        *style_contracts,
         """输出格式要求：
 1. 只输出该章节的正文内容，不要重复输出当前章节标题本身，不要输出任何前言、解释或结语。
-2. 用 ## / ### 作为正文小标题，用 - 作为项目符号，用 Markdown 管道表格 | 呈现表格；段落之间空一行。
+2. 用 ## / ### 作为正文小标题，用 - 作为项目符号，用 Markdown 管道表格 | 呈现表格；核心响应结论与关键指标可使用 **加粗** 突出；段落之间空一行。
 3. 仅在素材明确标注“本章可插图”时，在对应论述后另起一行输出 [[图:M1]]；对标注“已在前序章节展示原图”的素材，严禁再次输出 [[图:Mx]]；若存在“待补素材占位清单”，必须在对应举证处另起一行输出 [[待补:P1]]；需要评分对照或业绩汇总表时，可另起一行输出 [[表:评分]] 或 [[表:业绩]]。""",
     ]
     if children:
@@ -535,13 +568,24 @@ def build_writer_prompts(
         ch_lines.append(f"【标书蓝图写作指导】{outline_node['writing_guidance']}")
     parts.append("\n".join(ch_lines))
 
-    fmt_tpl = str(outline_node.get("format_template_text") or "").strip()
     if fmt_tpl:
         parts.append(
             "【招标文件规定原样格式模板（必须严格遵循）】\n"
             "请严格保留以下招标文件规定的函件/表格格式骨架与栏位顺序，用“招标关键事实”和“企业素材卡片”中的真实数据逐项填入；"
             "上下文未提供的签署人、日期、印章或报价空白栏位请标注“（待填）”或“（盖章）”，切勿改成散文段落：\n"
             + fmt_tpl[:3000]
+        )
+    elif chapter_type == "format_form":
+        sign_block = (
+            "（暗标模式下严禁出现投标人名称与签章信息）"
+            if is_anonymous
+            else "文末必须保留规范落款签章留白位：\n投标人名称（盖章）：（盖章）\n法定代表人或其委托代理人（签字或盖章）：（待填）\n日期：（待填）"
+        )
+        parts.append(
+            "【行业通用标准商务格式要求】\n"
+            "招标文件未附本函件的原样模板，请按中国招投标行业通用的标准商务函件/表格格式编制填空式正文，"
+            "条理清晰、用语正式、不写空泛散文，未提供的具体数字或身份信息标注“（待填）”。"
+            + sign_block
         )
 
     ev_blocks: list[str] = []
@@ -579,10 +623,15 @@ def build_writer_prompts(
     if gen_mode != "write" and existing_content:
         parts.append("【现有正文】\n" + existing_content)
 
-    parts.append(
-        f"【篇幅要求】本章目标字数约 {target_words} 字（当前篇幅档位：{length_tier_label(length_tier)}）。"
-        "请通过扎实的方案设计、参数对照、实施步骤与举证充实内容，严禁用空话凑字数。"
-    )
+    if chapter_type == "format_form":
+        parts.append(
+            "【篇幅要求】本章为固定商务格式函件/表格，严格按格式完整性为准，精炼准确即可，切勿强行凑字数。"
+        )
+    else:
+        parts.append(
+            f"【篇幅要求】本章目标字数约 {target_words} 字（当前篇幅档位：{length_tier_label(length_tier)}）。"
+            "请通过扎实的方案设计、参数对照、实施步骤与举证充实内容，严禁用空话凑字数。"
+        )
     if instruction:
         parts.append("【用户补充要求】\n" + instruction)
 

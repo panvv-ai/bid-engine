@@ -19,6 +19,7 @@ import (
 	"bid-engine/pkg/handler"
 	"bid-engine/pkg/repo/docling"
 	repoLLM "bid-engine/pkg/repo/llm"
+	repoMaterial "bid-engine/pkg/repo/material"
 )
 
 const llmFeatOcrExtract = "material_ocr_extract"
@@ -148,10 +149,21 @@ func (s *svcImpl) runMaterialOcr(
 		}
 	}
 
+	_ = s.repo.UpdateAssetSystemFields(ctx, materialID, map[string]interface{}{"ocr_status": "processing"})
+	anyOK := false
+	lastErr := ""
 	for _, t := range targets {
 		if err := s.processOneOcrTarget(c, ctx, userID, materialID, mt, description, t); err != nil {
 			log.Warnw("OCR: 单文件处理失败", "material_id", materialID, "file_id", t.FileID, "name", t.Name, "err", err)
+			lastErr = err.Error()
+		} else {
+			anyOK = true
 		}
+	}
+	if anyOK {
+		_ = s.repo.UpdateAssetSystemFields(ctx, materialID, map[string]interface{}{"ocr_status": "done", "last_error": ""})
+	} else if lastErr != "" {
+		_ = s.repo.UpdateAssetSystemFields(ctx, materialID, map[string]interface{}{"ocr_status": "failed", "last_error": lastErr})
 	}
 
 	if triggerVectorSync {
@@ -264,6 +276,8 @@ func (s *svcImpl) processOneOcrTarget(
 			"labels":            strings.Join(labels, ","),
 			"status":            "done",
 		})
+		// 自动回填 material_asset 中用户未填写的空白结构化字段（绝不覆盖用户手动输入）
+		s.backfillAssetFromOcr(ctx, userID, materialID, materialType, fields, labels)
 	} else {
 		_ = s.repo.UpdateOcrResult(c, rec.ID, map[string]interface{}{"status": "done"})
 	}
@@ -296,12 +310,22 @@ func (s *svcImpl) extractStructuredFields(
 	}
 
 	var sp, schemaHint string
-	if mt == "qualification" {
+	switch mt {
+	case "qualification":
 		sp = "你是一个企业资质信息提取专家。从OCR识别文本中提取资质证书的结构化信息。"
-		schemaHint = `{cert_type:"", cert_number:"", holder_name:"", issuing_authority:"", valid_from:"", valid_to:"", scope:""}, 以及 labels: ["关键词1","关键词2"]`
-	} else {
-		sp = "你是一个企业业绩信息提取专家。从OCR识别文本中提取项目业绩的结构化信息。"
-		schemaHint = `{project_name:"", client:"", contract_amount:"", completion_date:"", summary:""}, 以及 labels: ["关键词1","关键词2"]`
+		schemaHint = `{cert_type:"", cert_number:"", holder_name:"", issuing_authority:"", cert_level:"", valid_from:"YYYY-MM-DD", valid_to:"YYYY-MM-DD", scope:""}, 以及 labels: ["关键词1","关键词2"]`
+	case "performance":
+		sp = "你是一个企业业绩信息提取专家。从OCR识别文本中提取项目业绩合同/验收证明的结构化信息。"
+		schemaHint = `{project_name:"", client_name:"", industry:"", contract_amount:"", sign_date:"YYYY-MM-DD", accept_date:"YYYY-MM-DD", summary:""}, 以及 labels: ["关键词1","关键词2"]`
+	case "personnel":
+		sp = "你是一个投标核心人员资料提取专家。从简历、职称证、执业资格证或社保证明OCR文本中提取结构化信息。"
+		schemaHint = `{person_name:"", role:"", title:"", certificates:[], education:"", major:"", work_years:"", social_security_status:"", valid_to:"YYYY-MM-DD", resume_summary:""}, 以及 labels: ["关键词1","关键词2"]`
+	case "product":
+		sp = "你是一个投标产品设备与知识产权证明提取专家。从产品彩页、软件著作权、发明专利、CMA/CNAS检测报告或原厂授权函OCR文本中提取结构化信息。"
+		schemaHint = `{sub_type:"", brand:"", model:"", cert_no:"", test_org:"", manufacturer:"", valid_from:"YYYY-MM-DD", valid_to:"YYYY-MM-DD", spec_summary:""}, 以及 labels: ["关键词1","关键词2"]`
+	default:
+		sp = "你是一个投标素材信息提取专家。从OCR识别文本中提取结构化关键信息。"
+		schemaHint = `{title:"", summary:"", valid_to:"YYYY-MM-DD"}, 以及 labels: ["关键词1","关键词2"]`
 	}
 
 	descHint := ""
@@ -375,4 +399,112 @@ func (s *svcImpl) RetryOcr(c *gin.Context) {
 	}
 	s.startAsyncOcr(c, materialID, materialType)
 	handler.SendOKResp(c, nil)
+}
+
+// backfillAssetFromOcr 将 OCR 提取的结构化字段回填至 material_asset 中空白的字段，绝不覆盖用户已手工录入的值。
+func (s *svcImpl) backfillAssetFromOcr(
+	ctx context.Context,
+	userID, materialID int64,
+	assetType string,
+	fields map[string]interface{},
+	labels []string,
+) {
+	if materialID <= 0 || (len(fields) == 0 && len(labels) == 0) {
+		return
+	}
+	asset, err := s.repo.GetAssetForUser(ctx, userID, materialID)
+	if err != nil || asset == nil {
+		return
+	}
+	updates := map[string]interface{}{}
+
+	// 1. 回填 sub_type（若用户未选）
+	if strings.TrimSpace(asset.SubType) == "" {
+		for _, k := range []string{"sub_type", "cert_type", "role", "industry"} {
+			if v := strings.TrimSpace(stringifyValue(fields[k])); v != "" {
+				updates["sub_type"] = v
+				break
+			}
+		}
+	}
+
+	// 2. 回填有效期 valid_from / valid_to
+	if asset.ValidFrom == nil {
+		if t := parseDateOpt(stringifyValue(fields["valid_from"])); t != nil {
+			updates["valid_from"] = t
+		}
+	}
+	if asset.ValidTo == nil {
+		if t := parseDateOpt(stringifyValue(fields["valid_to"])); t != nil {
+			updates["valid_to"] = t
+		}
+	}
+
+	// 3. 回填业绩金额与项目日期
+	if asset.ContractAmount == nil {
+		if amt := parseAmountOpt(stringifyValue(fields["contract_amount"])); amt != nil && *amt > 0 {
+			updates["contract_amount"] = amt
+		}
+	}
+	if asset.ProjectDate == nil {
+		for _, k := range []string{"sign_date", "accept_date", "completion_date", "project_date"} {
+			if t := parseDateOpt(stringifyValue(fields[k])); t != nil {
+				updates["project_date"] = t
+				break
+			}
+		}
+	}
+
+	// 4. 合并 tags_json（去重追加）
+	if len(labels) > 0 {
+		existingTags := repoMaterial.ParseTagsJSON(asset.TagsJSON)
+		seen := make(map[string]bool, len(existingTags))
+		mergedTags := make([]string, 0, len(existingTags)+len(labels))
+		for _, t := range existingTags {
+			t = strings.TrimSpace(t)
+			if t != "" && !seen[t] {
+				seen[t] = true
+				mergedTags = append(mergedTags, t)
+			}
+		}
+		for _, t := range labels {
+			t = strings.TrimSpace(t)
+			if t != "" && !seen[t] {
+				seen[t] = true
+				mergedTags = append(mergedTags, t)
+			}
+		}
+		if len(mergedTags) > len(existingTags) {
+			b, _ := json.Marshal(mergedTags)
+			updates["tags_json"] = string(b)
+		}
+	}
+
+	// 5. 合并 attrs_json（仅补充空白 key，保留用户已填字段）
+	if len(fields) > 0 {
+		existingAttrs := repoMaterial.ParseAttrsJSON(asset.AttrsJSON)
+		if existingAttrs == nil {
+			existingAttrs = map[string]any{}
+		}
+		changed := false
+		for k, v := range fields {
+			if v == nil || strings.TrimSpace(stringifyValue(v)) == "" {
+				continue
+			}
+			if cur, exists := existingAttrs[k]; !exists || strings.TrimSpace(stringifyValue(cur)) == "" {
+				existingAttrs[k] = v
+				changed = true
+			}
+		}
+		if changed {
+			b, _ := json.Marshal(existingAttrs)
+			updates["attrs_json"] = string(b)
+		}
+	}
+
+	if len(updates) > 0 {
+		if err := s.repo.UpdateAssetSystemFields(ctx, materialID, updates); err != nil {
+			s.logger.Warnw("OCR 回填资产结构化字段失败", "material_id", materialID, "asset_type", assetType, "err", err)
+		}
+	}
 }

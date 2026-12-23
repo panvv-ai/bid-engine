@@ -1002,7 +1002,7 @@ export function BlueprintRefinePanel({
           </Flex>
           <Box minW={0}>
             <Text fontSize="sm" fontWeight="740" color="workbench.text" lineHeight="1.2">
-              AI 蓝图微调
+              大纲助手
             </Text>
             <Text fontSize="11px" color="workbench.muted" mt="2px">
               对话调整目录结构，自动保持评分项覆盖

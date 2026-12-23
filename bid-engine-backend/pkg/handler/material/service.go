@@ -30,11 +30,20 @@ type Service interface {
 	Users(c *gin.Context)
 
 	List(c *gin.Context)
-	// 类型专属列表接口
+	// 统一资产中心接口（material_asset 主表）
+	AssetStats(c *gin.Context)
+	ListAssets(c *gin.Context)
+	AddAsset(c *gin.Context)
+	DetailAsset(c *gin.Context)
+	UpdateAsset(c *gin.Context)
+	DeleteAsset(c *gin.Context)
+
+	// 类型专属路由别名（底层统一委托 material_asset）
 	ListQualifications(c *gin.Context)
 	ListPerformances(c *gin.Context)
+	ListPersonnel(c *gin.Context)
+	ListProducts(c *gin.Context)
 	ListTemplates(c *gin.Context)
-	// 类型专属 CRUD
 	AddQualification(c *gin.Context)
 	DetailQualification(c *gin.Context)
 	UpdateQualification(c *gin.Context)
@@ -43,6 +52,14 @@ type Service interface {
 	DetailPerformance(c *gin.Context)
 	UpdatePerformance(c *gin.Context)
 	DeletePerformance(c *gin.Context)
+	AddPersonnel(c *gin.Context)
+	DetailPersonnel(c *gin.Context)
+	UpdatePersonnel(c *gin.Context)
+	DeletePersonnel(c *gin.Context)
+	AddProduct(c *gin.Context)
+	DetailProduct(c *gin.Context)
+	UpdateProduct(c *gin.Context)
+	DeleteProduct(c *gin.Context)
 	AddTemplate(c *gin.Context)
 	DetailTemplate(c *gin.Context)
 	UpdateTemplate(c *gin.Context)

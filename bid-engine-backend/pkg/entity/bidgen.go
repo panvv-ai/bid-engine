@@ -170,20 +170,32 @@ type BidGenProjectItemResp struct {
 	SucceededCount  int64             `json:"succeededCount"`
 }
 
+// BidGenOutlineSpecResp 大纲节点承载的蓝图富规格（供大纲确认页、写作与导出评审索引表复用）
+type BidGenOutlineSpecResp struct {
+	ChapterType       string                   `json:"chapterType"`
+	ScoreWeight       float64                  `json:"scoreWeight"`
+	ScoringRefs       []map[string]any         `json:"scoringRefs,omitempty"`
+	RequiredMaterials []map[string]any         `json:"requiredMaterials,omitempty"`
+	HasFormatTemplate bool                     `json:"hasFormatTemplate"`
+	WritingGuidance   string                   `json:"writingGuidance,omitempty"`
+	SuggestedWords    int32                    `json:"suggestedWords"`
+}
+
 // BidGenOutlineResp 大纲节点
 type BidGenOutlineResp struct {
-	ID             int64  `json:"id"`
-	ProjectID      int64  `json:"projectId"`
-	ParentID       int64  `json:"parentId"`
-	Level          int32  `json:"level"`
-	SortOrder      int32  `json:"sortOrder"`
-	Title          string `json:"title"`
-	ClauseIds      string `json:"clauseIds"`
-	MaterialIds    string `json:"materialIds"`
-	GenStatus      string `json:"genStatus"`
-	Source         string `json:"source"`
-	IsRequiredFile bool   `json:"isRequiredFile"`
-	IsAiSuggested  bool   `json:"isAiSuggested"`
+	ID             int64                  `json:"id"`
+	ProjectID      int64                  `json:"projectId"`
+	ParentID       int64                  `json:"parentId"`
+	Level          int32                  `json:"level"`
+	SortOrder      int32                  `json:"sortOrder"`
+	Title          string                 `json:"title"`
+	ClauseIds      string                 `json:"clauseIds"`
+	MaterialIds    string                 `json:"materialIds"`
+	GenStatus      string                 `json:"genStatus"`
+	Source         string                 `json:"source"`
+	IsRequiredFile bool                   `json:"isRequiredFile"`
+	IsAiSuggested  bool                   `json:"isAiSuggested"`
+	Spec           *BidGenOutlineSpecResp `json:"spec,omitempty"`
 }
 
 // BidGenProjectDetailResp 详情
@@ -220,7 +232,17 @@ type BidGenCoverResp struct {
 	LotLabel      string `json:"lotLabel"`
 	TendererName  string `json:"tendererName"`
 	BidderName    string `json:"bidderName"`
+	CopyType      string `json:"copyType,omitempty"`
+	VolumeLabel   string `json:"volumeLabel,omitempty"`
 	Date          string `json:"date"`
+}
+
+// BidGenPreDeliveryCheckReq 交付前全篇体检请求
+type BidGenPreDeliveryCheckReq struct {
+	ProjectID      int64    `json:"projectId" binding:"required"`
+	IsAnonymous    bool     `json:"isAnonymous"`
+	ForbiddenTerms []string `json:"forbiddenTerms,omitempty"`
+	CoverBidder    string   `json:"coverBidder,omitempty"`
 }
 
 // BidGenTaskResp 生成任务

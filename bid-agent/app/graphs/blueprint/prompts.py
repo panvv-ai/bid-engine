@@ -17,7 +17,7 @@ INVENTORY_SYSTEM_PROMPT = """你是资深招投标专家与投标文件编制总
    - 对于每个表单，提取其原文中的表头、字段项与核心段落骨架到 template_markdown（用紧凑的标准 Markdown 表格或填空骨架呈现，保留核心栏位与签署位，单份模板不超过 450 字，最多提取 12 份主要表单）。
    - source_pages 和 block_ids 只填写输入中真实出现的页码和 block_id。
 4. 完整列出招标文件明确要求“必须提供/提交/附上/否则投标无效或废标”的全部必交文件与证明材料（mandatory_documents）：
-   - 区分 material_type：企业证书/营业执照/财务/社保/体系认证等填 qualification；类似项目合同/验收业绩填 performance；招标文件规定的签章函件表单填 form；其他填 other。
+   - 区分 material_type：企业证书/营业执照/财务/信用/体系认证等填 qualification；类似项目合同/验收业绩填 performance；项目经理/技术负责人简历、职称/执业证、社保证明填 personnel；软件著作权/专利、CMA/CNAS检测报告、原厂授权函、产品设备彩页填 product；招标文件规定的签章函件表单填 form；其他填 other。
    - clause_ids 和 evidence_ids 必须严格来自输入白名单。
 5. 严禁虚构招标文件未提及的硬性要求；全部中文标点使用中文双引号“”。"""
 
@@ -67,9 +67,9 @@ REQUIREMENT_BINDER_SYSTEM_PROMPT = """你是标擎的标书写作策略与素材
    - deviation_table：400~1200
    - technical_proposal / commercial_service：按分值权重合理估算（普通小节 800~1500，高分核心章 1500~3500），overview 容器节点填 0。
 5. required_materials（所需企业素材清单，用于提前在企业素材库做就绪度预检）：
-   - 仅当本章确实需要企业真实资质、营业执照、财务/社保证明、人员证书或类似业绩证明时才填写；纯技术方案/声明函若不需要插企业证书，保持空数组 []。
-   - material_type 只能是 qualification / performance / template / other。
-   - query 填写简洁精准的检索关键词（如“ISO9001 质量管理体系认证”“软件著作权”“智慧园区 类似项目业绩合同”），便于在素材库准确命中。
+   - 仅当本章确实需要企业真实资质、营业执照、财务报告、类似业绩证明、核心人员简历/执业证/社保证明、或产品设备/软著/专利/检测报告/原厂授权时才填写；纯技术方案/声明函若不需要插企业证明材料，保持空数组 []。
+   - material_type 只能是 qualification / performance / personnel / product / template / other。
+   - query 填写简洁精准的检索关键词（如“ISO9001 质量管理体系认证”“项目经理 一级建造师 社保”“软件著作权 CMA检测报告”“智慧园区 类似项目业绩合同”），便于在素材库准确命中。
 6. 严禁使用直角引号，统一使用中文双引号“”。"""
 
 

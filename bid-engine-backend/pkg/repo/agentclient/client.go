@@ -149,6 +149,8 @@ type Client interface {
 	RunBlueprintGenerateStream(ctx context.Context, companyID, userID int64, req BlueprintGenerateRequest, onEvent func(SSEEvent) error) error
 	RunBlueprintRefineStream(ctx context.Context, companyID, userID int64, req BlueprintRefineRequest, onEvent func(SSEEvent) error) error
 	UndoBlueprintRefine(ctx context.Context, companyID, userID int64, req BlueprintUndoRequest) (*BlueprintResultResponse, error)
+	ParseTemplateOutline(ctx context.Context, companyID, userID int64, req TemplateOutlineParseRequest) (*TemplateOutlineParseResponse, error)
+	RunOutlineChatStream(ctx context.Context, companyID, userID int64, req OutlineChatRequest, onEvent func(SSEEvent) error) error
 	PostSSE(ctx context.Context, path string, companyID, userID int64, payload any, onEvent func(SSEEvent) error) error
 }
 

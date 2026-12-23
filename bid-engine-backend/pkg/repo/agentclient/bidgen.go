@@ -36,6 +36,7 @@ type BidGenOutlineNodeInput struct {
 	TargetWords         int              `json:"target_words"`
 	Children            []string         `json:"children"`
 	ClauseIDs           []int64          `json:"clause_ids,omitempty"`
+	BoundClauses        []map[string]any `json:"bound_clauses,omitempty"`
 	ExistingContent     string           `json:"existing_content,omitempty"`
 	IsRequiredFile      bool             `json:"is_required_file"`
 	ChapterType         string           `json:"chapter_type,omitempty"`

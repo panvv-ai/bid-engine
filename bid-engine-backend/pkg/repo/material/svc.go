@@ -15,11 +15,13 @@ import (
 )
 
 type ListParam struct {
-	PageNum    int
-	PageSize   int
-	Keyword    string
-	Type       string
-	AuthUserID int64
+	PageNum     int
+	PageSize    int
+	Keyword     string
+	Type        string
+	SubType     string
+	ValidStatus string
+	AuthUserID  int64
 }
 
 type DeleteMaterialResult struct {
@@ -68,7 +70,16 @@ type Service interface {
 	UpdateOcrResult(c *gin.Context, id int64, fields map[string]interface{}) error
 	DeleteOcrResultsByMaterialID(c *gin.Context, materialID int64) error
 
-	// 三张独立物料表的 CRUD
+	// 统一资产主表 material_asset CRUD（支持 qualification / performance / personnel / product / template）
+	CreateAsset(ctx context.Context, asset *model.MaterialAsset) error
+	GetAssetForUser(ctx context.Context, userID, id int64) (*model.MaterialAsset, error)
+	ListAssets(ctx context.Context, param ListParam) ([]*entity.MaterialListItem, int64, error)
+	UpdateAssetForUser(ctx context.Context, userID, id int64, fields map[string]interface{}) error
+	UpdateAssetSystemFields(ctx context.Context, id int64, fields map[string]interface{}) error
+	MarkAssetsIndexSynced(ctx context.Context, userID int64, ids []int64) error
+	GetAssetStatsForUser(ctx context.Context, userID int64) (*entity.MaterialAssetStatsResp, error)
+
+	// 兼容旧签名的分类 CRUD（底层已全部路由至统一主表 material_asset）
 	CreateQualification(c *gin.Context, m *model.MaterialQualification) error
 	GetQualificationForUser(ctx context.Context, userID, id int64) (*model.MaterialQualification, error)
 	ListQualifications(c *gin.Context, param ListParam) ([]*entity.MaterialListItem, int64, error)

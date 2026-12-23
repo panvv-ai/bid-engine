@@ -72,7 +72,7 @@ MAX_HITL_RECHECKS = 15
 _FIGURE_MARKER_RE = re.compile(r"\[\[\s*图\s*[:：]\s*(M\d+)\s*\]\]", re.IGNORECASE)
 _PLACEHOLDER_MARKER_RE = re.compile(r"\[\[\s*(?:待补|占位)\s*[:：]\s*(P\d+)\s*\]\]", re.IGNORECASE)
 _MATERIAL_CHAPTER_HINT_RE = re.compile(
-    r"(资质|证书|营业执照|业绩|案例|合同|证明|财务|审计|荣誉|获奖|专利|软著|认证|授权|资格)"
+    r"(资质|证书|营业执照|业绩|案例|合同|证明|财务|审计|荣誉|获奖|专利|软著|认证|授权|资格|人员|团队|项目经理|职称|简历|社保|设备|产品|检测报告)"
 )
 _QUOTE_TRANSLATE = str.maketrans({"\u300c": "“", "\u300d": "”", "\u300e": "“", "\u300f": "”"})
 
@@ -154,17 +154,20 @@ def _clone_llm_config(
     *,
     temperature: float | None = None,
     max_output_tokens: int | None = None,
+    thinking_mode: str | None = None,
 ) -> LLMConfig:
     data = cfg.model_dump()
     if temperature is not None:
         data["temperature"] = temperature
     if max_output_tokens is not None and max_output_tokens > 0:
         data["max_output_tokens"] = max_output_tokens
+    if thinking_mode is not None:
+        data["thinking_mode"] = thinking_mode
     return LLMConfig(**data)
 
 
 def _writer_token_budget(cfg: LLMConfig, length_tier: str, target_words: int) -> int:
-    tier_limit = {"concise": 4096, "standard": 8192, "detailed": 16384}.get(length_tier, 8192)
+    tier_limit = {"draft": 4096, "concise": 6144, "standard": 12288, "detailed": 16384}.get(length_tier, 12288)
     limit = tier_limit
     if target_words > 0 and target_words * 2 > limit:
         limit = target_words * 2
@@ -211,10 +214,13 @@ def _clean_word_count(text: str) -> int:
 
 
 def is_concise_fast_path(state: ChapterState) -> bool:
-    """精简档位且未开启 HITL 精写确认时走轻量快车道，压降单节 LLM 调用次数。"""
-    return str(state.get("length_tier") or "standard") == "concise" and not bool(
-        state.get("enable_spec_hitl")
-    )
+    """快速草稿/精简档位或固定格式函件章（未开启 HITL 精写确认）走轻量快车道，压降单节 LLM 调用次数。"""
+    if bool(state.get("enable_spec_hitl")):
+        return False
+    tier = str(state.get("length_tier") or "standard")
+    outline = state.get("outline_node") or {}
+    ch_type = str(outline.get("chapter_type") or "").strip().lower()
+    return tier in ("draft", "concise") or ch_type == "format_form"
 
 
 def should_trigger_spec_hitl(state: ChapterState) -> bool:
@@ -353,12 +359,18 @@ def run_deterministic_critic(
                 }
             )
 
-    # 5. 无子章叶节点字数下限检查（< target_words * 0.75）
+    # 5. 无子章叶节点字数下限检查（按 chapter_type 分类施治：format_form/证明类豁免长篇幅下限，避免把投标函逼成散文）
     children = outline_node.get("children") or []
     target_words = int(outline_node.get("target_words") or 0)
+    ch_type = str(outline_node.get("chapter_type") or "").strip().lower()
     if not children and gen_mode in ("write", "expand") and target_words >= 300:
         actual_words = _clean_word_count(text)
-        min_floor = int(target_words * 0.75)
+        if ch_type == "format_form":
+            min_floor = 60
+        elif ch_type in ("qualification_proof", "performance_proof"):
+            min_floor = 100
+        else:
+            min_floor = int(target_words * 0.72)
         if actual_words < min_floor:
             issues.append(
                 {
@@ -367,8 +379,9 @@ def run_deterministic_critic(
                     "target_ref": str(outline_node.get("title") or ""),
                     "detail": f"本章当前有效字数约 {actual_words} 字，低于目标下限（{min_floor} 字，目标约 {target_words} 字）",
                     "fix_instruction": (
-                        f"请扩充本章核心技术方案、实施步骤、参数对照表、质量保障与验收机制等实质内容，"
-                        f"使有效字数达到约 {target_words} 字，严禁堆砌空洞套话。"
+                        "请补齐商务格式函件的核心栏位、承诺条款与签章留白位。"
+                        if ch_type == "format_form"
+                        else f"请扩充本章核心技术方案、实施步骤、参数对照表、质量保障与验收机制等实质内容，使有效字数达到约 {target_words} 字，严禁堆砌空洞套话。"
                     ),
                 }
             )
@@ -415,7 +428,14 @@ async def spec_planner_node(state: ChapterState, config: RunnableConfig) -> dict
             if int(state.get("tender_project_id") or 0) > 0:
                 fast_intents.append({"target": "clauses", "query": base_q})
             if _MATERIAL_CHAPTER_HINT_RE.search(title) or bool(outline.get("is_required_file")):
-                mt = "performance" if ("业绩" in title or "案例" in title or "合同" in title) else "qualification"
+                if any(k in title for k in ("业绩", "案例", "合同")):
+                    mt = "performance"
+                elif any(k in title for k in ("人员", "团队", "项目经理", "简历", "职称", "社保")):
+                    mt = "personnel"
+                elif any(k in title for k in ("产品", "设备", "软著", "专利", "检测报告", "授权")):
+                    mt = "product"
+                else:
+                    mt = "qualification"
                 fast_needs.append(
                     {
                         "name": title,
@@ -452,7 +472,7 @@ async def spec_planner_node(state: ChapterState, config: RunnableConfig) -> dict
             existing_content=str(state.get("existing_content") or ""),
         )
         try:
-            planner_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.2, max_output_tokens=2048)
+            planner_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.2, max_output_tokens=2048, thinking_mode="off")
             llm = build_chat_model(planner_cfg, streaming=False)
             resp = await invoke_llm_with_retry(
                 llm,
@@ -519,18 +539,39 @@ async def spec_planner_node(state: ChapterState, config: RunnableConfig) -> dict
         if norm in valid_scoring_refs and norm not in scoring_refs:
             scoring_refs.append(norm)
 
-    # 规范化结构化素材需求清单（material_needs，上限 5 条）
+    # 规范化结构化素材需求清单（确定性合并蓝图预检 prebound_materials + 规划器 material_needs，上限 5 条）
     raw_needs = spec_obj.get("material_needs") if isinstance(spec_obj.get("material_needs"), list) else []
+    prebound_mats = outline.get("prebound_materials") if isinstance(outline.get("prebound_materials"), list) else []
+    converted_prebound: list[dict[str, Any]] = []
+    for pm in prebound_mats:
+        if not isinstance(pm, dict):
+            continue
+        pname = str(pm.get("name") or "").strip()
+        if not pname:
+            continue
+        pm_type = str(pm.get("material_type") or "").strip().lower()
+        if pm_type not in ("qualification", "performance", "personnel", "product", "template"):
+            pm_type = ""
+        converted_prebound.append(
+            {
+                "name": pname,
+                "material_type": pm_type,
+                "reason": str(pm.get("description") or f"标书蓝图预检识别为本章所需材料（{pname}）"),
+                "necessity": "required" if bool(pm.get("mandatory", True)) else "recommended",
+                "need_image": True,
+                "query": str(pm.get("query") or pname).strip(),
+            }
+        )
     material_needs: list[MaterialNeed] = []
     seen_need_keys: set[str] = set()
-    for item in raw_needs:
+    for item in converted_prebound + raw_needs:
         if not isinstance(item, dict):
             continue
         m_name = _sanitize_copy(str(item.get("name") or "").strip())[:80]
         if not m_name:
             continue
         mt = str(item.get("material_type") or "").strip().lower()
-        if mt not in ("qualification", "performance", "template"):
+        if mt not in ("qualification", "performance", "personnel", "product", "template"):
             mt = ""
         nkey = normalize_need_key(mt, m_name)
         if nkey in seen_need_keys:
@@ -574,7 +615,7 @@ async def spec_planner_node(state: ChapterState, config: RunnableConfig) -> dict
         entry: dict[str, Any] = {"target": target, "query": query_text[:200]}
         if target == "materials":
             mt = str(intent.get("material_type") or "").strip().lower()
-            if mt in ("qualification", "performance", "template"):
+            if mt in ("qualification", "performance", "personnel", "product", "template"):
                 entry["material_type"] = mt
             if intent.get("min_contract_amount") is not None:
                 try:
@@ -685,6 +726,25 @@ async def evidence_hunter_node(state: ChapterState, config: RunnableConfig) -> d
 
     raw_materials: list[dict[str, Any]] = []
     raw_clauses: list[dict[str, Any]] = list(state.get("clauses") or []) if is_recheck else []
+    # 硬注入标书蓝图已精确绑定的招标条款（尤其 ★/▲ 废标与实质性条款），避免仅靠 Top-K 向量召回遗漏
+    if not is_recheck:
+        bound_clauses = outline.get("bound_clauses") if isinstance(outline.get("bound_clauses"), list) else []
+        for bc in bound_clauses:
+            if not isinstance(bc, dict):
+                continue
+            bc_content = str(bc.get("content") or "").strip()
+            bc_title = str(bc.get("title") or "").strip()
+            if not bc_content and not bc_title:
+                continue
+            raw_clauses.append(
+                {
+                    "block_id": int(bc.get("id") or 0),
+                    "chapter_title": str(bc.get("chapter_title") or ""),
+                    "page_no": int(bc.get("page_no") or 0),
+                    "importance": str(bc.get("importance") or "high"),
+                    "content": f"{bc_title}：{bc_content}" if bc_title and bc_content else (bc_content or bc_title),
+                }
+            )
     need_hits: dict[str, list[dict[str, Any]]] = {}
     trace_lines: list[str] = []
     steps_used = 0
@@ -760,7 +820,7 @@ async def evidence_hunter_node(state: ChapterState, config: RunnableConfig) -> d
             )
 
     # Step 1B: 执行规划器给出的检索意图（条款检索；若未生成 material_needs，也兼容旧式 materials 检索）
-    concise_mode = str(state.get("length_tier") or "standard") == "concise"
+    concise_mode = str(state.get("length_tier") or "standard") in ("draft", "concise")
     intent_limit = 2 if concise_mode else 4
     if intents:
         steps_used = max(steps_used, 1)
@@ -898,7 +958,7 @@ async def evidence_hunter_node(state: ChapterState, config: RunnableConfig) -> d
     if need_second_hop:
         try:
             tools = build_hunter_tools()
-            hunter_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.1, max_output_tokens=1024)
+            hunter_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.1, max_output_tokens=1024, thinking_mode="off")
             llm = build_chat_model(hunter_cfg, streaming=False).bind_tools(tools)
             scoring_summary = "；".join(
                 f"{r.get('item', '')}({r.get('standard', '')[:60]})" for r in selected_scoring[:4]
@@ -1242,7 +1302,7 @@ async def material_evaluator_node(state: ChapterState, config: RunnableConfig) -
                 chapter_title=title,
                 needs_with_candidates=needs_to_verify,
             )
-            eval_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.0, max_output_tokens=1024)
+            eval_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.0, max_output_tokens=1024, thinking_mode="off")
             llm = build_chat_model(eval_cfg, streaming=False)
             resp = await invoke_llm_with_retry(
                 llm,
@@ -2010,8 +2070,10 @@ async def critic_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
     children = outline.get("children") or []
     length_tier = str(state.get("length_tier") or "standard")
     committed_claims = state.get("committed_claims") or []
+    ch_type = str(outline.get("chapter_type") or "").strip().lower()
     skip_semantic = (
-        length_tier == "concise"
+        length_tier in ("draft", "concise")
+        or ch_type == "format_form"
         or (bool(children) and len(selected_scoring) == 0)
         or (len(selected_scoring) == 0 and len(materials) == 0 and len(committed_claims) == 0)
     )
@@ -2028,7 +2090,7 @@ async def critic_node(state: ChapterState, config: RunnableConfig) -> dict[str, 
             committed_claims=committed_claims,
         )
         try:
-            critic_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.0, max_output_tokens=2048)
+            critic_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.0, max_output_tokens=2048, thinking_mode="off")
             llm = build_chat_model(critic_cfg, streaming=False)
             resp = await invoke_llm_with_retry(
                 llm,
@@ -2178,10 +2240,10 @@ async def extract_claims_node(state: ChapterState, config: RunnableConfig) -> di
     revision_count = int(state.get("revision_count") or 0)
 
     new_claims: list[ClaimRecord] = []
-    if str(state.get("length_tier") or "standard") != "concise" and _clean_word_count(draft) >= 120:
+    if str(state.get("length_tier") or "standard") not in ("draft", "concise") and _clean_word_count(draft) >= 120:
         system, prompt = build_extract_claims_prompts(outline_node=outline, draft_content=draft)
         try:
-            ext_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.0, max_output_tokens=1024)
+            ext_cfg = _clone_llm_config(deps.planner_critic_llm_config, temperature=0.0, max_output_tokens=1024, thinking_mode="off")
             llm = build_chat_model(ext_cfg, streaming=False)
             resp = await invoke_llm_with_retry(
                 llm,

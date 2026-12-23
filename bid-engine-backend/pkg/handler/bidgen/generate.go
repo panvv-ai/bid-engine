@@ -127,7 +127,7 @@ func (s *svcImpl) runGenerate(c *gin.Context, req *entity.BidGenGenerateReq) {
 	if length == "" {
 		length = LengthStandard
 	}
-	if length != LengthConcise && length != LengthStandard && length != LengthDetailed {
+	if length != LengthDraft && length != LengthConcise && length != LengthStandard && length != LengthDetailed {
 		length = LengthStandard
 	}
 	mode := req.Mode

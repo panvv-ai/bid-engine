@@ -14,6 +14,7 @@ from app.graphs.ask.router import router as ask_router
 from app.graphs.bidgen.router import router as bidgen_router
 from app.graphs.blueprint.router import router as blueprint_router
 from app.graphs.insight.router import router as insight_router
+from app.graphs.outline.router import router as outline_router
 from app.graphs.review.router import router as review_router
 from app.indexing.router import router as indexing_router
 
@@ -47,6 +48,7 @@ app.include_router(review_router)
 app.include_router(ask_router)
 app.include_router(bidgen_router)
 app.include_router(blueprint_router)
+app.include_router(outline_router)
 app.include_router(insight_router)
 
 

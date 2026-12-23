@@ -241,7 +241,136 @@ export const useBidGenCancel = () => {
   return { cancelError: error, cancelLoading: loading, fetchCancel };
 };
 
+export interface OutlineAiChatTrace {
+  step_key?: string;
+  title: string;
+  status: string;
+  progress: number;
+  detail?: Record<string, any>;
+  ts?: number;
+}
+
+export interface OutlineAiChatSummary {
+  total_nodes: number;
+  required_count: number;
+  ai_suggested_count: number;
+  format_template_count: number;
+  materials_total: number;
+  materials_ready: number;
+  materials_missing: number;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  elapsed_ms: number;
+  langfuse_trace_url?: string;
+}
+
+export interface OutlineAiChatResult {
+  threadId: string;
+  assistantReply: string;
+  summary: OutlineAiChatSummary;
+  traces: OutlineAiChatTrace[];
+  outline: any[];
+  docJson: string;
+}
+
+/** 空白/模板标书 AI 对话式大纲规划（SSE 流式消费 LangGraph + Checkpointer + Langfuse 事件）。 */
+export async function streamOutlineAiChat(
+  params: { projectId: number; message: string },
+  handlers: {
+    onTrace?: (trace: OutlineAiChatTrace) => void;
+    onResult?: (res: OutlineAiChatResult) => void;
+    onError?: (message: string) => void;
+  },
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch("/api/zb/file-gen/outline/ai-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+    credentials: "include",
+    signal,
+  });
+  if (!res.ok) {
+    let msg = `请求失败（${res.status}）`;
+    try {
+      const errJson = await res.json();
+      msg = errJson?.msg || errJson?.message || msg;
+    } catch {
+      // ignore
+    }
+    handlers.onError?.(msg);
+    return;
+  }
+  const reader = res.body?.getReader();
+  if (!reader) {
+    handlers.onError?.("未接收到流式响应");
+    return;
+  }
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  let curEvent = "message";
+
+  const dispatchBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let ev = curEvent;
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        ev = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const raw = dataLines.join("\n");
+    try {
+      const parsed = JSON.parse(raw);
+      if (ev === "trace") {
+        handlers.onTrace?.(parsed as OutlineAiChatTrace);
+      } else if (ev === "result") {
+        handlers.onResult?.(parsed as OutlineAiChatResult);
+      } else if (ev === "error") {
+        handlers.onError?.(String(parsed?.message || "AI 大纲规划失败"));
+      }
+    } catch {
+      // ignore malformed heartbeat/comment frames
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx = buffer.indexOf("\n\n");
+    while (idx >= 0) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      if (block.trim() && !block.trim().startsWith(":")) {
+        dispatchBlock(block);
+      }
+      idx = buffer.indexOf("\n\n");
+    }
+  }
+  if (buffer.trim() && !buffer.trim().startsWith(":")) {
+    dispatchBlock(buffer);
+  }
+}
+
 // ===== 导出 =====
+export const useBidGenPreDeliveryCheck = () => {
+  const [{ data, loading, error }, fetchPreDeliveryCheck] = useAxios(
+    { url: "/zb/file-gen/project/pre-delivery-check", method: "POST" },
+    { useCache: false, manual: true },
+  );
+  return {
+    preCheckData: data?.data || null,
+    preCheckLoading: loading,
+    preCheckError: error,
+    fetchPreDeliveryCheck,
+  };
+};
+
 export const useBidGenRecordExport = () => {
   const [{ loading, error }, fetchRecord] = useAxios(
     { url: "/zb/file-gen/export/record", method: "POST" },
@@ -611,9 +740,15 @@ export type QuickUploadedImage = {
   url: string;
 };
 
+export type QuickMaterialType =
+  | "qualification"
+  | "performance"
+  | "personnel"
+  | "product";
+
 export type QuickUploadMaterialResult = {
   id: number;
-  materialType: "qualification" | "performance";
+  materialType: QuickMaterialType;
   name: string;
   images: QuickUploadedImage[];
 };
@@ -626,28 +761,26 @@ function encodeObjectKeyPath(objectKey: string): string {
 }
 
 /**
- * 现场快速补传素材（资质/业绩），携带 sync_index=true 同步写入向量索引立即可用。
+ * 现场快速补传素材（资质/业绩/核心人员/产品与知产），携带 sync_index=true 同步写入向量索引立即可用。
  */
 export async function quickUploadMaterial(params: {
-  materialType: "qualification" | "performance";
+  materialType: QuickMaterialType;
   name: string;
   description?: string;
   files: File[];
 }): Promise<QuickUploadMaterialResult> {
   const fd = new FormData();
+  fd.append("asset_type", params.materialType);
+  fd.append("type", params.materialType);
   fd.append("name", params.name.trim());
   if (params.description?.trim()) {
     fd.append("description", params.description.trim());
   }
   fd.append("sync_index", "true");
   for (const file of params.files) {
-    fd.append("files", file);
+    fd.append("file", file);
   }
-  const endpoint =
-    params.materialType === "performance"
-      ? "/api/material/performance/add"
-      : "/api/material/qualification/add";
-  const res = await fetch(endpoint, {
+  const res = await fetch("/api/material/assets", {
     method: "POST",
     body: fd,
     credentials: "include",
@@ -658,8 +791,11 @@ export async function quickUploadMaterial(params: {
   } catch {
     throw new Error("上传素材失败，服务器返回格式异常");
   }
-  if (!res.ok || payload?.code !== 200 || !payload?.data?.id) {
-    throw new Error(payload?.msg || `上传素材失败（${res.status}）`);
+  const okCode = payload?.code === 0 || payload?.code === 200;
+  if (!res.ok || !okCode || !payload?.data?.id) {
+    throw new Error(
+      payload?.message || payload?.msg || `上传素材失败（${res.status}）`,
+    );
   }
   const rawImages = Array.isArray(payload.data.images) ? payload.data.images : [];
   return {
@@ -679,23 +815,26 @@ export async function quickUploadMaterial(params: {
 
 export type LibraryMaterialOption = {
   id: number;
-  materialType: "qualification" | "performance";
+  materialType: QuickMaterialType;
   name: string;
   description?: string;
 };
 
-/** 检索当前用户的企业资质/业绩列表（供暂停选库与编辑器占位替换使用）。 */
+/** 检索当前用户的企业资产列表（支持资质/业绩/核心人员/产品与知产）。 */
 export async function searchLibraryMaterials(
-  materialType: "qualification" | "performance",
+  materialType: QuickMaterialType,
   keyword = "",
 ): Promise<LibraryMaterialOption[]> {
-  const qs = new URLSearchParams({ pageNum: "1", pageSize: "20" });
+  const qs = new URLSearchParams({
+    pageNum: "1",
+    pageSize: "20",
+    assetType: materialType,
+  });
   if (keyword.trim()) qs.set("keyword", keyword.trim());
-  const url =
-    materialType === "performance"
-      ? `/api/material/performance/list?${qs.toString()}`
-      : `/api/material/qualification/list?${qs.toString()}`;
-  const res = await fetch(url, { method: "GET", credentials: "include" });
+  const res = await fetch(`/api/material/assets?${qs.toString()}`, {
+    method: "GET",
+    credentials: "include",
+  });
   if (!res.ok) return [];
   try {
     const payload = await res.json();
@@ -716,14 +855,13 @@ export async function searchLibraryMaterials(
 
 /** 读取指定素材的图片附件列表（用于编辑器内一键把占位块替换为真实图片）。 */
 export async function fetchLibraryMaterialImages(
-  materialType: "qualification" | "performance",
+  materialType: QuickMaterialType,
   materialId: number,
 ): Promise<QuickUploadedImage[]> {
-  const url =
-    materialType === "performance"
-      ? `/api/material/performance/${materialId}`
-      : `/api/material/qualification/${materialId}`;
-  const res = await fetch(url, { method: "GET", credentials: "include" });
+  const res = await fetch(`/api/material/assets/${materialId}`, {
+    method: "GET",
+    credentials: "include",
+  });
   if (!res.ok) return [];
   try {
     const payload = await res.json();

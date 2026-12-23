@@ -32,9 +32,12 @@ class MaterialImageMeta(BaseModel):
     object_key: str = ""
 
 
+MaterialTypeLiteral = Literal["qualification", "performance", "personnel", "product", "template"]
+
+
 class MaterialIndexItem(BaseModel):
     material_id: int
-    material_type: Literal["qualification", "performance", "template"]
+    material_type: MaterialTypeLiteral
     name: str
     description: str = ""
     ocr_text: str = ""
@@ -54,14 +57,14 @@ class MaterialIndexUpsertRequest(BaseModel):
 
 class MaterialIndexRebuildRequest(BaseModel):
     embedding_config: EmbeddingConfig
-    material_type: Optional[Literal["qualification", "performance", "template"]] = None
+    material_type: Optional[MaterialTypeLiteral] = None
     items: list[MaterialIndexItem] = Field(default_factory=list)
 
 
 class MaterialSearchRequest(BaseModel):
     embedding_config: EmbeddingConfig
     query: str
-    material_type: Optional[Literal["qualification", "performance", "template"]] = None
+    material_type: Optional[MaterialTypeLiteral] = None
     valid_only: bool = False
     min_contract_amount: Optional[float] = None
     top_k: int = Field(default=8, ge=1, le=50)
@@ -314,6 +317,7 @@ class BidGenOutlineNodeInput(BaseModel):
     target_words: int = 600
     children: list[str] = Field(default_factory=list)
     clause_ids: list[int] = Field(default_factory=list)
+    bound_clauses: list[dict[str, Any]] = Field(default_factory=list)
     existing_content: str = ""
     is_required_file: bool = False
     chapter_type: str = ""
@@ -323,7 +327,7 @@ class BidGenOutlineNodeInput(BaseModel):
     writing_guidance: str = ""
     prebound_materials: list[dict[str, Any]] = Field(default_factory=list)
 
-    @field_validator("children", "clause_ids", "prebound_scoring_refs", "prebound_materials", mode="before")
+    @field_validator("children", "clause_ids", "bound_clauses", "prebound_scoring_refs", "prebound_materials", mode="before")
     @classmethod
     def _coerce_none_list(cls, v: Any) -> Any:
         return [] if v is None else v
@@ -342,7 +346,7 @@ class BidGenRunRequest(BaseModel):
     tender_project_id: int = 0
     project_name: str = ""
     global_context: str = ""
-    length_tier: Literal["concise", "standard", "detailed"] = "standard"
+    length_tier: Literal["draft", "concise", "standard", "detailed"] = "standard"
     gen_mode: Literal["write", "rewrite", "expand", "condense"] = "write"
     instruction: str = ""
     is_anonymous: bool = False

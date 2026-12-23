@@ -10,6 +10,7 @@ import {
   Box,
   Button,
   Flex,
+  Grid,
   Input,
   Modal,
   ModalBody,
@@ -34,11 +35,12 @@ type Props = {
   onConfirm: (mode: GenMode, tier: string, instruction: string) => void;
 };
 
-// 篇幅档位：口径为全篇字数下限，与后端 concise/standard/detailed 三档一一对应
+// 篇幅档位：口径为全篇商业标书字数下限，与后端 draft/concise/standard/detailed 四档一一对应
 const TIERS = [
-  { key: "concise", label: "精简", desc: "3000 字+" },
-  { key: "standard", label: "标准", desc: "5000 字+" },
-  { key: "detailed", label: "详细", desc: "8000 字+" },
+  { key: "draft", label: "快速草稿", desc: "5,000 字+" },
+  { key: "concise", label: "精简", desc: "8,000 字+" },
+  { key: "standard", label: "标准", desc: "20,000 字+" },
+  { key: "detailed", label: "详细", desc: "40,000 字+" },
 ];
 
 const OPERATIONS: {
@@ -77,7 +79,7 @@ function tierLabel(key: string): string {
 
 function tierDesc(key: string): string {
   const t = TIERS.find((x) => x.key === key);
-  return t ? `全篇 ${t.desc}` : "全篇 5000 字+";
+  return t ? `全篇 ${t.desc}` : "全篇 20,000 字+";
 }
 
 export default function ChapterAiModal({
@@ -256,14 +258,18 @@ export default function ChapterAiModal({
             <Text fontSize="xs" fontWeight="600" color="gray.600" mb={2}>
               目标篇幅
             </Text>
-            <Flex gap={1.5} role="radiogroup" aria-label="目标篇幅">
+            <Grid
+              templateColumns="repeat(2, minmax(0, 1fr))"
+              gap={1.5}
+              role="radiogroup"
+              aria-label="目标篇幅"
+            >
               {TIERS.map((t) => {
                 const selected = tier === t.key;
                 return (
                   <Button
                     key={t.key}
                     size="sm"
-                    flex="1"
                     role="radio"
                     aria-checked={selected}
                     variant={selected ? "solid" : "outline"}
@@ -271,6 +277,7 @@ export default function ChapterAiModal({
                     color={selected ? "white" : "gray.600"}
                     borderColor="primary.200"
                     borderRadius="lg"
+                    whiteSpace="nowrap"
                     _hover={{ opacity: 0.9 }}
                     _focusVisible={{
                       boxShadow: "0 0 0 3px rgba(212,168,83,0.45)",
@@ -283,7 +290,7 @@ export default function ChapterAiModal({
                   </Button>
                 );
               })}
-            </Flex>
+            </Grid>
             <Text fontSize="xs" color="gray.500" mt={2}>
               {op.label} · 目标篇幅：{tierLabel(tier)}（{tierDesc(tier)}）
             </Text>

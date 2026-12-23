@@ -72,7 +72,7 @@ class BlueprintScoringRef(BaseModel):
 class BlueprintRequiredMaterial(BaseModel):
     need_id: str
     name: str
-    material_type: Literal["qualification", "performance", "template", "other"] = "qualification"
+    material_type: Literal["qualification", "performance", "personnel", "product", "template", "other"] = "qualification"
     description: str = ""
     mandatory: bool = True
     query: str = ""
@@ -229,7 +229,7 @@ class ExtractedFormatTemplate(BaseModel):
 
 class MandatoryDocItem(BaseModel):
     name: str
-    material_type: Literal["qualification", "performance", "template", "form", "other"] = "form"
+    material_type: Literal["qualification", "performance", "personnel", "product", "template", "form", "other"] = "form"
     clause_ids: list[int] = Field(default_factory=list)
     evidence_ids: list[int] = Field(default_factory=list)
     reason: str = ""
@@ -279,7 +279,7 @@ class SkeletonOutput(BaseModel):
 
 class NodeBindingMaterial(BaseModel):
     name: str
-    material_type: Literal["qualification", "performance", "template", "other"] = "qualification"
+    material_type: Literal["qualification", "performance", "personnel", "product", "template", "other"] = "qualification"
     description: str = ""
     mandatory: bool = True
     query: str = ""

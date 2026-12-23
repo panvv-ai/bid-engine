@@ -47,11 +47,12 @@ import {
   quickUploadMaterial,
   searchLibraryMaterials,
   type LibraryMaterialOption,
+  type QuickMaterialType,
   type QuickUploadedImage,
 } from "@/service/bid-gen";
 
 export type QuickMaterialSelection = {
-  materialType: "qualification" | "performance";
+  materialType: QuickMaterialType;
   materialId: number;
   name: string;
   images: QuickUploadedImage[];
@@ -83,10 +84,12 @@ const inputSx = {
   _disabled: { bg: "gray.50", color: "gray.400", cursor: "not-allowed" },
 };
 
-function normalizeType(raw?: string): "qualification" | "performance" {
-  return raw?.trim().toLowerCase() === "performance"
-    ? "performance"
-    : "qualification";
+function normalizeType(raw?: string): QuickMaterialType {
+  const v = raw?.trim().toLowerCase();
+  if (v === "performance" || v === "personnel" || v === "product") {
+    return v;
+  }
+  return "qualification";
 }
 
 export default function QuickMaterialModal({
@@ -100,7 +103,7 @@ export default function QuickMaterialModal({
   onComplete,
 }: Props) {
   const [tabIndex, setTabIndex] = useState(defaultTab === "library" ? 1 : 0);
-  const [materialType, setMaterialType] = useState<"qualification" | "performance">(
+  const [materialType, setMaterialType] = useState<QuickMaterialType>(
     normalizeType(suggestedType),
   );
   const [name, setName] = useState(suggestedName);
@@ -111,7 +114,7 @@ export default function QuickMaterialModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 素材库选择 Tab 状态
-  const [libType, setLibType] = useState<"qualification" | "performance">(
+  const [libType, setLibType] = useState<QuickMaterialType>(
     normalizeType(suggestedType),
   );
   const [keyword, setKeyword] = useState("");
@@ -134,7 +137,7 @@ export default function QuickMaterialModal({
   }, [isOpen, defaultTab, suggestedName, suggestedType]);
 
   const loadLibrary = useCallback(
-    async (type: "qualification" | "performance", kw: string) => {
+    async (type: QuickMaterialType, kw: string) => {
       setLibLoading(true);
       try {
         const list = await searchLibraryMaterials(type, kw);
@@ -318,19 +321,23 @@ export default function QuickMaterialModal({
                     </FormLabel>
                     <RadioGroup
                       value={materialType}
-                      onChange={(v) =>
-                        setMaterialType(v as "qualification" | "performance")
-                      }
+                      onChange={(v) => setMaterialType(v as QuickMaterialType)}
                       isDisabled={uploading}
                     >
-                      <Stack direction="row" spacing={5}>
+                      <Flex wrap="wrap" gap={4}>
                         <Radio value="qualification" size="sm" colorScheme="primary">
                           <Text fontSize="xs">企业资质 / 证书</Text>
                         </Radio>
                         <Radio value="performance" size="sm" colorScheme="primary">
-                          <Text fontSize="xs">历史项目业绩</Text>
+                          <Text fontSize="xs">企业业绩</Text>
                         </Radio>
-                      </Stack>
+                        <Radio value="personnel" size="sm" colorScheme="primary">
+                          <Text fontSize="xs">核心人员</Text>
+                        </Radio>
+                        <Radio value="product" size="sm" colorScheme="primary">
+                          <Text fontSize="xs">产品与知产</Text>
+                        </Radio>
+                      </Flex>
                     </RadioGroup>
                   </FormControl>
 
@@ -359,7 +366,11 @@ export default function QuickMaterialModal({
                       placeholder={
                         materialType === "performance"
                           ? "例如：业主单位、合同金额（万元）、完工时间等"
-                          : "例如：证书编号、有效期至、发证机关等"
+                          : materialType === "personnel"
+                            ? "例如：姓名、拟任岗位、职称/执业资格、社保年限等"
+                            : materialType === "product"
+                              ? "例如：品牌型号、软著/专利号、CMA检测报告编号及有效期等"
+                              : "例如：证书编号、有效期至、发证机关等"
                       }
                       value={description}
                       isDisabled={uploading}
@@ -450,22 +461,25 @@ export default function QuickMaterialModal({
               {/* Tab 2: 从现有素材库选用 */}
               <TabPanel p={0}>
                 <Flex gap={2} mb={3} align="center" flexWrap="wrap">
-                  <Button
-                    size="xs"
-                    variant={libType === "qualification" ? "solid" : "outline"}
-                    colorScheme="primary"
-                    onClick={() => setLibType("qualification")}
-                  >
-                    企业资质
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant={libType === "performance" ? "solid" : "outline"}
-                    colorScheme="primary"
-                    onClick={() => setLibType("performance")}
-                  >
-                    项目业绩
-                  </Button>
+                  {(
+                    [
+                      { key: "qualification", label: "企业资质" },
+                      { key: "performance", label: "企业业绩" },
+                      { key: "personnel", label: "核心人员" },
+                      { key: "product", label: "产品与知产" },
+                    ] as Array<{ key: QuickMaterialType; label: string }>
+                  ).map((cat) => (
+                    <Button
+                      key={cat.key}
+                      size="xs"
+                      variant={libType === cat.key ? "solid" : "outline"}
+                      colorScheme="primary"
+                      whiteSpace="nowrap"
+                      onClick={() => setLibType(cat.key)}
+                    >
+                      {cat.label}
+                    </Button>
+                  ))}
                   <Flex flex="1" minW="160px" align="center" position="relative">
                     <Input
                       size="xs"

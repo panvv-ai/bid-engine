@@ -10,7 +10,17 @@ import (
 	"bid-engine/pkg/service/biddoc"
 )
 
-var regexpNumberedList = regexp.MustCompile(`^\d+\.\s+`)
+var (
+	regexpNumberedList  = regexp.MustCompile(`^\d+\.\s+`)
+	regexpCaptionPrefix = regexp.MustCompile(`^([图表])\s*(\d+)\s*[-–—]\s*(\d+)([\s　]+.*)$`)
+	regexpInlineBold    = regexp.MustCompile(`\*\*([^*]+)\*\*|__([^_]+)__`)
+)
+
+// pmMark ProseMirror 内联样式标记（如 bold / italic）
+type pmMark struct {
+	Type  string                 `json:"type"`
+	Attrs map[string]interface{} `json:"attrs,omitempty"`
+}
 
 // pmNode ProseMirror JSON 节点
 type pmNode struct {
@@ -18,6 +28,7 @@ type pmNode struct {
 	Attrs   map[string]interface{} `json:"attrs,omitempty"`
 	Content []pmNode               `json:"content,omitempty"`
 	Text    string                 `json:"text,omitempty"`
+	Marks   []pmMark               `json:"marks,omitempty"`
 }
 
 func textNode(text string) pmNode {
@@ -204,6 +215,7 @@ func mergeChapter(docJSON string, chapter []pmNode) (string, error) {
 	replaced = append(replaced, doc.Content[end:]...)
 	doc.Content = replaced
 	doc = sanitizePMDoc(doc)
+	renumberDocumentCaptions(&doc)
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return "", err
@@ -245,9 +257,9 @@ func textToPMJSON(text string) []pmNode {
 				nodes = append(nodes, textToPMJSON(strings.TrimSpace(lines[1]))...)
 			}
 		default:
-			// 单行内可能有换行，合并为一段
+			// 单行内可能有换行，合并为一段，并保留 **加粗** 标记
 			flat := strings.ReplaceAll(block, "\n", " ")
-			nodes = append(nodes, paragraphNode(textNode(cleanInline(flat))))
+			nodes = append(nodes, paragraphNode(parseInlineNodes(flat)...))
 		}
 	}
 	if len(nodes) == 0 {
@@ -276,6 +288,156 @@ func cleanInline(s string) string {
 	s = strings.ReplaceAll(s, "__", "")
 	s = strings.ReplaceAll(s, "`", "")
 	return strings.TrimSpace(s)
+}
+
+// parseInlineNodes 将 Markdown 行内 **加粗** / __加粗__ 保留为 ProseMirror bold mark，
+// 让“完全响应”“2 小时内到场”等关键商业承诺在编辑器与导出 Word 中突出呈现。
+func parseInlineNodes(raw string) []pmNode {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(raw, "`", ""))
+	if cleaned == "" {
+		return nil
+	}
+	matches := regexpInlineBold.FindAllStringSubmatchIndex(cleaned, -1)
+	if len(matches) == 0 {
+		plain := cleanInline(cleaned)
+		if plain == "" {
+			return nil
+		}
+		return []pmNode{textNode(plain)}
+	}
+	nodes := make([]pmNode, 0, len(matches)*2+1)
+	cursor := 0
+	for _, m := range matches {
+		if m[0] > cursor {
+			seg := strings.ReplaceAll(strings.ReplaceAll(cleaned[cursor:m[0]], "**", ""), "__", "")
+			if seg != "" {
+				nodes = append(nodes, textNode(seg))
+			}
+		}
+		boldText := ""
+		if m[2] >= 0 && m[3] >= 0 {
+			boldText = cleaned[m[2]:m[3]]
+		} else if m[4] >= 0 && m[5] >= 0 {
+			boldText = cleaned[m[4]:m[5]]
+		}
+		if strings.TrimSpace(boldText) != "" {
+			nodes = append(nodes, pmNode{
+				Type:  "text",
+				Text:  boldText,
+				Marks: []pmMark{{Type: "bold"}},
+			})
+		}
+		cursor = m[1]
+	}
+	if cursor < len(cleaned) {
+		seg := strings.ReplaceAll(strings.ReplaceAll(cleaned[cursor:], "**", ""), "__", "")
+		if seg != "" {
+			nodes = append(nodes, textNode(seg))
+		}
+	}
+	if len(nodes) == 0 {
+		return []pmNode{textNode(cleanInline(cleaned))}
+	}
+	return nodes
+}
+
+// renumberDocumentCaptions 在全篇文档范围内按“章序号（第 N 章）”统一重排所有图注/表注编号，
+// 彻底解决同一大章下多个小节（如 1.1 / 1.2）均从 1 开始导致重复出现“表 1-1 / 图 1-1”的问题。
+func renumberDocumentCaptions(doc *pmNode) {
+	if doc == nil || len(doc.Content) == 0 {
+		return
+	}
+	// 判断文档是否含 level=1 文档根标题（若含根标题，则 level=2 为一级大章；否则 level=1 为一级大章）
+	topChapterLevel := 1
+	for _, n := range doc.Content {
+		if n.Type == "heading" {
+			lvl := headingLevelFromAttrs(n.Attrs)
+			if lvl == 1 {
+				if _, ok := outlineIDFromAttrs(n.Attrs); ok {
+					// 若存在多个 level=2 章节且首个 level=1 是文档标题，则以 level=2 为大章
+					hasL2 := false
+					for _, other := range doc.Content {
+						if other.Type == "heading" && headingLevelFromAttrs(other.Attrs) == 2 {
+							if _, ok2 := outlineIDFromAttrs(other.Attrs); ok2 {
+								hasL2 = true
+								break
+							}
+						}
+					}
+					if hasL2 && !strings.HasPrefix(strings.TrimSpace(pmPlainText(n)), "第") {
+						topChapterLevel = 2
+					}
+				}
+			}
+			break
+		}
+	}
+
+	chapterNo := 0
+	figSeq := map[int]int{}
+	tblSeq := map[int]int{}
+
+	for i := range doc.Content {
+		node := &doc.Content[i]
+		if node.Type == "heading" {
+			if _, ok := outlineIDFromAttrs(node.Attrs); ok {
+				lvl := headingLevelFromAttrs(node.Attrs)
+				if lvl == topChapterLevel {
+					chapterNo++
+				}
+			}
+			continue
+		}
+		if node.Type != "paragraph" || len(node.Content) != 1 || node.Content[0].Type != "text" {
+			continue
+		}
+		text := strings.TrimSpace(node.Content[0].Text)
+		m := regexpCaptionPrefix.FindStringSubmatch(text)
+		if len(m) != 5 {
+			continue
+		}
+		kind := m[1]
+		suffix := m[4]
+		ch := chapterNo
+		if ch <= 0 {
+			ch = 1
+		}
+		if kind == "图" {
+			figSeq[ch]++
+			node.Content[0].Text = fmt.Sprintf("图 %d-%d%s", ch, figSeq[ch], suffix)
+		} else {
+			tblSeq[ch]++
+			node.Content[0].Text = fmt.Sprintf("表 %d-%d%s", ch, tblSeq[ch], suffix)
+		}
+	}
+}
+
+func headingLevelFromAttrs(attrs map[string]interface{}) int {
+	if attrs == nil {
+		return 0
+	}
+	switch v := attrs["level"].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int32:
+		return int(v)
+	case int64:
+		return int(v)
+	}
+	return 0
+}
+
+func pmPlainText(n pmNode) string {
+	if n.Type == "text" {
+		return n.Text
+	}
+	var sb strings.Builder
+	for _, c := range n.Content {
+		sb.WriteString(pmPlainText(c))
+	}
+	return sb.String()
 }
 
 func isBulletList(block string) bool {
@@ -315,7 +477,7 @@ func bulletListNode(block string) pmNode {
 			continue
 		}
 		t = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "- "), "* "))
-		items = append(items, pmNode{Type: "listItem", Content: []pmNode{paragraphNode(textNode(cleanInline(t)))}})
+		items = append(items, pmNode{Type: "listItem", Content: []pmNode{paragraphNode(parseInlineNodes(t)...)}})
 	}
 	return pmNode{Type: "bulletList", Content: items}
 }
@@ -334,7 +496,7 @@ func orderedListNode(block string) pmNode {
 		items = append(items, pmNode{
 			Type: "listItem",
 			Content: []pmNode{
-				paragraphNode(textNode(cleanInline(strings.TrimSpace(t[idx+2:])))),
+				paragraphNode(parseInlineNodes(strings.TrimSpace(t[idx+2:]))...),
 			},
 		})
 	}
@@ -369,7 +531,7 @@ func tableNode(rows [][]string) pmNode {
 			if i == 0 {
 				cType = "tableHeader"
 			}
-			cells = append(cells, pmNode{Type: cType, Content: []pmNode{paragraphNode(textNode(cell))}})
+			cells = append(cells, pmNode{Type: cType, Content: []pmNode{paragraphNode(parseInlineNodes(cell)...)}})
 		}
 		tableContent = append(tableContent, pmNode{Type: "tableRow", Content: cells})
 	}

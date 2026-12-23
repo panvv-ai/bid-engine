@@ -214,26 +214,30 @@ export default function KnowledgeDetailPage({ params }: any) {
   const materialTypeFromPath = useMemo(() => {
     if (pathname.includes("/qualification/")) return "qualification";
     if (pathname.includes("/performance/")) return "performance";
+    if (pathname.includes("/personnel/")) return "personnel";
+    if (pathname.includes("/products/") || pathname.includes("/product/")) return "product";
     if (pathname.includes("/template/")) return "template";
     return "";
   }, [pathname]);
 
   const detailApiUrl = useMemo(() => {
-    if (materialTypeFromPath) {
-      return `/material/${materialTypeFromPath}/detail/${materialId}`;
-    }
-    return `/material/detail/${materialId}`;
-  }, [materialTypeFromPath, materialId]);
+    return `/material/assets/${materialId}`;
+  }, [materialId]);
 
   // 返回目标：按素材类型回到各自的列表页，无法判定时回到素材库默认入口
-  const listRoute = materialTypeFromPath
-    ? `/material/${materialTypeFromPath}`
-    : "/material/knowledge";
+  const listRoute =
+    materialTypeFromPath === "product"
+      ? "/material/products"
+      : materialTypeFromPath
+        ? `/material/${materialTypeFromPath}`
+        : "/material/qualification";
   const listLabel =
     {
       qualification: "企业资质",
       performance: "企业业绩",
-      template: "文档模板",
+      personnel: "核心人员",
+      product: "产品与知产",
+      template: "标书模板",
     }[materialTypeFromPath as string] || "素材库";
 
   const { detailData, detailLoading, fetchDetail } = useMaterialDetail();

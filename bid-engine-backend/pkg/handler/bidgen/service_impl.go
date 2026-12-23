@@ -70,6 +70,7 @@ const (
 
 // 篇幅档位
 const (
+	LengthDraft    = "draft"
 	LengthConcise  = "concise"
 	LengthStandard = "standard"
 	LengthDetailed = "detailed"
@@ -480,9 +481,10 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 		resp.DocVersion = dc.Version
 	}
 
-	// 大纲树
+	// 大纲树（含蓝图富规格，供大纲确认页与导出导引表复用）
 	outlineNodes, _ := s.repo.GetOutlineByProjectID(c, pid)
-	resp.Outline = buildOutlineResp(outlineNodes)
+	specByOutlineID := s.loadOutlineSpecMap(c.Request.Context(), pid)
+	resp.Outline = buildOutlineRespWithSpecs(outlineNodes, specByOutlineID)
 	detailDone, detailTotal, _ := generationCompletion(outlineNodes)
 	resp.Progress = displayProjectProgress(proj.Status, proj.Progress, int64(detailDone), int64(detailTotal))
 
@@ -495,6 +497,8 @@ func (s *svcImpl) GetProjectDetail(c *gin.Context) {
 			LotLabel:      cover.LotLabel,
 			TendererName:  cover.TendererName,
 			BidderName:    cover.BidderName,
+			CopyType:      cover.CopyType,
+			VolumeLabel:   cover.VolumeLabel,
 			Date:          cover.Date,
 		}
 		resp.CompanyName = cover.BidderName
@@ -757,7 +761,8 @@ func (s *svcImpl) GetOutline(c *gin.Context) {
 		return
 	}
 	nodes, _ := s.repo.GetOutlineByProjectID(c, pid)
-	c.JSON(200, gin.H{"code": 200, "data": gin.H{"outline": buildOutlineResp(nodes)}})
+	specByOutlineID := s.loadOutlineSpecMap(c.Request.Context(), pid)
+	c.JSON(200, gin.H{"code": 200, "data": gin.H{"outline": buildOutlineRespWithSpecs(nodes, specByOutlineID)}})
 }
 
 func (s *svcImpl) AddOutlineNode(c *gin.Context) {
@@ -1141,10 +1146,30 @@ func parseInt64(s string) int64 {
 	return v
 }
 
+// loadOutlineSpecMap 一次性加载项目下全部大纲富规格（避免 N+1 查询）
+func (s *svcImpl) loadOutlineSpecMap(ctx context.Context, projectID int64) map[int64]*model.BidGenOutlineSpec {
+	out := make(map[int64]*model.BidGenOutlineSpec)
+	if projectID <= 0 || s.repo == nil || s.repo.DB() == nil {
+		return out
+	}
+	var specs []*model.BidGenOutlineSpec
+	if err := s.repo.DB().WithContext(ctx).Where("project_id = ?", projectID).Find(&specs).Error; err != nil {
+		return out
+	}
+	for _, sp := range specs {
+		out[sp.OutlineID] = sp
+	}
+	return out
+}
+
 func buildOutlineResp(nodes []*model.BidGenOutline) []entity.BidGenOutlineResp {
+	return buildOutlineRespWithSpecs(nodes, nil)
+}
+
+func buildOutlineRespWithSpecs(nodes []*model.BidGenOutline, specByOutlineID map[int64]*model.BidGenOutlineSpec) []entity.BidGenOutlineResp {
 	resp := make([]entity.BidGenOutlineResp, 0, len(nodes))
 	for _, n := range nodes {
-		resp = append(resp, entity.BidGenOutlineResp{
+		item := entity.BidGenOutlineResp{
 			ID:             n.ID,
 			ProjectID:      n.ProjectID,
 			ParentID:       n.ParentID,
@@ -1157,7 +1182,32 @@ func buildOutlineResp(nodes []*model.BidGenOutline) []entity.BidGenOutlineResp {
 			Source:         n.Source,
 			IsRequiredFile: n.IsRequiredFile,
 			IsAiSuggested:  n.IsAiSuggested,
-		})
+		}
+		if specByOutlineID != nil {
+			if sp := specByOutlineID[n.ID]; sp != nil {
+				specResp := &entity.BidGenOutlineSpecResp{
+					ChapterType:       sp.ChapterType,
+					ScoreWeight:       sp.ScoreWeight,
+					HasFormatTemplate: strings.TrimSpace(sp.FormatTemplateText) != "",
+					WritingGuidance:   sp.WritingGuidance,
+					SuggestedWords:    sp.SuggestedWords,
+				}
+				if strings.TrimSpace(sp.ScoringRefsJSON) != "" {
+					var refs []map[string]any
+					if json.Unmarshal([]byte(sp.ScoringRefsJSON), &refs) == nil && len(refs) > 0 {
+						specResp.ScoringRefs = refs
+					}
+				}
+				if strings.TrimSpace(sp.RequiredMaterialsJSON) != "" {
+					var mats []map[string]any
+					if json.Unmarshal([]byte(sp.RequiredMaterialsJSON), &mats) == nil && len(mats) > 0 {
+						specResp.RequiredMaterials = mats
+					}
+				}
+				item.Spec = specResp
+			}
+		}
+		resp = append(resp, item)
 	}
 	return resp
 }

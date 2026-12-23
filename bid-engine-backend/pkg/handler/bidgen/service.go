@@ -43,6 +43,7 @@ type Service interface {
 	SyncOutline(c *gin.Context)         // 编辑器文档标题结构 → 大纲表对账
 	UnconfirmOutline(c *gin.Context)    // 撤销大纲确认（draft → outline_review，仅未生成章节时）
 	CompleteOutlineNode(c *gin.Context) // 人工标记章节写作完成/取消完成（重算整体状态）
+	OutlineAiChat(c *gin.Context)       // 空白与模板标书 AI 对话式大纲规划（SSE）
 
 	// ===== AI 生成（SSE）=====
 	GenerateFull(c *gin.Context)
@@ -53,7 +54,8 @@ type Service interface {
 	CancelGenerate(c *gin.Context)
 	Rewrite(c *gin.Context) // AI 重写选中片段（终态审阅场景，无落库）
 
-	// ===== 导出 =====
+	// ===== 导出与交付体检 =====
+	PreDeliveryCheck(c *gin.Context) // 交付前全篇体检（占位符/暗标/跨章承诺一致性/评分覆盖）
 	ExportPDF(c *gin.Context)
 	ExportPageMap(c *gin.Context) // 两遍导出：回读章节真实页码
 	RecordExport(c *gin.Context)

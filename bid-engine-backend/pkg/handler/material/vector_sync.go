@@ -51,8 +51,12 @@ func (s *svcImpl) SyncMaterialIndexNow(ctx context.Context, companyID int32, use
 		targetCID = companyID
 	}
 	item := snapshotToIndexItem(snap)
-	_, err = s.agentClient.UpsertMaterials(callCtx, int64(targetCID), targetUID, toAgentEmbeddingCfg(embCfg), []agentclient.MaterialIndexItem{item})
-	return err
+	if _, err = s.agentClient.UpsertMaterials(callCtx, int64(targetCID), targetUID, toAgentEmbeddingCfg(embCfg), []agentclient.MaterialIndexItem{item}); err != nil {
+		_ = s.repo.UpdateAssetSystemFields(callCtx, materialID, map[string]interface{}{"index_status": "failed", "last_error": err.Error()})
+		return err
+	}
+	_ = s.repo.MarkAssetsIndexSynced(callCtx, targetUID, []int64{materialID})
+	return nil
 }
 
 // SyncUserMaterialsNow 同步将当前用户最新素材库写入 bid-agent 向量索引（用于用户外部上传素材后点击“素材库已更新”重检）。
@@ -75,11 +79,16 @@ func (s *svcImpl) SyncUserMaterialsNow(ctx context.Context, companyID int32, use
 		return err
 	}
 	items := make([]agentclient.MaterialIndexItem, 0, len(snaps))
+	syncedIDs := make([]int64, 0, len(snaps))
 	for _, snap := range snaps {
 		items = append(items, snapshotToIndexItem(snap))
+		syncedIDs = append(syncedIDs, snap.MaterialID)
 	}
-	_, err = s.agentClient.RebuildMaterials(callCtx, int64(companyID), userID, toAgentEmbeddingCfg(embCfg), "", items)
-	return err
+	if _, err = s.agentClient.RebuildMaterials(callCtx, int64(companyID), userID, toAgentEmbeddingCfg(embCfg), "", items); err != nil {
+		return err
+	}
+	_ = s.repo.MarkAssetsIndexSynced(callCtx, userID, syncedIDs)
+	return nil
 }
 
 // syncMaterialIndexAsync 异步将单条素材同步到 bid-agent pgvector 索引（按 user_id 强隔离，兼容个人与企业账号）。
@@ -118,7 +127,10 @@ func (s *svcImpl) syncMaterialIndexAsync(companyID int32, userID int64, material
 		if _, err := s.agentClient.UpsertMaterials(ctx, int64(snap.CompanyID), targetUID, toAgentEmbeddingCfg(embCfg), []agentclient.MaterialIndexItem{item}); err != nil {
 			s.logger.Warnw("素材向量同步：推送 bid-agent 失败",
 				"user_id", targetUID, "company_id", snap.CompanyID, "material_type", materialType, "material_id", materialID, "err", err)
+			_ = s.repo.UpdateAssetSystemFields(ctx, materialID, map[string]interface{}{"index_status": "failed", "last_error": err.Error()})
+			return
 		}
+		_ = s.repo.MarkAssetsIndexSynced(ctx, targetUID, []int64{materialID})
 	}()
 }
 
@@ -160,7 +172,7 @@ func (s *svcImpl) RebuildMaterialIndex(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 
 	mt := strings.TrimSpace(req.MaterialType)
-	if mt != "" && mt != "qualification" && mt != "performance" && mt != "template" {
+	if mt != "" && !repoMaterial.IsValidAssetType(mt) {
 		handler.SendNormalResp(c, entity.ErrCodeParam, "不支持的素材分类 material_type", nil)
 		return
 	}
@@ -182,9 +194,9 @@ func (s *svcImpl) RebuildMaterialIndex(c *gin.Context) {
 		return
 	}
 
-	// 1. 最细粒度：单条/指定多条重建（资质/业绩先重走 Docling/OCR 持久化到 MySQL，再重新向量化）
+	// 1. 最细粒度：单条/指定多条重建（非模板类先重走 Docling/OCR 持久化到 MySQL，再重新向量化）
 	if len(req.MaterialIDs) > 0 {
-		if mt == "qualification" || mt == "performance" {
+		if mt != "template" {
 			// 先校验素材归属后再逐条重跑 Docling/OCR 并落库 MySQL material_ocr_result
 			ownedSnaps, err := s.repo.ListUserMaterialSnapshotsByIDs(ctx, u.UserID, mt, req.MaterialIDs)
 			if err != nil {
@@ -212,8 +224,10 @@ func (s *svcImpl) RebuildMaterialIndex(c *gin.Context) {
 			return
 		}
 		items := make([]agentclient.MaterialIndexItem, 0, len(snaps))
+		syncedIDs := make([]int64, 0, len(snaps))
 		for _, snap := range snaps {
 			items = append(items, snapshotToIndexItem(snap))
+			syncedIDs = append(syncedIDs, snap.MaterialID)
 		}
 		res, err := s.agentClient.UpsertMaterials(ctx, int64(u.CompanyID), u.UserID, toAgentEmbeddingCfg(embCfg), items)
 		if err != nil {
@@ -221,6 +235,7 @@ func (s *svcImpl) RebuildMaterialIndex(c *gin.Context) {
 			handler.SendNormalResp(c, entity.ErrCodeGeneral, "重建素材向量索引失败："+err.Error(), nil)
 			return
 		}
+		_ = s.repo.MarkAssetsIndexSynced(ctx, u.UserID, syncedIDs)
 		handler.SendOKResp(c, map[string]any{
 			"scope":         "items",
 			"material_type": mt,
@@ -239,8 +254,10 @@ func (s *svcImpl) RebuildMaterialIndex(c *gin.Context) {
 	}
 
 	items := make([]agentclient.MaterialIndexItem, 0, len(snaps))
+	syncedIDs := make([]int64, 0, len(snaps))
 	for _, snap := range snaps {
 		items = append(items, snapshotToIndexItem(snap))
+		syncedIDs = append(syncedIDs, snap.MaterialID)
 	}
 
 	res, err := s.agentClient.RebuildMaterials(ctx, int64(u.CompanyID), u.UserID, toAgentEmbeddingCfg(embCfg), mt, items)
@@ -249,6 +266,7 @@ func (s *svcImpl) RebuildMaterialIndex(c *gin.Context) {
 		handler.SendNormalResp(c, entity.ErrCodeGeneral, "重建素材向量索引失败："+err.Error(), nil)
 		return
 	}
+	_ = s.repo.MarkAssetsIndexSynced(ctx, u.UserID, syncedIDs)
 
 	scope := "all"
 	if mt != "" {
@@ -338,8 +356,43 @@ func snapshotToIndexItem(snap *repoMaterial.MaterialIndexSnapshot) agentclient.M
 		})
 	}
 
-	validTo := extractNormalizedValidTo(mergedFields)
-	contractAmount := extractContractAmountYuan(mergedFields)
+	// 先融合 OCR 结构化字段，再用 material_asset 原生确认字段覆盖（确保用户手工修正优先级最高）
+	if sub := strings.TrimSpace(snap.SubType); sub != "" {
+		mergedFields["sub_type"] = sub
+	}
+	if snap.ProjectDate != nil && !snap.ProjectDate.IsZero() {
+		mergedFields["project_date"] = snap.ProjectDate.Format("2006-01-02")
+	}
+	for k, v := range repoMaterial.ParseAttrsJSON(snap.AttrsJSON) {
+		if v != nil && strings.TrimSpace(stringifyValue(v)) != "" {
+			mergedFields[k] = v
+		}
+	}
+	for _, lb := range repoMaterial.ParseTagsJSON(snap.TagsJSON) {
+		lb = strings.TrimSpace(lb)
+		if lb == "" {
+			continue
+		}
+		if _, exists := labelSet[lb]; !exists {
+			labelSet[lb] = struct{}{}
+			labels = append(labels, lb)
+		}
+	}
+
+	var validTo *string
+	if snap.ValidTo != nil && !snap.ValidTo.IsZero() {
+		f := snap.ValidTo.Format("2006-01-02")
+		validTo = &f
+	} else {
+		validTo = extractNormalizedValidTo(mergedFields)
+	}
+	var contractAmount *float64
+	if snap.ContractAmount != nil && *snap.ContractAmount > 0 {
+		v := *snap.ContractAmount
+		contractAmount = &v
+	} else {
+		contractAmount = extractContractAmountYuan(mergedFields)
+	}
 
 	return agentclient.MaterialIndexItem{
 		MaterialID:     snap.MaterialID,

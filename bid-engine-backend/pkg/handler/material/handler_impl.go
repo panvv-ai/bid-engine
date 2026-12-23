@@ -34,9 +34,11 @@ import (
 )
 
 var materialTypeOptions = []*entity.MaterialTypeOption{
-	{Type: "template", Name: "模板素材"},
 	{Type: "qualification", Name: "企业资质"},
 	{Type: "performance", Name: "企业业绩"},
+	{Type: "personnel", Name: "核心人员"},
+	{Type: "product", Name: "产品与知产"},
+	{Type: "template", Name: "标书模板"},
 }
 
 func (s *svcImpl) Types(c *gin.Context) {
@@ -100,470 +102,25 @@ func (s *svcImpl) List(c *gin.Context) {
 	handler.SendOKResp(c, &entity.MaterialListResp{List: list, Total: total})
 }
 
-// ========== 类型专属 List 方法（读写各自独立表） ==========
+// ========== 类型专属路由别名（底层全部统一委托 material_asset） ==========
 
-func (s *svcImpl) ListQualifications(c *gin.Context) {
-	if entity.GetUserIDFromCtx(c) <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var req entity.MaterialListReq
-	if err := req.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	param := repoMaterial.ListParam{
-		PageNum: req.PageNum, PageSize: req.PageSize, Keyword: req.Keyword,
-		AuthUserID: entity.GetUserIDFromCtx(c),
-	}
-	list, total, err := s.repo.ListQualifications(c, param)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBRead, "查询失败", nil)
-		return
-	}
-	handler.SendOKResp(c, &entity.MaterialListResp{List: list, Total: total})
-}
+func (s *svcImpl) ListQualifications(c *gin.Context)  { s.listAssetsByType(c, "qualification") }
+func (s *svcImpl) AddQualification(c *gin.Context)    { s.addAssetByType(c, "qualification") }
+func (s *svcImpl) DetailQualification(c *gin.Context) { s.detailAssetByType(c, "qualification") }
+func (s *svcImpl) UpdateQualification(c *gin.Context) { s.updateAssetByType(c, "qualification") }
+func (s *svcImpl) DeleteQualification(c *gin.Context) { s.deleteAssetByType(c, "qualification") }
 
-func (s *svcImpl) ListPerformances(c *gin.Context) {
-	if entity.GetUserIDFromCtx(c) <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var req entity.MaterialListReq
-	if err := req.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	param := repoMaterial.ListParam{
-		PageNum: req.PageNum, PageSize: req.PageSize, Keyword: req.Keyword,
-		AuthUserID: entity.GetUserIDFromCtx(c),
-	}
-	list, total, err := s.repo.ListPerformances(c, param)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBRead, "查询失败", nil)
-		return
-	}
-	handler.SendOKResp(c, &entity.MaterialListResp{List: list, Total: total})
-}
+func (s *svcImpl) ListPerformances(c *gin.Context)  { s.listAssetsByType(c, "performance") }
+func (s *svcImpl) AddPerformance(c *gin.Context)    { s.addAssetByType(c, "performance") }
+func (s *svcImpl) DetailPerformance(c *gin.Context) { s.detailAssetByType(c, "performance") }
+func (s *svcImpl) UpdatePerformance(c *gin.Context) { s.updateAssetByType(c, "performance") }
+func (s *svcImpl) DeletePerformance(c *gin.Context) { s.deleteAssetByType(c, "performance") }
 
-func (s *svcImpl) ListTemplates(c *gin.Context) {
-	if entity.GetUserIDFromCtx(c) <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var req entity.MaterialListReq
-	if err := req.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	param := repoMaterial.ListParam{
-		PageNum: req.PageNum, PageSize: req.PageSize, Keyword: req.Keyword,
-		AuthUserID: entity.GetUserIDFromCtx(c),
-	}
-	list, total, err := s.repo.ListTemplates(c, param)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBRead, "查询失败", nil)
-		return
-	}
-	handler.SendOKResp(c, &entity.MaterialListResp{List: list, Total: total})
-}
-
-// ========== 类型专属 CRUD ==========
-
-// ========== 企业资质 CRUD（表: material_qualification） ==========
-
-func (s *svcImpl) AddQualification(c *gin.Context) {
-	u := entity.GetUserFromCtx(c)
-	if u == nil || u.UserID <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var req entity.MaterialAddReq
-	if err := req.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	files, err := getMultipartFiles(c, 5)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	if len(files) == 0 {
-		handler.SendNormalResp(c, entity.ErrCodeParam, "请选择文件", nil)
-		return
-	}
-	if err := validateMixedFiles(files); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	info := &model.MaterialQualification{
-		Name: req.Name, Description: req.Description, UserID: u.UserID, CompanyID: u.CompanyID,
-	}
-	if err := s.repo.CreateQualification(c, info); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "新增失败", nil)
-		return
-	}
-	s.saveUploadedFiles(c, info.ID, u.UserID, u.CompanyID, files)
-	s.triggerPostCreateAsync(c, info.ID, "qualification", req)
-	syncNow := strings.EqualFold(strings.TrimSpace(c.PostForm("sync_index")), "true") || strings.TrimSpace(c.PostForm("sync_index")) == "1"
-	if syncNow {
-		if err := s.SyncMaterialIndexNow(c.Request.Context(), u.CompanyID, u.UserID, "qualification", info.ID); err != nil {
-			s.logger.Warnw("资质同步写入向量索引失败，回退异步重试", "id", info.ID, "err", err)
-			s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "qualification", info.ID)
-		}
-		imgs, _ := s.repo.ListMaterialImages(c, info.ID)
-		imgList := make([]map[string]interface{}, 0, len(imgs))
-		for _, im := range imgs {
-			imgList = append(imgList, map[string]interface{}{
-				"id": im.ID, "name": im.Name, "object_key": im.ObjectKey,
-			})
-		}
-		handler.SendOKResp(c, map[string]interface{}{
-			"id":            info.ID,
-			"material_type": "qualification",
-			"name":          info.Name,
-			"images":        imgList,
-		})
-		return
-	}
-	s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "qualification", info.ID)
-	handler.SendOKResp(c, map[string]interface{}{"id": info.ID})
-}
-
-func (s *svcImpl) DetailQualification(c *gin.Context) {
-	u := entity.GetUserFromCtx(c)
-	if u == nil || u.UserID <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	info, err := s.repo.GetQualificationForUser(c.Request.Context(), u.UserID, uri.ID)
-	if err != nil || info == nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	s.renderMaterialDetail(c, info.ID, info.Name, "qualification", info.Description, info.UserID, info.CompanyID, info.CreatedAt)
-}
-
-func (s *svcImpl) UpdateQualification(c *gin.Context) {
-	userID := entity.GetUserIDFromCtx(c)
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	existing, err := s.repo.GetQualificationForUser(c.Request.Context(), userID, uri.ID)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	var req entity.MaterialUpdateReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	if req.Name = strings.TrimSpace(req.Name); entity.ValidateName(req.Name) != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, entity.ValidateName(req.Name).Error(), nil)
-		return
-	}
-	if len([]rune(req.Description)) > 1000 {
-		handler.SendNormalResp(c, entity.ErrCodeParam, "description 超过最大长度 1000", nil)
-		return
-	}
-	if err := s.repo.UpdateQualificationForUser(c.Request.Context(), userID, uri.ID, map[string]interface{}{
-		"name": req.Name, "description": req.Description,
-	}); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "更新失败", nil)
-		return
-	}
-	s.syncMaterialIndexAsync(existing.CompanyID, userID, "qualification", uri.ID)
-	handler.SendOKResp(c, nil)
-}
-
-func (s *svcImpl) DeleteQualification(c *gin.Context) {
-	userID := entity.GetUserIDFromCtx(c)
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	existing, err := s.repo.GetQualificationForUser(c.Request.Context(), userID, uri.ID)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	// 先取出文件 id，用于随后清理预览转换缓存（素材删除后文件行会级联消失）
-	fileIDs := s.listMaterialFileIDs(c, uri.ID)
-	result, err := s.repo.DeleteMaterialGraphForUser(c.Request.Context(), userID, uri.ID, "qualification")
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "删除失败", nil)
-		return
-	}
-	s.deleteMaterialObjectKeys(c, result.ObjectKeys)
-	s.deleteMaterialPreviewCaches(c, uri.ID, fileIDs)
-	s.deleteMaterialIndexAsync(existing.CompanyID, userID, "qualification", uri.ID)
-	handler.SendOKResp(c, nil)
-}
-
-// ========== 企业业绩 CRUD（表: material_performance） ==========
-
-func (s *svcImpl) AddPerformance(c *gin.Context) {
-	u := entity.GetUserFromCtx(c)
-	if u == nil || u.UserID <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var req entity.MaterialAddReq
-	if err := req.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	files, err := getMultipartFiles(c, 5)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	if len(files) == 0 {
-		handler.SendNormalResp(c, entity.ErrCodeParam, "请选择文件", nil)
-		return
-	}
-	if err := validateMixedFiles(files); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	info := &model.MaterialPerformance{
-		Name: req.Name, Description: req.Description, UserID: u.UserID, CompanyID: u.CompanyID,
-	}
-	if err := s.repo.CreatePerformance(c, info); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "新增失败", nil)
-		return
-	}
-	s.saveUploadedFiles(c, info.ID, u.UserID, u.CompanyID, files)
-	s.triggerPostCreateAsync(c, info.ID, "performance", req)
-	syncNow := strings.EqualFold(strings.TrimSpace(c.PostForm("sync_index")), "true") || strings.TrimSpace(c.PostForm("sync_index")) == "1"
-	if syncNow {
-		if err := s.SyncMaterialIndexNow(c.Request.Context(), u.CompanyID, u.UserID, "performance", info.ID); err != nil {
-			s.logger.Warnw("业绩同步写入向量索引失败，回退异步重试", "id", info.ID, "err", err)
-			s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "performance", info.ID)
-		}
-		imgs, _ := s.repo.ListMaterialImages(c, info.ID)
-		imgList := make([]map[string]interface{}, 0, len(imgs))
-		for _, im := range imgs {
-			imgList = append(imgList, map[string]interface{}{
-				"id": im.ID, "name": im.Name, "object_key": im.ObjectKey,
-			})
-		}
-		handler.SendOKResp(c, map[string]interface{}{
-			"id":            info.ID,
-			"material_type": "performance",
-			"name":          info.Name,
-			"images":        imgList,
-		})
-		return
-	}
-	s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "performance", info.ID)
-	handler.SendOKResp(c, map[string]interface{}{"id": info.ID})
-}
-
-func (s *svcImpl) DetailPerformance(c *gin.Context) {
-	u := entity.GetUserFromCtx(c)
-	if u == nil || u.UserID <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	info, err := s.repo.GetPerformanceForUser(c.Request.Context(), u.UserID, uri.ID)
-	if err != nil || info == nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	s.renderMaterialDetail(c, info.ID, info.Name, "performance", info.Description, info.UserID, info.CompanyID, info.CreatedAt)
-}
-
-func (s *svcImpl) UpdatePerformance(c *gin.Context) {
-	userID := entity.GetUserIDFromCtx(c)
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	existing, err := s.repo.GetPerformanceForUser(c.Request.Context(), userID, uri.ID)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	var req entity.MaterialUpdateReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	if req.Name = strings.TrimSpace(req.Name); entity.ValidateName(req.Name) != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, entity.ValidateName(req.Name).Error(), nil)
-		return
-	}
-	if len([]rune(req.Description)) > 1000 {
-		handler.SendNormalResp(c, entity.ErrCodeParam, "description 超过最大长度 1000", nil)
-		return
-	}
-	if err := s.repo.UpdatePerformanceForUser(c.Request.Context(), userID, uri.ID, map[string]interface{}{
-		"name": req.Name, "description": req.Description,
-	}); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "更新失败", nil)
-		return
-	}
-	s.syncMaterialIndexAsync(existing.CompanyID, userID, "performance", uri.ID)
-	handler.SendOKResp(c, nil)
-}
-
-func (s *svcImpl) DeletePerformance(c *gin.Context) {
-	userID := entity.GetUserIDFromCtx(c)
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	existing, err := s.repo.GetPerformanceForUser(c.Request.Context(), userID, uri.ID)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	// 先取出文件 id，用于随后清理预览转换缓存（素材删除后文件行会级联消失）
-	fileIDs := s.listMaterialFileIDs(c, uri.ID)
-	result, err := s.repo.DeleteMaterialGraphForUser(c.Request.Context(), userID, uri.ID, "performance")
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "删除失败", nil)
-		return
-	}
-	s.deleteMaterialObjectKeys(c, result.ObjectKeys)
-	s.deleteMaterialPreviewCaches(c, uri.ID, fileIDs)
-	s.deleteMaterialIndexAsync(existing.CompanyID, userID, "performance", uri.ID)
-	handler.SendOKResp(c, nil)
-}
-
-// ========== 文档模板 CRUD（表: material_template） ==========
-
-func (s *svcImpl) AddTemplate(c *gin.Context) {
-	u := entity.GetUserFromCtx(c)
-	if u == nil || u.UserID <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var req entity.MaterialAddReq
-	if err := req.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	files, err := getMultipartFiles(c, 5)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	if len(files) == 0 {
-		handler.SendNormalResp(c, entity.ErrCodeParam, "请选择文件", nil)
-		return
-	}
-	if err := validateMixedFiles(files); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	info := &model.MaterialTemplate{
-		Name: req.Name, Description: req.Description, UserID: u.UserID, CompanyID: u.CompanyID,
-	}
-	if err := s.repo.CreateTemplate(c, info); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "新增失败", nil)
-		return
-	}
-	s.saveUploadedFiles(c, info.ID, u.UserID, u.CompanyID, files)
-	s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "template", info.ID)
-	handler.SendOKResp(c, map[string]interface{}{"id": info.ID})
-}
-
-func (s *svcImpl) DetailTemplate(c *gin.Context) {
-	u := entity.GetUserFromCtx(c)
-	if u == nil || u.UserID <= 0 {
-		handler.SendNormalResp(c, entity.ErrCodeNotLogin, "用户未登录", nil)
-		return
-	}
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	info, err := s.repo.GetTemplateForUser(c.Request.Context(), u.UserID, uri.ID)
-	if err != nil || info == nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	s.renderMaterialDetail(c, info.ID, info.Name, "template", info.Description, info.UserID, info.CompanyID, info.CreatedAt)
-}
-
-func (s *svcImpl) UpdateTemplate(c *gin.Context) {
-	userID := entity.GetUserIDFromCtx(c)
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	existing, err := s.repo.GetTemplateForUser(c.Request.Context(), userID, uri.ID)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	var req entity.MaterialUpdateReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	if req.Name = strings.TrimSpace(req.Name); entity.ValidateName(req.Name) != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, entity.ValidateName(req.Name).Error(), nil)
-		return
-	}
-	if len([]rune(req.Description)) > 1000 {
-		handler.SendNormalResp(c, entity.ErrCodeParam, "description 超过最大长度 1000", nil)
-		return
-	}
-	if err := s.repo.UpdateTemplateForUser(c.Request.Context(), userID, uri.ID, map[string]interface{}{
-		"name": req.Name, "description": req.Description,
-	}); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "更新失败", nil)
-		return
-	}
-	s.syncMaterialIndexAsync(existing.CompanyID, userID, "template", uri.ID)
-	handler.SendOKResp(c, nil)
-}
-
-func (s *svcImpl) DeleteTemplate(c *gin.Context) {
-	userID := entity.GetUserIDFromCtx(c)
-	var uri entity.MaterialIDUri
-	if err := uri.Valid(c); err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeParam, err.Error(), nil)
-		return
-	}
-	existing, err := s.repo.GetTemplateForUser(c.Request.Context(), userID, uri.ID)
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeNotFound, "素材不存在", nil)
-		return
-	}
-	// 先取出文件 id，用于随后清理预览转换缓存（素材删除后文件行会级联消失）
-	fileIDs := s.listMaterialFileIDs(c, uri.ID)
-	result, err := s.repo.DeleteMaterialGraphForUser(c.Request.Context(), userID, uri.ID, "template")
-	if err != nil {
-		handler.SendNormalResp(c, entity.ErrCodeDBWrite, "删除失败", nil)
-		return
-	}
-	s.deleteMaterialObjectKeys(c, result.ObjectKeys)
-	s.deleteMaterialPreviewCaches(c, uri.ID, fileIDs)
-	s.deleteMaterialIndexAsync(existing.CompanyID, userID, "template", uri.ID)
-	handler.SendOKResp(c, nil)
-}
+func (s *svcImpl) ListTemplates(c *gin.Context)  { s.listAssetsByType(c, "template") }
+func (s *svcImpl) AddTemplate(c *gin.Context)    { s.addAssetByType(c, "template") }
+func (s *svcImpl) DetailTemplate(c *gin.Context) { s.detailAssetByType(c, "template") }
+func (s *svcImpl) UpdateTemplate(c *gin.Context) { s.updateAssetByType(c, "template") }
+func (s *svcImpl) DeleteTemplate(c *gin.Context) { s.deleteAssetByType(c, "template") }
 
 // materialPreviewCacheKey 预览转换缓存键，与 PreviewFile 必须保持一致
 func materialPreviewCacheKey(materialID, fileID int64) string {
@@ -1704,6 +1261,9 @@ func getMultipartFiles(c *gin.Context, maxCount int) ([]*multipart.FileHeader, e
 	if hs := form.File["file[]"]; len(hs) > 0 {
 		files = append(files, hs...)
 	}
+	if hs := form.File["files"]; len(hs) > 0 {
+		files = append(files, hs...)
+	}
 	if len(files) > maxCount {
 		return nil, fmt.Errorf("单次上传文件不超过%d个", maxCount)
 	}
@@ -2120,9 +1680,9 @@ func (s *svcImpl) saveUploadedFiles(c *gin.Context, materialID int64, userID int
 	}
 }
 
-// triggerPostCreateAsync 触发创建后的异步任务（Docling OCR + 结构化提取 + 向量回写）
+// triggerPostCreateAsync 触发创建后的异步任务（Docling OCR + 结构化提取与自动回填 + 向量回写）
 func (s *svcImpl) triggerPostCreateAsync(c *gin.Context, materialID int64, materialType string, req entity.MaterialAddReq) {
-	if materialType == "qualification" || materialType == "performance" {
+	if materialType == "qualification" || materialType == "performance" || materialType == "personnel" || materialType == "product" {
 		s.startAsyncOcr(c, materialID, materialType)
 	}
 }

@@ -302,6 +302,14 @@ func registerMaterial(e gin.IRouter) {
 	// 素材向量索引重建（MySQL 真值源 -> agent-postgres 派生索引）
 	e.POST("/material/index/rebuild", auth, m.RebuildMaterialIndex)
 
+	// 统一投标资产中心接口（material_asset 主表）
+	e.GET("/material/assets/stats", auth, m.AssetStats)
+	e.GET("/material/assets", auth, m.ListAssets)
+	e.POST("/material/assets", auth, m.AddAsset)
+	e.GET("/material/assets/:id", auth, m.DetailAsset)
+	e.PUT("/material/assets/:id", auth, m.UpdateAsset)
+	e.DELETE("/material/assets/:id", auth, m.DeleteAsset)
+
 	// 类型专属路由 — 企业资质
 	e.GET("/material/qualification/list", auth, m.ListQualifications)
 	e.POST("/material/qualification/add", auth, m.AddQualification)
@@ -314,6 +322,18 @@ func registerMaterial(e gin.IRouter) {
 	e.GET("/material/performance/detail/:id", auth, m.DetailPerformance)
 	e.PUT("/material/performance/update/:id", auth, m.UpdatePerformance)
 	e.DELETE("/material/performance/delete/:id", auth, m.DeletePerformance)
+	// 类型专属路由 — 核心人员
+	e.GET("/material/personnel/list", auth, m.ListPersonnel)
+	e.POST("/material/personnel/add", auth, m.AddPersonnel)
+	e.GET("/material/personnel/detail/:id", auth, m.DetailPersonnel)
+	e.PUT("/material/personnel/update/:id", auth, m.UpdatePersonnel)
+	e.DELETE("/material/personnel/delete/:id", auth, m.DeletePersonnel)
+	// 类型专属路由 — 产品/设备与知识产权
+	e.GET("/material/product/list", auth, m.ListProducts)
+	e.POST("/material/product/add", auth, m.AddProduct)
+	e.GET("/material/product/detail/:id", auth, m.DetailProduct)
+	e.PUT("/material/product/update/:id", auth, m.UpdateProduct)
+	e.DELETE("/material/product/delete/:id", auth, m.DeleteProduct)
 	// 类型专属路由 — 文档模板
 	e.GET("/material/template/list", auth, m.ListTemplates)
 	e.POST("/material/template/add", auth, m.AddTemplate)
@@ -402,6 +422,7 @@ func registerBidGen(e gin.IRouter) {
 	e.POST("/zb/file-gen/outline/sync", auth, g.SyncOutline)             // 文档标题结构同步大纲
 	e.POST("/zb/file-gen/outline/unconfirm", auth, g.UnconfirmOutline)   // 撤销大纲确认（draft → outline_review）
 	e.POST("/zb/file-gen/outline/complete", auth, g.CompleteOutlineNode) // 人工标记章节写作完成/取消完成
+	e.POST("/zb/file-gen/outline/ai-chat", auth, g.OutlineAiChat)        // 空白与模板标书 AI 对话式大纲规划（SSE）
 
 	// ===== AI 生成（SSE）=====
 	e.POST("/zb/file-gen/generate/full", auth, g.GenerateFull)
@@ -412,7 +433,8 @@ func registerBidGen(e gin.IRouter) {
 	e.POST("/zb/file-gen/generate/cancel", auth, g.CancelGenerate)
 	e.POST("/zb/file-gen/rewrite", auth, g.Rewrite) // AI 重写选中片段（SSE，无落库）
 
-	// ===== 导出 =====
+	// ===== 导出与交付体检 =====
+	e.POST("/zb/file-gen/project/pre-delivery-check", auth, g.PreDeliveryCheck) // 交付前全篇体检
 	e.POST("/zb/file-gen/export/pdf", auth, g.ExportPDF)
 	e.POST("/zb/file-gen/export/page-map", auth, g.ExportPageMap) // 两遍导出第一遍：回读章节页码
 	e.POST("/zb/file-gen/export/record", auth, g.RecordExport)

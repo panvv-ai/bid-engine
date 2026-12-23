@@ -328,6 +328,16 @@ func (s *svcImpl) runTemplateParse(ctx context.Context, proj *model.BidGenProjec
 		return err
 	}
 	headings, candidates := extractTemplateHeadings(parseResult)
+	// 优先走 LangGraph TemplateOutlineGraph 升级引擎：提炼清晰目录、章节角色、原样表单骨架与素材预检，不导入旧项目正文
+	if ok, graphErr := s.tryRunTemplateOutlineGraph(ctx, proj, parseResult, headings); graphErr != nil {
+		return &permanentParseError{err: graphErr}
+	} else if ok {
+		_ = s.markGenStage(ctx, proj.ID, GenStageTemplateOutline, parseStageSucceeded, 100)
+		s.logger.Infow("模板 LangGraph 大纲与规格提取完成，待确认大纲", "project_id", proj.ID)
+		return nil
+	}
+
+	// 回退路径：无模型配置或编排服务不可用时，使用本地提取但同样仅保留大纲骨架（不导入旧正文防串台）
 	if len(headings) == 0 {
 		var err error
 		headings, err = s.llmTemplateOutline(ctx, parseResult, orderedTemplateCandidates(candidates))
@@ -335,12 +345,10 @@ func (s *svcImpl) runTemplateParse(ctx context.Context, proj *model.BidGenProjec
 			return &permanentParseError{err: fmt.Errorf("模板未提取到可靠大纲: %w", err)}
 		}
 	}
-	sourceHTML := templateSourceHTML(parseResult)
-	if err := s.persistTemplateOutline(ctx, proj.ID, headings, sourceHTML); err != nil {
+	if err := s.persistTemplateOutline(ctx, proj.ID, headings, ""); err != nil {
 		return &permanentParseError{err: err}
 	}
-	s.logger.Infow("模板大纲提取完成", "project_id", proj.ID, "nodes", len(headings))
-	s.logger.Infow("模板解析完成，待确认大纲", "project_id", proj.ID)
+	s.logger.Infow("模板大纲提取完成（回退路径）", "project_id", proj.ID, "nodes", len(headings))
 	return nil
 }
 

@@ -24,7 +24,7 @@ import {
   DrawerOverlay,
   Grid,
 } from "@chakra-ui/react";
-import { FiCheckCircle, FiAlertTriangle } from "react-icons/fi";
+import { FiCheckCircle, FiAlertTriangle, FiShield } from "react-icons/fi";
 import { LuPanelLeftOpen } from "react-icons/lu";
 import { LuFileText } from "react-icons/lu";
 import { useSidebarCollapse } from "@/components/layout";
@@ -65,6 +65,7 @@ import {
   useBidGenUnconfirmOutline,
   useBidGenExportPdf,
   useBidGenExportPageMap,
+  useBidGenPreDeliveryCheck,
   startGenerate,
   subscribeGenerate,
   resumeGenerationSpec,
@@ -85,17 +86,21 @@ import { reorderOutline } from "@/components/file-gen/outline-tree-utils";
 import {
   isDocumentRootOutline,
   type BidGenOutlineNode,
+  type PreDeliveryCheckReport,
 } from "@/components/file-gen/types";
 import {
   textToPMJSON,
   sanitizePMDocWithReport,
 } from "@/components/file-gen/pm-json";
 import BidDocPreview from "@/components/file-gen/bid-doc-preview";
+import PreDeliveryCheckDrawer from "@/components/file-gen/pre-delivery-check-drawer";
 import {
   buildBidDocxBlob,
+  buildScoringIndexRows,
   buildTocEntries,
   orderOutlineTree,
   type BidDocxCover,
+  type BidDocxScoringIndexRow,
   type BidDocxTocEntry,
 } from "@/components/file-gen/docx-export";
 
@@ -118,6 +123,10 @@ export default function FileGenDetailPage() {
   const { fetchUnconfirm } = useBidGenUnconfirmOutline();
   const { fetchExport: fetchExportPdf } = useBidGenExportPdf();
   const { fetchPageMap } = useBidGenExportPageMap();
+  const {
+    preCheckLoading,
+    fetchPreDeliveryCheck,
+  } = useBidGenPreDeliveryCheck();
 
   const editorRef = useRef<BidEditorHandle>(null);
   const streamCloseRef = useRef<(() => void) | null>(null);
@@ -1370,6 +1379,13 @@ export default function FileGenDetailPage() {
   );
 
   // ===== 导出 =====
+  const [copyType, setCopyType] = useState<string>("正本");
+  const [includeScoringIndex, setIncludeScoringIndex] = useState<boolean>(true);
+  const [preCheckOpen, setPreCheckOpen] = useState(false);
+  const [preCheckReport, setPreCheckReport] =
+    useState<PreDeliveryCheckReport | null>(null);
+  const [preCheckErrorMsg, setPreCheckErrorMsg] = useState<string>("");
+
   // 封面页字段由后端装配（招标事实 + 企业信息），前端零拼装。
   const coverData = useMemo<BidDocxCover>(() => {
     const raw = (detailData as any)?.cover || {};
@@ -1380,21 +1396,77 @@ export default function FileGenDetailPage() {
       lotLabel: raw.lotLabel || "",
       tendererName: raw.tendererName || "",
       bidderName: raw.bidderName || "",
+      copyType,
+      volumeLabel: raw.volumeLabel || "",
+      isAnonymous,
       date: raw.date || "",
     };
-  }, [detailData, project?.name]);
+  }, [copyType, detailData, isAnonymous, project?.name]);
+
+  const orderedOutlineNodes = useMemo(
+    () => orderOutlineTree(localOutline || []),
+    [localOutline],
+  );
 
   // 目录条目只收录大纲节点（1-4 级），正文内小标题不进目录。
   const tocEntries = useMemo<BidDocxTocEntry[]>(
-    () => buildTocEntries(orderOutlineTree(localOutline || [])),
-    [localOutline],
+    () => buildTocEntries(orderedOutlineNodes),
+    [orderedOutlineNodes],
+  );
+  const scoringIndexEntries = useMemo<BidDocxScoringIndexRow[]>(
+    () => buildScoringIndexRows(orderedOutlineNodes),
+    [orderedOutlineNodes],
   );
   const [tocWithPages, setTocWithPages] = useState<BidDocxTocEntry[]>([]);
+  const [scoringIndexWithPages, setScoringIndexWithPages] = useState<
+    BidDocxScoringIndexRow[]
+  >([]);
   const [pageMapFailed, setPageMapFailed] = useState<string>("");
 
+  const runPreDeliveryCheck = useCallback(async () => {
+    if (!id) return;
+    setPreCheckErrorMsg("");
+    try {
+      const extraTerms = extraForbiddenTerms
+        .split(/[\n,，、;；]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+      const res = await fetchPreDeliveryCheck({
+        data: {
+          projectId: id,
+          isAnonymous,
+          forbiddenTerms: extraTerms,
+          coverBidder: isAnonymous ? "" : coverData.bidderName || "",
+        },
+      });
+      if ((res as any)?.data?.code === 200) {
+        setPreCheckReport((res as any).data.data as PreDeliveryCheckReport);
+      } else {
+        setPreCheckErrorMsg(
+          (res as any)?.data?.msg || "交付前体检请求失败，请稍后重试",
+        );
+      }
+    } catch (e: any) {
+      setPreCheckErrorMsg(
+        e?.response?.data?.msg || e?.message || "交付前体检请求失败，请稍后重试",
+      );
+    }
+  }, [
+    coverData.bidderName,
+    extraForbiddenTerms,
+    fetchPreDeliveryCheck,
+    id,
+    isAnonymous,
+  ]);
+
+  const openPreDeliveryCheck = useCallback(() => {
+    setPreCheckOpen(true);
+    void runPreDeliveryCheck();
+  }, [runPreDeliveryCheck]);
+
   /**
-   * 两遍导出：第一遍生成说明书式的无页码目录，交给后端定位每章真实页码；
-   * 第二遍用真实页码重建目录。页码定位失败时降级为目录完整、页码留空，
+   * 两遍导出：第一遍生成说明书式的无页码目录与导引表，交给后端定位每章真实页码；
+   * 第二遍用真实页码重建目录与评分响应导引表。页码定位失败时降级为目录完整、页码留空，
    * 不影响导出本身。
    */
   const buildExportDocx = useCallback(async (): Promise<{
@@ -1411,6 +1483,8 @@ export default function FileGenDetailPage() {
       docNode,
       cover: coverData,
       toc: tocEntries,
+      scoringIndex: scoringIndexEntries,
+      includeScoringIndex,
       contentWidthPx,
     });
 
@@ -1436,15 +1510,29 @@ export default function FileGenDetailPage() {
       ...entry,
       page: pageMap?.get(entry.outlineId),
     }));
+    const finalScoringIndex = scoringIndexEntries.map((row) => ({
+      ...row,
+      page: pageMap?.get(row.outlineId),
+    }));
     const blob = await buildBidDocxBlob({
       docNode,
       cover: coverData,
       toc: finalToc,
+      scoringIndex: finalScoringIndex,
+      includeScoringIndex,
       contentWidthPx,
     });
     setTocWithPages(finalToc);
+    setScoringIndexWithPages(finalScoringIndex);
     return { blob, toc: finalToc };
-  }, [coverData, fetchPageMap, id, tocEntries]);
+  }, [
+    coverData,
+    fetchPageMap,
+    id,
+    includeScoringIndex,
+    scoringIndexEntries,
+    tocEntries,
+  ]);
 
   const [previewOpen, setPreviewOpen] = useState(false);
   const openPreview = useCallback(() => {
@@ -1737,6 +1825,26 @@ export default function FileGenDetailPage() {
               待补素材 {placeholderCount} 处
             </Button>
           )}
+          <Button
+            flexShrink={0}
+            size="sm"
+            variant="outline"
+            color="workbench.paper"
+            borderColor="workbench.controlRaised"
+            borderRadius="8px"
+            leftIcon={<FiShield size={14} />}
+            transition="background-color var(--dur-micro) var(--ease-out)"
+            _hover={{ bg: "workbench.controlRaised" }}
+            _focusVisible={{
+              outline: "2px solid",
+              outlineColor: "gold.400",
+              outlineOffset: "2px",
+            }}
+            _active={{ bg: "primary.900" }}
+            onClick={openPreDeliveryCheck}
+          >
+            交付前体检
+          </Button>
           <Button
             flexShrink={0}
             size="sm"
@@ -2317,14 +2425,40 @@ export default function FileGenDetailPage() {
         onConfirm={handleChapterAiConfirm}
       />
 
-      {/* 只读文档预览：封面页 / 目录页 / 页眉页脚（导出格式） */}
+      {/* 只读文档预览：封面页 / 目录页 / 评分导引表 / 页眉页脚（导出格式） */}
       <BidDocPreview
         isOpen={previewOpen}
         onClose={() => setPreviewOpen(false)}
         cover={coverData}
         toc={tocWithPages.length > 0 ? tocWithPages : tocEntries}
+        scoringIndex={
+          scoringIndexWithPages.length > 0
+            ? scoringIndexWithPages
+            : scoringIndexEntries
+        }
+        includeScoringIndex={includeScoringIndex}
+        onIncludeScoringIndexChange={setIncludeScoringIndex}
+        copyType={copyType}
+        onCopyTypeChange={setCopyType}
         loading={exporting}
         errorMessage={pageMapFailed}
+      />
+
+      {/* 交付前全篇体检抽屉 */}
+      <PreDeliveryCheckDrawer
+        isOpen={preCheckOpen}
+        onClose={() => setPreCheckOpen(false)}
+        loading={preCheckLoading}
+        errorMessage={preCheckErrorMsg}
+        report={preCheckReport}
+        isAnonymous={isAnonymous}
+        onRefresh={runPreDeliveryCheck}
+        onJumpToChapter={(oid, title) => {
+          setActiveOutlineId(oid);
+          const targetTitle =
+            title || localOutline.find((n) => n.id === oid)?.title;
+          editorRef.current?.findHeadingAndScroll(oid, targetTitle);
+        }}
       />
 
       {/* 编辑器内待补素材占位块一键替换弹窗 */}

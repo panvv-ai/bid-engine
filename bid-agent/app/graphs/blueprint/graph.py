@@ -986,7 +986,7 @@ async def requirement_binder_node(state: BlueprintState, config: RunnableConfig)
         for m in bind.get("required_materials") or []:
             q = (m.get("query") or m.get("name") or "").strip()
             mtype = str(m.get("material_type") or "qualification")
-            if q and mtype in ("qualification", "performance", "template"):
+            if q and mtype in ("qualification", "performance", "personnel", "product", "template"):
                 unique_queries[(mtype, q)] = {"query": q, "material_type": mtype}
 
     material_hits_map: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -1107,7 +1107,7 @@ async def requirement_binder_node(state: BlueprintState, config: RunnableConfig)
             if not mname:
                 continue
             mtype = str(m.get("material_type") or "qualification")
-            if mtype not in ("qualification", "performance", "template", "other"):
+            if mtype not in ("qualification", "performance", "personnel", "product", "template", "other"):
                 mtype = "other"
             q = (m.get("query") or mname).strip()
             hits = material_hits_map.get((mtype, q))

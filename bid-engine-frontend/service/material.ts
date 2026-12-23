@@ -313,6 +313,78 @@ const useMaterialOcrRetry = () => {
   return { ocrRetryLoading: loading, fetchOcrRetry: fetchRetry };
 };
 
+// ===== 统一投标资产中心 hooks（material_asset 主表）=====
+const useMaterialAssetStats = () => {
+  const [{ data, loading, error }, fetchStats] = useAxios(
+    { url: "/material/assets/stats", method: "GET" },
+    { manual: true, useCache: false },
+  );
+  return {
+    statsData: data?.data || null,
+    statsLoading: loading,
+    statsError: error,
+    fetchStats,
+  };
+};
+
+const usePersonnelList = (params?: any) => {
+  const [{ data, loading, error }, fetchList] = useAxios(
+    { url: "/material/personnel/list", method: "GET", params },
+    { manual: true, useCache: false },
+  );
+  return { listData: data?.data?.list || [], listTotal: data?.data?.total || 0, listLoading: loading, listError: error, fetchList };
+};
+const usePersonnelAdd = () => {
+  const [{ loading }, fetchAdd] = useAxios(
+    { url: "/material/personnel/add", method: "POST" },
+    { manual: true },
+  );
+  return { addLoading: loading, fetchAdd };
+};
+const usePersonnelUpdate = () => {
+  const [{ loading }, fetchUpdate] = useAxios(
+    { method: "PUT" },
+    { manual: true },
+  );
+  return { updateLoading: loading, fetchUpdate };
+};
+const usePersonnelDelete = () => {
+  const [{ loading }, fetchDelete] = useAxios(
+    { method: "DELETE" },
+    { manual: true },
+  );
+  return { deleteLoading: loading, fetchDelete };
+};
+
+const useProductList = (params?: any) => {
+  const [{ data, loading, error }, fetchList] = useAxios(
+    { url: "/material/product/list", method: "GET", params },
+    { manual: true, useCache: false },
+  );
+  return { listData: data?.data?.list || [], listTotal: data?.data?.total || 0, listLoading: loading, listError: error, fetchList };
+};
+const useProductAdd = () => {
+  const [{ loading }, fetchAdd] = useAxios(
+    { url: "/material/product/add", method: "POST" },
+    { manual: true },
+  );
+  return { addLoading: loading, fetchAdd };
+};
+const useProductUpdate = () => {
+  const [{ loading }, fetchUpdate] = useAxios(
+    { method: "PUT" },
+    { manual: true },
+  );
+  return { updateLoading: loading, fetchUpdate };
+};
+const useProductDelete = () => {
+  const [{ loading }, fetchDelete] = useAxios(
+    { method: "DELETE" },
+    { manual: true },
+  );
+  return { deleteLoading: loading, fetchDelete };
+};
+
 const useMaterialIndexRebuild = () => {
   const [{ loading }, fetchRebuild] = useAxios(
     { url: "/material/index/rebuild", method: "POST" },
@@ -343,6 +415,15 @@ export {
   useMaterialOcrResults,
   useMaterialOcrRetry,
   useMaterialIndexRebuild,
+  useMaterialAssetStats,
+  usePersonnelList,
+  usePersonnelAdd,
+  usePersonnelUpdate,
+  usePersonnelDelete,
+  useProductList,
+  useProductAdd,
+  useProductUpdate,
+  useProductDelete,
   useQualificationList,
   usePerformanceList,
   useTemplateList,

@@ -11,17 +11,29 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogOverlay,
+  Badge,
   Box,
   Button,
+  Collapse,
   Flex,
   Text,
   useToast,
 } from "@chakra-ui/react";
-import { FiAlertTriangle, FiCheckCircle } from "react-icons/fi";
+import {
+  FiAlertTriangle,
+  FiCheckCircle,
+  FiChevronDown,
+  FiChevronUp,
+  FiUploadCloud,
+} from "react-icons/fi";
 
 import OutlineNav from "@/components/file-gen/outline-nav";
 import OutlineSidebar from "@/components/file-gen/outline-sidebar";
 import BidEditor, { BidEditorHandle } from "@/components/file-gen/bid-editor";
+import OutlineChatPanel from "@/components/file-gen/outline-chat-panel";
+import QuickMaterialModal, {
+  type QuickMaterialSelection,
+} from "@/components/file-gen/quick-material-modal";
 import { reorderOutline } from "@/components/file-gen/outline-tree-utils";
 import {
   useBidGenOutlineAdd,
@@ -30,6 +42,7 @@ import {
   useBidGenOutlineApply,
   useBidGenSaveDoc,
   useBidGenConfirmOutline,
+  type OutlineAiChatResult,
 } from "@/service/bid-gen";
 import type { BidGenOutlineNode } from "@/components/file-gen/types";
 
@@ -51,9 +64,21 @@ export default function OutlineReviewGate({
   const [localOutline, setLocalOutline] = useState<BidGenOutlineNode[]>(
     project?.outline || [],
   );
+  const [localDocJson, setLocalDocJson] = useState<string>(
+    project?.docJson || "",
+  );
+  const [editorRevision, setEditorRevision] = useState(0);
   const [editorReady, setEditorReady] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [missingDrawerOpen, setMissingDrawerOpen] = useState(false);
+  const [uploadedKeys, setUploadedKeys] = useState<Set<string>>(() => new Set());
+  const [preUploadTarget, setPreUploadTarget] = useState<{
+    key: string;
+    name: string;
+    materialType: string;
+    reason: string;
+  } | null>(null);
   const cancelRef = useRef<any>(null);
   const editorRef = useRef<BidEditorHandle>(null);
   // 结构快照串行队列：防止拖拽连续触发时并发写
@@ -72,14 +97,113 @@ export default function OutlineReviewGate({
     setLocalOutline(project?.outline || []);
   }, [project?.outline]);
 
+  useEffect(() => {
+    setLocalDocJson(project?.docJson || "");
+  }, [project?.docJson]);
+
   const docJSONObj = useMemo(() => {
-    if (!project?.docJson) return null;
+    if (!localDocJson) return null;
     try {
-      return JSON.parse(project.docJson);
+      return JSON.parse(localDocJson);
     } catch {
       return null;
     }
-  }, [project?.docJson]);
+  }, [localDocJson]);
+
+  // 招标解析来源项目已在蓝图页提供对话微调；此处仅对空白标书与模板标书开放 AI 对话大纲助手
+  const showOutlineAiChat =
+    project?.createType === "blank" || project?.createType === "template";
+
+  const handleAiOutlineUpdated = useCallback(
+    (res: OutlineAiChatResult) => {
+      if (Array.isArray(res.outline)) {
+        setLocalOutline(res.outline as BidGenOutlineNode[]);
+      }
+      if (res.docJson) {
+        setLocalDocJson(res.docJson);
+        setEditorRevision((r) => r + 1);
+      }
+      toast({
+        title: `AI 已更新标书大纲（共 ${res.outline?.length || 0} 个章节）`,
+        status: "success",
+        duration: 2500,
+      });
+    },
+    [toast],
+  );
+
+  // 汇总蓝图富规格统计（仅在节点携带 spec 时展示总览条）
+  const blueprintSpecSummary = useMemo(() => {
+    const scoringIds = new Set<string>();
+    let templateCount = 0;
+    let hasAnySpec = false;
+    const readyMatKeys = new Set<string>();
+    const missingMap = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        materialType: string;
+        reason: string;
+        chapterTitle: string;
+      }
+    >();
+
+    for (const node of localOutline || []) {
+      const sp = node.spec;
+      if (!sp) continue;
+      hasAnySpec = true;
+      if (sp.hasFormatTemplate) templateCount += 1;
+      for (const ref of sp.scoringRefs || []) {
+        const sid = String(ref?.score_id ?? ref?.scoreId ?? "").trim();
+        if (sid) scoringIds.add(sid);
+      }
+      for (const mat of sp.requiredMaterials || []) {
+        const name = String(mat?.name ?? "").trim();
+        if (!name) continue;
+        const mtype = String(mat?.material_type ?? mat?.materialType ?? "qualification");
+        const key = `${mtype}:${name}`;
+        const status = String(mat?.status ?? "missing").toLowerCase();
+        if (status === "matched" || uploadedKeys.has(key)) {
+          readyMatKeys.add(key);
+        } else if (!missingMap.has(key)) {
+          missingMap.set(key, {
+            key,
+            name,
+            materialType: mtype,
+            reason: String(mat?.reason ?? `章节“${node.title}”所需证明材料`),
+            chapterTitle: node.title,
+          });
+        }
+      }
+    }
+    return {
+      hasAnySpec,
+      scoringCount: scoringIds.size,
+      templateCount,
+      readyCount: readyMatKeys.size,
+      missingMaterials: Array.from(missingMap.values()),
+    };
+  }, [localOutline, uploadedKeys]);
+
+  const handlePreUploadComplete = useCallback(
+    (result: QuickMaterialSelection) => {
+      if (preUploadTarget) {
+        setUploadedKeys((prev) => {
+          const next = new Set(prev);
+          next.add(preUploadTarget.key);
+          return next;
+        });
+      }
+      setPreUploadTarget(null);
+      toast({
+        title: `素材“${result.name}”已入库，写作时将自动检索引用`,
+        status: "success",
+        duration: 2800,
+      });
+    },
+    [preUploadTarget, toast],
+  );
 
   // ===== 大纲编辑（本地优先 + 实时驱动右侧文档预览）=====
   const handleAdd = useCallback(
@@ -378,70 +502,219 @@ export default function OutlineReviewGate({
         </Box>
       </Flex>
 
-      {/* 主体：左蓝图树 + 右文档预览（调宽后窄屏横向滚动，避免压扁预览） */}
+      {/* 蓝图规格与素材预检总览条（仅当节点承载蓝图 spec 时渲染，写作前即可一键预传缺口素材） */}
+      {blueprintSpecSummary.hasAnySpec && (
+        <Box
+          px={{ base: 3, md: 5 }}
+          py={2.5}
+          border="1px solid"
+          borderColor="workbench.line"
+          borderRadius="12px"
+          bg="workbench.paper"
+          flexShrink={0}
+        >
+          <Flex align="center" justify="space-between" wrap="wrap" gap={2}>
+            <Flex align="center" wrap="wrap" gap={2}>
+              <Text fontSize="xs" fontWeight="700" color="workbench.text">
+                蓝图规格就绪度
+              </Text>
+              {blueprintSpecSummary.scoringCount > 0 && (
+                <Badge
+                  px={2}
+                  py={0.5}
+                  borderRadius="full"
+                  fontSize="11px"
+                  bg="primary.50"
+                  color="primary.700"
+                >
+                  已绑定评分项 {blueprintSpecSummary.scoringCount} 项
+                </Badge>
+              )}
+              {blueprintSpecSummary.templateCount > 0 && (
+                <Badge
+                  px={2}
+                  py={0.5}
+                  borderRadius="full"
+                  fontSize="11px"
+                  bg="gold.50"
+                  color="gold.700"
+                >
+                  已挂载原样格式模板 {blueprintSpecSummary.templateCount} 份
+                </Badge>
+              )}
+              {(blueprintSpecSummary.readyCount > 0 ||
+                blueprintSpecSummary.missingMaterials.length > 0) && (
+                <Badge
+                  px={2}
+                  py={0.5}
+                  borderRadius="full"
+                  fontSize="11px"
+                  bg={
+                    blueprintSpecSummary.missingMaterials.length === 0
+                      ? "success.50"
+                      : "warning.50"
+                  }
+                  color={
+                    blueprintSpecSummary.missingMaterials.length === 0
+                      ? "success.700"
+                      : "warning.700"
+                  }
+                >
+                  素材预检：已就绪 {blueprintSpecSummary.readyCount} · 待补传{" "}
+                  {blueprintSpecSummary.missingMaterials.length}
+                </Badge>
+              )}
+            </Flex>
+            {blueprintSpecSummary.missingMaterials.length > 0 && (
+              <Button
+                size="xs"
+                variant="outline"
+                borderColor="warning.300"
+                color="warning.800"
+                bg="warning.50"
+                whiteSpace="nowrap"
+                rightIcon={
+                  missingDrawerOpen ? <FiChevronUp /> : <FiChevronDown />
+                }
+                _hover={{ bg: "warning.100" }}
+                onClick={() => setMissingDrawerOpen((v) => !v)}
+              >
+                {missingDrawerOpen
+                  ? "收起待补清单"
+                  : `写作前预传缺失素材（${blueprintSpecSummary.missingMaterials.length}）`}
+              </Button>
+            )}
+          </Flex>
+          <Collapse in={missingDrawerOpen} animateOpacity>
+            <Flex wrap="wrap" gap={2} mt={2.5} pt={2.5} borderTop="1px solid" borderColor="gray.100">
+              {blueprintSpecSummary.missingMaterials.map((mat) => (
+                <Flex
+                  key={mat.key}
+                  align="center"
+                  gap={2}
+                  px={2.5}
+                  py={1.5}
+                  borderRadius="lg"
+                  bg="neutral.50"
+                  border="1px solid"
+                  borderColor="gray.200"
+                >
+                  <Box minW={0}>
+                    <Text fontSize="xs" fontWeight="600" color="gray.800">
+                      {mat.name}
+                    </Text>
+                    <Text fontSize="10px" color="gray.500" noOfLines={1}>
+                      用于：{mat.chapterTitle}
+                    </Text>
+                  </Box>
+                  <Button
+                    size="xs"
+                    colorScheme="primary"
+                    variant="outline"
+                    leftIcon={<FiUploadCloud size={12} />}
+                    whiteSpace="nowrap"
+                    onClick={() => setPreUploadTarget(mat)}
+                  >
+                    补传
+                  </Button>
+                </Flex>
+              ))}
+            </Flex>
+          </Collapse>
+        </Box>
+      )}
+
+      {/* 主体：空白/模板标书启用 2:1 响应式分栏（左大纲与骨架 / 右 AI 对话式大纲助手）；招标解析来源保持原两栏 */}
       <Flex
         flex="1"
         minH="0"
-        overflowX="auto"
-        border="1px solid"
-        borderColor="workbench.line"
-        borderRadius="14px"
-        bg="workbench.paper"
+        direction={{ base: "column", lg: "row" }}
+        gap={3}
       >
-        <OutlineSidebar
-          defaultWidth={340}
-          storageKey="bidgen-blueprint-outline-width"
-          fullWidthOnBase
-          borderRight="1px solid"
-          borderColor="gray.200"
-          bg="white"
+        <Flex
+          flex={showOutlineAiChat ? "2" : "1"}
+          minW={0}
+          minH="0"
+          overflowX="auto"
+          border="1px solid"
+          borderColor="workbench.line"
+          borderRadius="14px"
+          bg="workbench.paper"
         >
-          <OutlineNav
-            nodes={localOutline}
-            variant="blueprint"
-            readOnly={!editorReady}
-            onJump={() => {}}
-            onAdd={handleAdd}
-            onRename={handleRename}
-            onDelete={handleDelete}
-            onMove={handleMove}
-          />
-        </OutlineSidebar>
-        <Box
-          flex="1"
-          minW="320px"
-          bg="white"
-          display={{ base: "none", md: "block" }}
-        >
-          {/* 确认前只读提示：正文不可编辑，仅编排大纲 */}
-          <Flex
-            align="center"
-            gap={2}
-            px={4}
-            py={2}
-            bg="warning.50"
-            borderBottom="1px solid"
-            borderColor="warning.200"
+          <OutlineSidebar
+            defaultWidth={showOutlineAiChat ? 300 : 340}
+            storageKey="bidgen-blueprint-outline-width"
+            fullWidthOnBase
+            borderRight="1px solid"
+            borderColor="gray.200"
+            bg="white"
           >
-            <FiAlertTriangle
-              color="#D97706"
-              size="14"
-              style={{ flexShrink: 0 }}
+            <OutlineNav
+              nodes={localOutline}
+              variant="blueprint"
+              readOnly={!editorReady}
+              onJump={() => {}}
+              onAdd={handleAdd}
+              onRename={handleRename}
+              onDelete={handleDelete}
+              onMove={handleMove}
             />
-            <Text fontSize="sm" color="warning.700">
-              大纲待确认 · 请先编排标书大纲，确认后即可进入编辑器
-            </Text>
-          </Flex>
-          <BidEditor
-            ref={editorRef}
-            contentKey={`bidgen-${projectId}-gate`}
-            contentJSON={docJSONObj || undefined}
-            contentHTML={project.docHtml || undefined}
-            outline={localOutline}
-            readOnly
-            onReady={() => setEditorReady(true)}
-          />
-        </Box>
+          </OutlineSidebar>
+          <Box
+            flex="1"
+            minW="280px"
+            bg="white"
+            display={{ base: "none", md: "block" }}
+          >
+            {/* 确认前只读提示：正文不可编辑，仅编排大纲 */}
+            <Flex
+              align="center"
+              gap={2}
+              px={4}
+              py={2}
+              bg="warning.50"
+              borderBottom="1px solid"
+              borderColor="warning.200"
+            >
+              <FiAlertTriangle
+                color="#D97706"
+                size="14"
+                style={{ flexShrink: 0 }}
+              />
+              <Text fontSize="sm" color="warning.700">
+                大纲待确认 · 请先编排标书大纲，确认后即可进入编辑器
+              </Text>
+            </Flex>
+            <BidEditor
+              ref={editorRef}
+              contentKey={`bidgen-${projectId}-gate-${editorRevision}`}
+              contentJSON={docJSONObj || undefined}
+              contentHTML={project.docHtml || undefined}
+              outline={localOutline}
+              readOnly
+              onReady={() => setEditorReady(true)}
+            />
+          </Box>
+        </Flex>
+
+        {showOutlineAiChat && (
+          <Box
+            flex="1"
+            minW={{ lg: "340px" }}
+            maxW={{ lg: "460px" }}
+            minH="0"
+          >
+            <OutlineChatPanel
+              projectId={projectId}
+              projectName={project?.name || ""}
+              createType={
+                project?.createType === "template" ? "template" : "blank"
+              }
+              hasOutline={localOutline.length > 0}
+              onOutlineUpdated={handleAiOutlineUpdated}
+            />
+          </Box>
+        )}
       </Flex>
 
       {/* 底部操作栏 */}
@@ -526,6 +799,16 @@ export default function OutlineReviewGate({
           </AlertDialogContent>
         </AlertDialogOverlay>
       </AlertDialog>
+      {/* 写作前一键补传素材弹窗 */}
+      <QuickMaterialModal
+        isOpen={Boolean(preUploadTarget)}
+        defaultTab="upload"
+        suggestedName={preUploadTarget?.name || ""}
+        suggestedType={preUploadTarget?.materialType || "qualification"}
+        reason={preUploadTarget?.reason || ""}
+        onClose={() => setPreUploadTarget(null)}
+        onComplete={handlePreUploadComplete}
+      />
     </Flex>
   );
 }

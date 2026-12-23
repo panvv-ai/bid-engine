@@ -26,12 +26,15 @@ type MaterialUserOption struct {
 }
 
 type MaterialListReq struct {
-	PageNum   int    `form:"pageNum" json:"pageNum"`
-	PageSize  int    `form:"pageSize" json:"pageSize"`
-	Keyword   string `form:"keyword" json:"keyword"`
-	Type      string `form:"type" json:"type"`
-	CompanyID int32  `form:"companyId" json:"companyId"`
-	CreatorID int64  `form:"creatorId" json:"creatorId"`
+	PageNum     int    `form:"pageNum" json:"pageNum"`
+	PageSize    int    `form:"pageSize" json:"pageSize"`
+	Keyword     string `form:"keyword" json:"keyword"`
+	Type        string `form:"type" json:"type"`
+	AssetType   string `form:"assetType" json:"assetType"`
+	SubType     string `form:"subType" json:"subType"`
+	ValidStatus string `form:"validStatus" json:"validStatus"` // valid / expiring_soon / expired
+	CompanyID   int32  `form:"companyId" json:"companyId"`
+	CreatorID   int64  `form:"creatorId" json:"creatorId"`
 }
 
 func (r *MaterialListReq) Valid(c *gin.Context) error {
@@ -49,21 +52,47 @@ func (r *MaterialListReq) Valid(c *gin.Context) error {
 	}
 	r.Keyword = strings.TrimSpace(r.Keyword)
 	r.Type = strings.TrimSpace(r.Type)
+	r.AssetType = strings.TrimSpace(r.AssetType)
+	if r.Type == "" && r.AssetType != "" {
+		r.Type = r.AssetType
+	}
+	r.SubType = strings.TrimSpace(r.SubType)
+	r.ValidStatus = strings.TrimSpace(r.ValidStatus)
 	return nil
 }
 
 type MaterialListItem struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	TypeName    string `json:"type_name"`
-	Description string `json:"description"`
-	FileCount   int64  `json:"file_count"`
-	CompanyID   int32  `json:"company_id"`
-	CompanyName string `json:"company_name"`
-	UserID      int64  `json:"user_id"`
-	UserName    string `json:"user_name"`
-	CreatedTime string `json:"created_time"`
+	ID             int64          `json:"id"`
+	Name           string         `json:"name"`
+	Type           string         `json:"type"`
+	TypeName       string         `json:"type_name"`
+	SubType        string         `json:"sub_type,omitempty"`
+	Description    string         `json:"description"`
+	Tags           []string       `json:"tags,omitempty"`
+	Attrs          map[string]any `json:"attrs,omitempty"`
+	ValidFrom      string         `json:"valid_from,omitempty"`
+	ValidTo        string         `json:"valid_to,omitempty"`
+	ValidityStatus string         `json:"validity_status,omitempty"` // valid / expiring_soon / expired
+	ContractAmount *float64       `json:"contract_amount,omitempty"`
+	ProjectDate    string         `json:"project_date,omitempty"`
+	OcrStatus      string         `json:"ocr_status,omitempty"`
+	IndexStatus    string         `json:"index_status,omitempty"`
+	LastError      string         `json:"last_error,omitempty"`
+	FileCount      int64          `json:"file_count"`
+	CompanyID      int32          `json:"company_id"`
+	CompanyName    string         `json:"company_name"`
+	UserID         int64          `json:"user_id"`
+	UserName       string         `json:"user_name"`
+	CreatedTime    string         `json:"created_time"`
+}
+
+type MaterialAssetStatsResp struct {
+	Total             int64            `json:"total"`
+	ByType            map[string]int64 `json:"by_type"`
+	ExpiringSoon      int64            `json:"expiring_soon"`
+	Expired           int64            `json:"expired"`
+	IndexedCount      int64            `json:"indexed_count"`
+	PendingIndexCount int64            `json:"pending_index_count"`
 }
 
 type MaterialListResp struct {
@@ -72,10 +101,18 @@ type MaterialListResp struct {
 }
 
 type MaterialAddReq struct {
-	Name        string `form:"name" json:"name"`
-	Type        string `form:"type" json:"type"`
-	Description string `form:"description" json:"description"`
-	AutoAnalysis bool  `form:"autoAnalysis" json:"autoAnalysis"`
+	Name           string `form:"name" json:"name"`
+	Type           string `form:"type" json:"type"`
+	AssetType      string `form:"asset_type" json:"asset_type"`
+	SubType        string `form:"sub_type" json:"sub_type"`
+	Description    string `form:"description" json:"description"`
+	Tags           string `form:"tags" json:"tags"`
+	Attrs          string `form:"attrs" json:"attrs"`
+	ValidFrom      string `form:"valid_from" json:"valid_from"`
+	ValidTo        string `form:"valid_to" json:"valid_to"`
+	ContractAmount string `form:"contract_amount" json:"contract_amount"`
+	ProjectDate    string `form:"project_date" json:"project_date"`
+	AutoAnalysis   bool   `form:"autoAnalysis" json:"autoAnalysis"`
 }
 
 func (r *MaterialAddReq) Valid(c *gin.Context) error {
@@ -84,23 +121,31 @@ func (r *MaterialAddReq) Valid(c *gin.Context) error {
 	}
 	r.Name = strings.TrimSpace(r.Name)
 	r.Type = strings.TrimSpace(r.Type)
+	if r.Type == "" {
+		r.Type = strings.TrimSpace(r.AssetType)
+	}
+	r.SubType = strings.TrimSpace(r.SubType)
 	r.Description = strings.TrimSpace(r.Description)
-	if r.Name == "" {
-		return errors.New("name 不能为空")
+	if err := ValidateName(r.Name); err != nil {
+		return err
 	}
-	if !regexp.MustCompile(`^[\p{Han}a-zA-Z0-9_-]+$`).MatchString(r.Name) {
-		return errors.New("name 仅支持汉字、字母、数字、中划线、下划线")
-	}
-	if len([]rune(r.Description)) > 1000 {
-		return fmt.Errorf("description 超过最大长度 1000")
+	if len([]rune(r.Description)) > 2000 {
+		return fmt.Errorf("description 超过最大长度 2000")
 	}
 	return nil
 }
 
 type MaterialUpdateReq struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	Description string `json:"description"`
+	Name           string         `json:"name"`
+	Type           string         `json:"type"`
+	SubType        *string        `json:"sub_type,omitempty"`
+	Description    string         `json:"description"`
+	Tags           []string       `json:"tags,omitempty"`
+	Attrs          map[string]any `json:"attrs,omitempty"`
+	ValidFrom      *string        `json:"valid_from,omitempty"`
+	ValidTo        *string        `json:"valid_to,omitempty"`
+	ContractAmount *string        `json:"contract_amount,omitempty"`
+	ProjectDate    *string        `json:"project_date,omitempty"`
 }
 
 func (r *MaterialUpdateReq) Valid(c *gin.Context) error {
@@ -110,27 +155,28 @@ func (r *MaterialUpdateReq) Valid(c *gin.Context) error {
 	r.Name = strings.TrimSpace(r.Name)
 	r.Type = strings.TrimSpace(r.Type)
 	r.Description = strings.TrimSpace(r.Description)
-	if r.Name == "" {
-		return errors.New("name 不能为空")
+	if err := ValidateName(r.Name); err != nil {
+		return err
 	}
-	if r.Type == "" {
-		return errors.New("type 不能为空")
-	}
-	if len([]rune(r.Description)) > 1000 {
-		return fmt.Errorf("description 超过最大长度 1000")
+	if len([]rune(r.Description)) > 2000 {
+		return fmt.Errorf("description 超过最大长度 2000")
 	}
 	return nil
 }
 
-var nameRegex = regexp.MustCompile(`^[\p{Han}a-zA-Z0-9_-]+$`)
+var nameRegex = regexp.MustCompile(`^[^\x00-\x1f\x7f<>]+$`)
 
-// ValidateName 校验素材名称（仅汉字、字母、数字、中划线、下划线）
+// ValidateName 校验素材名称（允许常见中英文、数字、括号、横线、点号与空格，禁止控制字符）
 func ValidateName(name string) error {
+	name = strings.TrimSpace(name)
 	if name == "" {
-		return errors.New("name 不能为空")
+		return errors.New("名称不能为空")
+	}
+	if len([]rune(name)) > 120 {
+		return errors.New("名称不能超过 120 个字符")
 	}
 	if !nameRegex.MatchString(name) {
-		return errors.New("name 仅支持汉字、字母、数字、中划线、下划线")
+		return errors.New("名称包含不支持的特殊字符")
 	}
 	return nil
 }
@@ -277,16 +323,27 @@ type MaterialImageItem struct {
 }
 
 type MaterialDetailResp struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	TypeName    string `json:"type_name"`
-	Description string `json:"description"`
-	UserID      int64  `json:"user_id"`
-	UserName    string `json:"user_name"`
-	CompanyID   int32  `json:"company_id"`
-	CompanyName string `json:"company_name"`
-	CreatedTime string `json:"created_time"`
+	ID             int64          `json:"id"`
+	Name           string         `json:"name"`
+	Type           string         `json:"type"`
+	TypeName       string         `json:"type_name"`
+	SubType        string         `json:"sub_type,omitempty"`
+	Description    string         `json:"description"`
+	Tags           []string       `json:"tags,omitempty"`
+	Attrs          map[string]any `json:"attrs,omitempty"`
+	ValidFrom      string         `json:"valid_from,omitempty"`
+	ValidTo        string         `json:"valid_to,omitempty"`
+	ValidityStatus string         `json:"validity_status,omitempty"`
+	ContractAmount *float64       `json:"contract_amount,omitempty"`
+	ProjectDate    string         `json:"project_date,omitempty"`
+	OcrStatus      string         `json:"ocr_status,omitempty"`
+	IndexStatus    string         `json:"index_status,omitempty"`
+	LastError      string         `json:"last_error,omitempty"`
+	UserID         int64          `json:"user_id"`
+	UserName       string         `json:"user_name"`
+	CompanyID      int32          `json:"company_id"`
+	CompanyName    string         `json:"company_name"`
+	CreatedTime    string         `json:"created_time"`
 
 	ImageFiles []*MaterialFileItem `json:"image_files"`
 	DocFiles   []*MaterialFileItem `json:"doc_files"`

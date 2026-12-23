@@ -150,7 +150,7 @@ async def run_search_materials(
     top_k: int = 6,
 ) -> list[dict[str, Any]]:
     mt = (material_type or "").strip().lower()
-    if mt not in ("qualification", "performance", "template"):
+    if mt not in ("qualification", "performance", "personnel", "product", "template"):
         mt = ""
     try:
         hits = await hybrid_search_materials(

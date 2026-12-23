@@ -62,9 +62,10 @@ class SearchTenderBlocksArgs(BaseModel):
 
 
 class SearchMaterialsArgs(BaseModel):
-    query: str = Field(description="要核对的资质证书、行业许可、同类项目业绩或产品能力关键词")
-    material_type: Literal["", "qualification", "performance", "template"] = Field(
-        default="", description="素材分类：qualification 企业资质 / performance 企业业绩 / template 文档模板，留空查全部"
+    query: str = Field(description="要核对的资质证书、行业许可、同类项目业绩、核心人员证书/社保或产品设备/软著检测报告关键词")
+    material_type: Literal["", "qualification", "performance", "personnel", "product", "template"] = Field(
+        default="",
+        description="素材分类：qualification 企业资质 / performance 企业业绩 / personnel 核心人员 / product 产品与知产 / template 标书模板，留空查全部",
     )
     valid_only: bool = Field(
         default=False,

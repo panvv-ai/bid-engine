@@ -1,26 +1,35 @@
 "use client";
 
-import PageHeader from "@/components/common/page-header";
-import Placeholder from "@/components/common/placeholder";
+import MaterialTypeListPage from "@/components/material/type-list-page";
 import {
-  PageContent,
-  PageViewport,
-} from "@/components/layout/responsive-page";
+  useProductList,
+  useProductAdd,
+  useProductUpdate,
+  useProductDelete,
+} from "@/service/material";
 
 export default function ProductsPage() {
+  const { fetchList, listLoading } = useProductList();
+  const { fetchAdd, addLoading } = useProductAdd();
+  const { fetchUpdate, updateLoading } = useProductUpdate();
+  const { fetchDelete, deleteLoading } = useProductDelete();
+
   return (
-    <PageViewport bg="workbench.canvas">
-      <PageContent py={{ base: 5, md: 6 }}>
-        <PageHeader
-          title="产品库"
-          description="管理投标产品清单，AI 生成标书时自动引用匹配产品参数"
-        />
-        <Placeholder
-          title="产品库 — 即将上线"
-          description="上传产品清单（名称、型号、参数），AI 生成标书时将自动引用匹配的产品信息，确保技术参数准确一致。"
-          icon="coming-soon"
-        />
-      </PageContent>
-    </PageViewport>
+    <MaterialTypeListPage
+      type="product"
+      typeName="产品与知产"
+      addButtonLabel="新增产品 / 知产"
+      fileAccept=".jpg,.jpeg,.png,.pdf,.doc,.docx"
+      uploadHint="支持上传软著/专利证书、CMA/CNAS 检测报告、原厂授权函、产品彩页（JPG/PNG ≤5MB，PDF/DOC/DOCX ≤200MB）"
+      descPlaceholder="例：标擎智慧水务物联网平台 V3.5，具备软件著作权及 CMA 第三方检测报告，支持百万级终端并发接入"
+      fetchList={fetchList}
+      listLoading={listLoading}
+      fetchAdd={fetchAdd}
+      addLoading={addLoading}
+      fetchUpdate={fetchUpdate}
+      updateLoading={updateLoading}
+      fetchDelete={fetchDelete}
+      deleteLoading={deleteLoading}
+    />
   );
 }
