@@ -30,6 +30,7 @@ from app.core.llm_factory import (
     build_chat_model,
     invoke_llm_with_retry,
     mark_structured_output_unsupported,
+    mark_thinking_param_unsupported,
     supports_structured_output,
 )
 from app.graphs.review.citation import quote_overlap_ratio
@@ -258,10 +259,17 @@ def _get_deps(config: RunnableConfig) -> ReviewRuntimeDeps:
     return deps
 
 
-def _get_chat_model(deps: ReviewRuntimeDeps, *, temperature: float = 0.1) -> Any:
+def _get_chat_model(
+    deps: ReviewRuntimeDeps,
+    *,
+    temperature: float = 0.1,
+    thinking_mode: str = "default",
+) -> Any:
+    cfg = deps.llm_config.model_copy(
+        update={"temperature": temperature, "thinking_mode": thinking_mode}
+    )
     if deps.chat_model_factory is not None:
-        return deps.chat_model_factory(deps.llm_config)
-    cfg = deps.llm_config.model_copy(update={"temperature": temperature})
+        return deps.chat_model_factory(cfg)
     return build_chat_model(cfg, streaming=False)
 
 
@@ -460,16 +468,28 @@ async def extract_window_facts_node(
     verified_facts: list[dict[str, Any]] = []
     retry_used = False
     async with semaphore:
-        model = _get_chat_model(deps, temperature=0.1)
         messages: list[Any] = [
             SystemMessage(content=WINDOW_EXTRACT_SYSTEM_PROMPT),
             HumanMessage(content=user_prompt),
         ]
         for attempt in range(2):
+            # 首轮 7 页窗口事实抽取有 0-Token 原文重合度校验兜底，关闭冗长思考提速；
+            # 若校验不通过进入第 2 轮修正，自动恢复默认深度思考。
+            win_thinking = "off" if attempt == 0 else "default"
+            model = _get_chat_model(deps, temperature=0.1, thinking_mode=win_thinking)
             try:
-                out: WindowExtractionOutput = await _invoke_json_model(
-                model, messages, WindowExtractionOutput, deps.llm_config
-            )
+                try:
+                    out: WindowExtractionOutput = await _invoke_json_model(
+                        model, messages, WindowExtractionOutput, deps.llm_config
+                    )
+                except Exception as exc:
+                    if win_thinking != "default" and mark_thinking_param_unsupported(deps.llm_config, exc):
+                        fallback_model = _get_chat_model(deps, temperature=0.1, thinking_mode="default")
+                        out = await _invoke_json_model(
+                            fallback_model, messages, WindowExtractionOutput, deps.llm_config
+                        )
+                    else:
+                        raise
                 verified_facts, errors = _verify_window_facts(out.facts, window_pages)
                 if not errors or attempt == 1:
                     break

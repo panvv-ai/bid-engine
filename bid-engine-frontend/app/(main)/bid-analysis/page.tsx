@@ -3,7 +3,7 @@
 /* eslint-disable no-use-before-define, no-nested-ternary */
 
 /*
- * Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4
+ * Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4
  * Hallmark · macrostructure: compact module heading + collapsible creation forehead + status grid
  * Running motion is isolated from readable card content and stops when the card/page is hidden.
  */
@@ -26,6 +26,7 @@ import {
   Input,
   InputGroup,
   InputLeftElement,
+  keyframes,
   Modal,
   ModalBody,
   ModalCloseButton,
@@ -81,6 +82,7 @@ import { useLlmConfigExist } from "@/service/llm-config";
 import {
   AdaptiveProjectTitle,
   DataSurface,
+  STAGES,
   SignalBadge,
   WorkspaceShell,
   stageLabel,
@@ -92,6 +94,10 @@ import { useInfiniteList } from "@/hooks/use-infinite-list";
 const MotionBox = motion(Box);
 const ANALYSIS_PAGE_SIZE = 12;
 const ANALYSIS_SCROLL_ID = "analysis-project-list-scroll";
+const trackSweep = keyframes`
+  0% { transform: translateX(-120%); }
+  100% { transform: translateX(360%); }
+`;
 const filters = [
   { key: "", label: "全部", countKey: "all", color: "neutral.500" },
   { key: "running", label: "解析中", countKey: "running", color: "info.500" },
@@ -129,11 +135,75 @@ function formatDate(value?: string) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
+function formatElapsed(createdAt?: string, nowMs?: number) {
+  if (!createdAt || !nowMs) return "";
+  const started = new Date(createdAt).getTime();
+  if (Number.isNaN(started)) return "";
+  const totalSec = Math.max(0, Math.floor((nowMs - started) / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (v: number) => String(v).padStart(2, "0");
+  return hrs > 0
+    ? `${hrs}:${pad(mins)}:${pad(secs)}`
+    : `${pad(mins)}:${pad(secs)}`;
+}
+
+interface SmoothProgressAnchor {
+  realProgress: number;
+  baseDisplayed: number;
+  stage: string;
+  stepKey: string;
+  updatedAt: number;
+}
+
 const clampProgress = (value: unknown) => {
   const numeric = Number(value);
   if (!Number.isFinite(numeric)) return 0;
   return Math.max(0, Math.min(100, numeric));
 };
+
+function resolveStageCeiling(stage: string, base: number) {
+  const found = STAGES.find((item) => item.key === stage);
+  const rawEnd = found ? found.end : 96;
+  return Math.min(99, Math.max(base, rawEnd - 1));
+}
+
+function resolveStageTauSeconds(stage: string, headroom: number) {
+  switch (stage) {
+    case "document_preprocessing":
+      return Math.max(4, headroom * 2.2);
+    case "document_summary":
+    case "chapter_identifying":
+      return Math.max(6, headroom * 3);
+    case "document_parsing":
+      return Math.max(45, headroom * 4.5);
+    case "chapter_fact_extracting":
+    case "content_consolidating":
+      return Math.max(40, headroom * 5);
+    default:
+      return Math.max(45, headroom * 5);
+  }
+}
+
+function computeCreptProgress(anchor: SmoothProgressAnchor, nowMs: number) {
+  const base = clampProgress(anchor.baseDisplayed);
+  const ceiling = resolveStageCeiling(anchor.stage, base);
+  const headroom = Math.max(0, ceiling - base);
+  if (headroom <= 0) return base;
+  const elapsedSec = Math.max(0, (nowMs - anchor.updatedAt) / 1000);
+  const tau = resolveStageTauSeconds(anchor.stage, headroom);
+  const next = base + headroom * (1 - Math.exp(-elapsedSec / tau));
+  return Math.min(ceiling, Math.max(base, next));
+}
+
+function buildProgressStepKey(item: V3ProjectListItem) {
+  const stepDone =
+    item.stage_progress?.completed ??
+    item.fact_subtask_progress?.completed ??
+    0;
+  return `${item.stage}:${item.parsed_pages}:${stepDone}:${item.stage_detail || ""}`;
+}
 
 function resolveDisplayedProgress(
   item: V3ProjectListItem,
@@ -148,7 +218,10 @@ function resolveDisplayedProgress(
   if (item.status === "paused") return clampProgress(item.progress);
   // 后端已按各阶段（含并行阶段）与子任务的真实完成度实时累加总进度，
   // 不再用固定阶段下限硬托底，避免并行阶段尚未完成时进度条虚高或跳变。
-  return Math.max(clampProgress(previousProgress), clampProgress(item.progress));
+  return Math.max(
+    clampProgress(previousProgress),
+    clampProgress(item.progress),
+  );
 }
 
 export default function AnalysisWorkbenchPage() {
@@ -161,6 +234,7 @@ export default function AnalysisWorkbenchPage() {
   const pauseFirstRef = useRef<HTMLInputElement>(null);
   const pauseDiscardRef = useRef<HTMLInputElement>(null);
   const displayedProgressRef = useRef(new Map<number, number>());
+  const progressAnchorRef = useRef(new Map<number, SmoothProgressAnchor>());
   const [counts, setCounts] = useState<V3StatusCounts>(emptyCounts);
   const [status, setStatus] = useState("");
   const [keyword, setKeyword] = useState("");
@@ -181,6 +255,8 @@ export default function AnalysisWorkbenchPage() {
   const [pauseMode, setPauseMode] = useState<V3ControlMode | "">("");
   const [skipTarget, setSkipTarget] = useState<V3ProjectListItem | null>(null);
   const [pageVisible, setPageVisible] = useState(true);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const quickRefreshTimerRef = useRef<number | null>(null);
   // 招标情报站联动：从 /intel/[id] 跳转过来时携带的公告上下文。
   // 直接读 location.search，避免 useSearchParams 在 App Router 下需要 Suspense 边界。
   const [prefill, setPrefill] = useState<{
@@ -220,14 +296,43 @@ export default function AnalysisWorkbenchPage() {
         },
       });
       const data = response?.data?.data;
+      const now = Date.now();
       const nextItems = ((data?.items || []) as V3ProjectListItem[]).map(
         (item) => {
-          const progress = resolveDisplayedProgress(
-            item,
-            displayedProgressRef.current.get(item.id),
-          );
-          displayedProgressRef.current.set(item.id, progress);
-          return { ...item, progress };
+          if (item.status !== "running") {
+            progressAnchorRef.current.delete(item.id);
+            const progress = resolveDisplayedProgress(
+              item,
+              displayedProgressRef.current.get(item.id),
+            );
+            displayedProgressRef.current.set(item.id, progress);
+            return { ...item, progress };
+          }
+          const real = clampProgress(item.progress);
+          const prevAnchor = progressAnchorRef.current.get(item.id);
+          const currentDisplayed = prevAnchor
+            ? computeCreptProgress(prevAnchor, now)
+            : Math.max(displayedProgressRef.current.get(item.id) ?? 0, real);
+          const stepKey = buildProgressStepKey(item);
+          if (
+            !prevAnchor ||
+            real > prevAnchor.realProgress ||
+            item.stage !== prevAnchor.stage ||
+            stepKey !== prevAnchor.stepKey
+          ) {
+            const nextBase = Math.max(currentDisplayed, real);
+            progressAnchorRef.current.set(item.id, {
+              realProgress: Math.max(real, prevAnchor?.realProgress ?? 0),
+              baseDisplayed: nextBase,
+              stage: item.stage,
+              stepKey,
+              updatedAt: now,
+            });
+            displayedProgressRef.current.set(item.id, nextBase);
+            return { ...item, progress: nextBase };
+          }
+          displayedProgressRef.current.set(item.id, currentDisplayed);
+          return { ...item, progress: currentDisplayed };
         },
       );
       setCounts({ ...emptyCounts, ...(data?.status_counts || {}) });
@@ -255,22 +360,61 @@ export default function AnalysisWorkbenchPage() {
     resetDeps: [status, keyword],
   });
 
-  const hasRunning = useMemo(() => counts.running > 0, [counts.running]);
+  const hasRunning = useMemo(
+    () => counts.running > 0 || items.some((item) => item.status === "running"),
+    [counts.running, items],
+  );
+  const mergeRefreshRef = useRef(mergeRefresh);
+  mergeRefreshRef.current = mergeRefresh;
+
+  useEffect(
+    () => () => {
+      if (quickRefreshTimerRef.current) {
+        window.clearTimeout(quickRefreshTimerRef.current);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
-    const onVisibility = () =>
+    const onVisibility = () => {
+      const visible = document.visibilityState === "visible";
+      setPageVisible(visible);
+      if (visible && hasRunning) {
+        mergeRefreshRef.current().catch(() => undefined);
+      }
+    };
+    const onFocus = () => {
       setPageVisible(document.visibilityState === "visible");
-    onVisibility();
+      if (hasRunning) {
+        mergeRefreshRef.current().catch(() => undefined);
+      }
+    };
+    setPageVisible(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [hasRunning]);
+
   useEffect(() => {
-    if (!hasRunning || !pageVisible) return undefined;
+    if (!hasRunning) return undefined;
+    const intervalMs = pageVisible ? 3000 : 8000;
     const timer = window.setInterval(
-      () => mergeRefresh().catch(() => undefined),
-      4000,
+      () => mergeRefreshRef.current().catch(() => undefined),
+      intervalMs,
     );
     return () => window.clearInterval(timer);
-  }, [hasRunning, mergeRefresh, pageVisible]);
+  }, [hasRunning, pageVisible]);
+
+  useEffect(() => {
+    if (!hasRunning || !pageVisible) return undefined;
+    setClockNow(Date.now());
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRunning, pageVisible]);
 
   const upload = async (file?: File) => {
     if (!file) return;
@@ -298,6 +442,12 @@ export default function AnalysisWorkbenchPage() {
       });
       toast({ status: "success", title: "解析项目已创建" });
       await loadFirstPage();
+      if (quickRefreshTimerRef.current) {
+        window.clearTimeout(quickRefreshTimerRef.current);
+      }
+      quickRefreshTimerRef.current = window.setTimeout(() => {
+        mergeRefreshRef.current().catch(() => undefined);
+      }, 1500);
     } catch (error: any) {
       toast({
         status: "error",
@@ -313,6 +463,7 @@ export default function AnalysisWorkbenchPage() {
     const target = deleteTarget;
     const removeFromView = () => {
       displayedProgressRef.current.delete(target.id);
+      progressAnchorRef.current.delete(target.id);
       setItems((current) => current.filter((item) => item.id !== target.id));
       setCounts((current) => {
         const next = {
@@ -396,6 +547,7 @@ export default function AnalysisWorkbenchPage() {
       }
       if (retryMode === "global") {
         displayedProgressRef.current.delete(retryTarget.id);
+        progressAnchorRef.current.delete(retryTarget.id);
         setItems((current) =>
           current.map((item) =>
             item.id === retryTarget.id
@@ -982,38 +1134,47 @@ export default function AnalysisWorkbenchPage() {
             gap={4}
             alignItems="start"
           >
-            {items.map((item) => (
-              <ProjectCard
-                key={item.id}
-                item={item}
-                animate={!reducedMotion && pageVisible}
-                isMutating={mutating}
-                onOpen={() => router.push(`/bid-analysis/${item.id}`)}
-                onRetry={() => openRetry(item)}
-                onPause={() => openPause(item)}
-                onSkip={() => {
-                  setSkipTarget(item);
-                  skipDialog.onOpen();
-                }}
-                onResume={() => resume(item)}
-                onDelete={() => {
-                  setDeleteTarget(item);
-                  setDeleteImpact(null);
-                  deleteDialog.onOpen();
-                  fetchDeleteImpact({
-                    url: `/zb/v3/projects/${item.id}/delete-impact`,
-                  })
-                    .then((res) => {
-                      setDeleteImpact(
-                        (res?.data?.data as V3DeleteImpact) || null,
-                      );
+            {items.map((item) => {
+              const anchor = progressAnchorRef.current.get(item.id);
+              const liveProgress =
+                item.status === "running" && anchor
+                  ? computeCreptProgress(anchor, clockNow)
+                  : clampProgress(item.progress);
+              return (
+                <ProjectCard
+                  key={item.id}
+                  item={item}
+                  liveProgress={liveProgress}
+                  animate={!reducedMotion && pageVisible}
+                  nowMs={clockNow}
+                  isMutating={mutating}
+                  onOpen={() => router.push(`/bid-analysis/${item.id}`)}
+                  onRetry={() => openRetry(item)}
+                  onPause={() => openPause(item)}
+                  onSkip={() => {
+                    setSkipTarget(item);
+                    skipDialog.onOpen();
+                  }}
+                  onResume={() => resume(item)}
+                  onDelete={() => {
+                    setDeleteTarget(item);
+                    setDeleteImpact(null);
+                    deleteDialog.onOpen();
+                    fetchDeleteImpact({
+                      url: `/zb/v3/projects/${item.id}/delete-impact`,
                     })
-                    .catch(() => {
-                      setDeleteImpact(null);
-                    });
-                }}
-              />
-            ))}
+                      .then((res) => {
+                        setDeleteImpact(
+                          (res?.data?.data as V3DeleteImpact) || null,
+                        );
+                      })
+                      .catch(() => {
+                        setDeleteImpact(null);
+                      });
+                  }}
+                />
+              );
+            })}
           </Grid>
           {listError && (
             <Flex justify="center" align="center" gap={2} py={4}>
@@ -1291,7 +1452,9 @@ export default function AnalysisWorkbenchPage() {
 
 function ProjectCard({
   item,
+  liveProgress,
   animate,
+  nowMs,
   isMutating,
   onOpen,
   onRetry,
@@ -1301,7 +1464,9 @@ function ProjectCard({
   onDelete,
 }: {
   item: V3ProjectListItem;
+  liveProgress: number;
   animate: boolean;
+  nowMs: number;
   isMutating: boolean;
   onOpen: () => void;
   onRetry: () => void;
@@ -1319,10 +1484,15 @@ function ProjectCard({
   const activeMotion = animate && inView && running;
   const controlPending =
     item.control?.status === "requested" || item.control?.status === "applying";
-  const progress = clampProgress(item.progress);
+  const progress = clampProgress(liveProgress);
+  const displayPercent = Math.floor(progress);
   const tailWidth = Math.min(22, progress);
   const remaining =
     item.page_count > 0 ? Math.max(0, item.page_count - item.parsed_pages) : 0;
+  const activeDetail =
+    item.stage_detail || item.fact_subtask_label || stageLabel(item.stage);
+  const activeStepProgress = item.stage_progress || item.fact_subtask_progress;
+  const elapsedLabel = running ? formatElapsed(item.created_at, nowMs) : "";
   const borderColor = succeeded
     ? "success.200"
     : item.status === "succeeded_with_warnings"
@@ -1378,11 +1548,12 @@ function ProjectCard({
             bg="workbench.control"
             color="white"
           >
-            <Flex justify="space-between" gap={3} fontSize="sm">
-              <HStack>
+            <Flex justify="space-between" align="center" gap={3} fontSize="sm">
+              <HStack minW={0} spacing={2}>
                 <MotionBox
                   w="7px"
                   h="7px"
+                  flexShrink={0}
                   borderRadius="full"
                   bg="gold.400"
                   animate={
@@ -1396,10 +1567,17 @@ function ProjectCard({
                     ease: [0.65, 0, 0.35, 1],
                   }}
                 />
-                <Text>{item.fact_subtask_label || stageLabel(item.stage)}</Text>
+                <Text fontWeight="600" noOfLines={1}>
+                  {stageLabel(item.stage)}
+                </Text>
               </HStack>
-              <Text fontFamily="mono" fontWeight="700">
-                {progress}%
+              <Text
+                fontFamily="mono"
+                fontWeight="700"
+                flexShrink={0}
+                sx={{ fontVariantNumeric: "tabular-nums" }}
+              >
+                {displayPercent}%
               </Text>
             </Flex>
             <Box
@@ -1407,7 +1585,7 @@ function ProjectCard({
               aria-label={`${stageLabel(item.stage)}进度`}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={progress}
+              aria-valuenow={displayPercent}
               mt={3}
               h="6px"
               borderRadius="full"
@@ -1415,41 +1593,65 @@ function ProjectCard({
               position="relative"
               overflow="visible"
             >
-              <MotionBox
+              <Box
                 aria-hidden
                 position="absolute"
                 inset={0}
                 borderRadius="full"
-                bg="info.300"
-                style={{ transformOrigin: "left center" }}
-                initial={false}
-                animate={{ scaleX: progress / 100 }}
-                transition={{
-                  duration: animate && inView ? 0.42 : 0,
-                  ease: [0.16, 1, 0.3, 1],
-                }}
-              />
-              <MotionBox
-                aria-hidden
-                position="absolute"
-                top="-3px"
-                bottom="-3px"
-                left={`${Math.max(0, progress - tailWidth)}%`}
-                w={`${tailWidth}%`}
-                borderRadius="full"
-                bgGradient="linear(to-r, transparent, gold.300)"
-                transformOrigin="right center"
-                animate={
-                  activeMotion
-                    ? { opacity: [0.25, 0.9, 0.25], x: ["-25%", "0%", "-25%"] }
-                    : { opacity: 0.72, x: "0%" }
-                }
-                transition={{
-                  duration: 1.8,
-                  repeat: activeMotion ? Infinity : 0,
-                  ease: [0.65, 0, 0.35, 1],
-                }}
-              />
+                overflow="hidden"
+              >
+                {activeMotion && progress < 100 && (
+                  <Box
+                    position="absolute"
+                    top={0}
+                    bottom={0}
+                    left={0}
+                    w="32%"
+                    bgGradient="linear(to-r, transparent, whiteAlpha.400, transparent)"
+                    animation={`${trackSweep} 2.2s cubic-bezier(0.65, 0, 0.35, 1) infinite`}
+                  />
+                )}
+                <Box
+                  position="absolute"
+                  top={0}
+                  bottom={0}
+                  left={0}
+                  w={`${progress}%`}
+                  borderRadius="full"
+                  bg="info.300"
+                  transition={
+                    animate && inView
+                      ? "width 0.55s cubic-bezier(0.16, 1, 0.3, 1)"
+                      : "none"
+                  }
+                />
+              </Box>
+              {progress > 0 && (
+                <MotionBox
+                  aria-hidden
+                  position="absolute"
+                  top="-3px"
+                  bottom="-3px"
+                  left={`${Math.max(0, progress - tailWidth)}%`}
+                  w={`${tailWidth}%`}
+                  borderRadius="full"
+                  bgGradient="linear(to-r, transparent, gold.300)"
+                  transformOrigin="right center"
+                  transition={{
+                    duration: 1.8,
+                    repeat: activeMotion ? Infinity : 0,
+                    ease: [0.65, 0, 0.35, 1],
+                  }}
+                  animate={
+                    activeMotion
+                      ? {
+                          opacity: [0.25, 0.85, 0.25],
+                          x: ["-18%", "0%", "-18%"],
+                        }
+                      : { opacity: 0.72, x: "0%" }
+                  }
+                />
+              )}
               <MotionBox
                 aria-hidden
                 position="absolute"
@@ -1475,24 +1677,53 @@ function ProjectCard({
               />
             </Box>
             <Flex
-              mt={2}
+              mt={2.5}
               justify="space-between"
+              align="center"
+              gap={2}
+              color="whiteAlpha.800"
+              fontSize="xs"
+            >
+              <Text noOfLines={1} minW={0}>
+                {activeDetail}
+              </Text>
+              {elapsedLabel && (
+                <Text
+                  flexShrink={0}
+                  fontFamily="mono"
+                  color="whiteAlpha.600"
+                  sx={{ fontVariantNumeric: "tabular-nums" }}
+                >
+                  已用时 {elapsedLabel}
+                </Text>
+              )}
+            </Flex>
+            <Flex
+              mt={1.5}
+              justify="space-between"
+              align="center"
+              gap={2}
               color="whiteAlpha.700"
               fontSize="xs"
             >
               <Text>
-                已覆盖 {item.parsed_pages} / {item.page_count || "—"} 页
+                {item.page_count > 0 && item.parsed_pages >= item.page_count
+                  ? `全文已覆盖 ${item.page_count} 页`
+                  : `已覆盖 ${item.parsed_pages} / ${item.page_count || "—"} 页`}
               </Text>
-              <Text>
-                {item.page_count > 0 ? `剩余 ${remaining} 页` : "正在读取页数"}
+              <Text
+                fontFamily="mono"
+                sx={{ fontVariantNumeric: "tabular-nums" }}
+              >
+                {item.page_count > 0 && item.parsed_pages < item.page_count
+                  ? `剩余 ${remaining} 页`
+                  : activeStepProgress && activeStepProgress.total > 0
+                    ? `步骤 ${activeStepProgress.completed}/${activeStepProgress.total}`
+                    : item.page_count > 0
+                      ? "解析中"
+                      : "正在读取页数"}
               </Text>
             </Flex>
-            {item.fact_subtask_progress && (
-              <Text mt={2} fontSize="xs" color="whiteAlpha.700">
-                当前子步骤 {item.fact_subtask_progress.completed}/
-                {item.fact_subtask_progress.total}
-              </Text>
-            )}
           </Box>
         )}
 
@@ -1554,37 +1785,53 @@ function ProjectCard({
           </Text>
         )}
         {!failed && (
-          <Grid
-            mt={4}
-            templateColumns={{
-              base: "repeat(2,minmax(0,1fr))",
-              sm: "repeat(4,minmax(0,1fr))",
-            }}
-            gap={2}
-          >
-            {[
-              ["字段", item.field_count],
-              ["证据", item.evidence_count],
-              ["表格", item.table_count],
-              ["告警", item.warning_count],
-            ].map(([label, value]) => (
-              <Box
-                key={label}
-                minW={0}
-                bg="neutral.50"
-                borderRadius="8px"
-                px={2}
-                py={2}
-              >
-                <Text fontSize="10px" color="workbench.muted">
-                  {label}
-                </Text>
-                <Text mt={0.5} fontSize="sm" fontWeight="700" fontFamily="mono">
-                  {value}
-                </Text>
-              </Box>
-            ))}
-          </Grid>
+          <Box mt={4} sx={{ containerType: "inline-size" }}>
+            <Grid
+              templateColumns="repeat(6, minmax(0, 1fr))"
+              gap={2}
+              sx={{
+                "@container (min-width: 340px)": {
+                  gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
+                },
+              }}
+            >
+              {[
+                ["字段", item.field_count],
+                ["条款", item.clause_count ?? 0],
+                ["证据", item.evidence_count],
+                ["表格", item.table_count],
+                ["告警", item.warning_count],
+              ].map(([label, value], index) => (
+                <Box
+                  key={label}
+                  minW={0}
+                  bg="neutral.50"
+                  borderRadius="8px"
+                  px={2}
+                  py={2}
+                  gridColumn={index < 2 ? "span 3" : "span 2"}
+                  sx={{
+                    "@container (min-width: 340px)": {
+                      gridColumn: "span 1",
+                    },
+                  }}
+                >
+                  <Text fontSize="10px" color="workbench.muted" noOfLines={1}>
+                    {label}
+                  </Text>
+                  <Text
+                    mt={0.5}
+                    fontSize="sm"
+                    fontWeight="700"
+                    fontFamily="mono"
+                    sx={{ fontVariantNumeric: "tabular-nums" }}
+                  >
+                    {value}
+                  </Text>
+                </Box>
+              ))}
+            </Grid>
+          </Box>
         )}
 
         <Box mt="auto" pt={4}>

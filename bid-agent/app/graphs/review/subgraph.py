@@ -18,6 +18,7 @@ from app.core.llm_factory import (
     build_chat_model,
     invoke_llm_with_retry,
     mark_structured_output_unsupported,
+    mark_thinking_param_unsupported,
     supports_structured_output,
 )
 from app.graphs.review.citation import verify_verdict_citations
@@ -175,10 +176,17 @@ def _get_deps(config: RunnableConfig) -> ReviewRuntimeDeps:
     return deps
 
 
-def _get_chat_model(deps: ReviewRuntimeDeps, *, temperature: float = 0.1) -> Any:
+def _get_chat_model(
+    deps: ReviewRuntimeDeps,
+    *,
+    temperature: float = 0.1,
+    thinking_mode: str = "default",
+) -> Any:
+    cfg = deps.llm_config.model_copy(
+        update={"temperature": temperature, "thinking_mode": thinking_mode}
+    )
     if deps.chat_model_factory is not None:
-        return deps.chat_model_factory(deps.llm_config)
-    cfg = deps.llm_config.model_copy(update={"temperature": temperature})
+        return deps.chat_model_factory(cfg)
     return build_chat_model(cfg, streaming=False)
 
 
@@ -712,7 +720,14 @@ async def judge_node(
 ) -> dict[str, Any]:
     """节点 3：多证据结构化判定（with_structured_output(VerdictOutput)）。"""
     deps = _get_deps(config)
-    model = _get_chat_model(deps, temperature=0.1)
+    # 直判优先首轮采用轻量/关闭隐藏思考模式提速；进入深度取证后或引文修正重写时恢复默认深度思考。
+    is_fast_first_pass = (
+        bool(state.get("fast_path"))
+        and (not bool(state.get("deep_investigated")))
+        and int(state.get("cite_retry_count", 0)) == 0
+    )
+    judge_thinking = "off" if is_fast_first_pass else "default"
+    model = _get_chat_model(deps, temperature=0.1, thinking_mode=judge_thinking)
 
     item = state["item"]
     read_pages = list(state.get("read_pages") or [])
@@ -762,12 +777,24 @@ async def judge_node(
         detail={"read_pages_count": len(read_pages), "round": judge_round},
     )
 
-    verdict = await _invoke_structured_verdict(
-        model,
-        messages,
-        default_severity=str(item.get("severity") or "medium"),
-        llm_cfg=deps.llm_config,
-    )
+    try:
+        verdict = await _invoke_structured_verdict(
+            model,
+            messages,
+            default_severity=str(item.get("severity") or "medium"),
+            llm_cfg=deps.llm_config,
+        )
+    except Exception as exc:
+        if judge_thinking != "default" and mark_thinking_param_unsupported(deps.llm_config, exc):
+            fallback_model = _get_chat_model(deps, temperature=0.1, thinking_mode="default")
+            verdict = await _invoke_structured_verdict(
+                fallback_model,
+                messages,
+                default_severity=str(item.get("severity") or "medium"),
+                llm_cfg=deps.llm_config,
+            )
+        else:
+            raise
     # 若使用了素材核验但模型漏输出 material 证据，而 reason 明确引用了素材，则保持原样由模型负责；
     # 归一化 severity：pass/na 一律 low
     if verdict.status in ("pass", "na"):

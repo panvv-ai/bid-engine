@@ -15,6 +15,15 @@ type Message struct {
 	Content string      `json:"content"`
 }
 
+const (
+	// ThinkingDefault 使用模型默认思考行为（复杂推理/精准抽取/终审等高风险任务）。
+	ThinkingDefault = ""
+	// ThinkingOff 关闭或最小化隐藏思考（摘要、解读、分级、批量抽取、初判等常规任务，显著降低延迟）。
+	ThinkingOff = "off"
+	// ThinkingLow 轻量思考档位。
+	ThinkingLow = "low"
+)
+
 type ChatRequest struct {
 	System         string
 	Prompt         string
@@ -24,6 +33,7 @@ type ChatRequest struct {
 	TopP           *float64
 	MaxTokens      *int
 	ResponseFormat any
+	ThinkingMode   string
 	Extra          map[string]any
 }
 

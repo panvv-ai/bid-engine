@@ -1,6 +1,8 @@
 package bidanalysisv3
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"bid-engine/pkg/db/model"
@@ -86,5 +88,51 @@ func TestInsightTraceProgressStepMonotonic(t *testing.T) {
 		if got != tc.want {
 			t.Fatalf("insightTraceProgressStep(%s, %s) = %d, want %d", tc.node, tc.status, got, tc.want)
 		}
+	}
+}
+
+func TestRefinedInterpretationContextCompressesLongDocAndPreservesEvidence(t *testing.T) {
+	// 构造一份 60 页、超 24,000 字的长文档
+	units := make([]plainTextUnit, 0, 60)
+	var full strings.Builder
+	filler := strings.Repeat("常规技术条款与通用合同示范文本说明内容。", 25)
+	for p := int32(1); p <= 60; p++ {
+		body := filler
+		if p == 18 {
+			body = "投标保证金金额为人民币50万元，须通过基本户转账。"
+		}
+		if p == 42 {
+			body = "本项目的免费质保期要求不少于36个月，自最终验收合格之日起计算。"
+		}
+		marker := fmt.Sprintf("[BLOCK block_ref=b%d page=%d]", p, p)
+		units = append(units, plainTextUnit{pageStart: p, pageEnd: p, kind: "block", marker: marker, body: body})
+		full.WriteString(marker)
+		full.WriteByte('\n')
+		full.WriteString(body)
+		full.WriteString("\n\n")
+	}
+	doc := plainTextDocument{Content: full.String(), units: units}
+	chapters := []*model.BidAnalysisV3Chapter{{ID: 1, ChapterTitle: "第一章 招标公告", PageStart: 1, PageEnd: 10}}
+	brief := buildInterpretationGlobalBrief("本项目采购核心设备。", []string{"质保期36个月"}, chapters, nil, nil)
+	shared := newInterpretationSharedContext(doc, brief, chapters)
+
+	fields := []*model.BidAnalysisV3Field{
+		{ID: 1, FieldKey: "bid_security", DisplayName: "投标保证金", ExtractStatus: "found"},
+		{ID: 2, FieldKey: "warranty_period", DisplayName: "质保期", ExtractStatus: "not_found"},
+	}
+	fieldPages := map[int64][]int32{1: {18}}
+	refined := shared.buildFieldBatchDocument(fields, fieldPages)
+
+	if len([]rune(refined.Content)) >= len([]rune(doc.Content))/2 {
+		t.Fatalf("expected refined context to shrink substantially: refined=%d full=%d", len([]rune(refined.Content)), len([]rune(doc.Content)))
+	}
+	if !strings.Contains(refined.Content, "[GLOBAL_SUMMARY]") {
+		t.Fatalf("expected global summary in refined context")
+	}
+	if !strings.Contains(refined.Content, "人民币50万元") {
+		t.Fatalf("expected evidence page 18 content in refined context")
+	}
+	if !strings.Contains(refined.Content, "免费质保期要求不少于36个月") {
+		t.Fatalf("expected keyword-recalled page 42 for not_found field in refined context")
 	}
 }

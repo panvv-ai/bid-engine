@@ -326,12 +326,13 @@ func responsesHTTPClient(cfg *ProviderConfig) *http.Client {
 }
 
 func responsesTimeout(ctx context.Context, cfg *ProviderConfig) (context.Context, context.CancelFunc) {
-	if _, ok := ctx.Deadline(); ok {
-		return ctx, func() {}
-	}
 	sec := cfg.TimeoutSeconds
 	if sec <= 0 {
 		sec = 300
 	}
-	return context.WithTimeout(ctx, time.Duration(sec)*time.Second)
+	attemptTimeout := time.Duration(sec) * time.Second
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= attemptTimeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, attemptTimeout)
 }

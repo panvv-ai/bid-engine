@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -187,12 +188,34 @@ func (s *Service) ListProjects(c *gin.Context) {
 		return
 	}
 	runIDs := make([]int64, 0, len(runsByProject))
-	for _, run := range runsByProject {
+	runningRunIDs := make([]int64, 0)
+	insightRunIDs := make([]int64, 0)
+	for _, p := range items {
+		run := runsByProject[p.ID]
+		if run == nil {
+			continue
+		}
 		runIDs = append(runIDs, run.ID)
+		if p.Status == repov3.ProjectRunning {
+			runningRunIDs = append(runningRunIDs, run.ID)
+			if p.Stage == "content_consolidating" {
+				insightRunIDs = append(insightRunIDs, run.ID)
+			}
+		}
 	}
 	controlsByRun, err := s.repo.LatestRunControls(c, runIDs)
 	if err != nil {
 		c.JSON(500, gin.H{"code": 500, "msg": "加载运行控制状态失败"})
+		return
+	}
+	stageRunsByRun, err := s.repo.StageRunsByRuns(c, runningRunIDs)
+	if err != nil {
+		c.JSON(500, gin.H{"code": 500, "msg": "加载运行阶段进度失败"})
+		return
+	}
+	latestTraceByRun, err := s.repo.LatestTracesByRuns(c, insightRunIDs, "content_consolidating")
+	if err != nil {
+		c.JSON(500, gin.H{"code": 500, "msg": "加载洞察整编轨迹失败"})
 		return
 	}
 	statusCounts, err := s.repo.ProjectStatusCounts(c, userID)
@@ -232,6 +255,27 @@ func (s *Service) ListProjects(c *gin.Context) {
 				}
 			}
 		}
+		var stageRunsPayload []gin.H
+		var stageDetail string
+		var stageProgress gin.H
+		if p.Status == repov3.ProjectRunning && run != nil {
+			stageRuns := stageRunsByRun[run.ID]
+			stageRunsPayload = make([]gin.H, 0, len(stageRuns))
+			var activeStageRun *model.BidAnalysisV3StageRun
+			for _, sr := range stageRuns {
+				stageRunsPayload = append(stageRunsPayload, gin.H{
+					"stage":           sr.Stage,
+					"status":          sr.Status,
+					"total_units":     sr.TotalUnits,
+					"completed_units": sr.CompletedUnits,
+					"failed_units":    sr.FailedUnits,
+				})
+				if sr.Stage == p.Stage {
+					activeStageRun = sr
+				}
+			}
+			stageDetail, stageProgress = buildRunningStageSummary(p.Stage, activeStageRun, factSubtask, factSubtaskProgress, latestTraceByRun[run.ID])
+		}
 		rows = append(rows, gin.H{
 			"id": p.ID, "run_id": func() int64 {
 				if run != nil {
@@ -241,12 +285,13 @@ func (s *Service) ListProjects(c *gin.Context) {
 			}(),
 			"name": p.Name, "source_file_name": p.SourceFileName, "status": p.Status, "stage": p.Stage,
 			"progress": p.Progress, "page_count": p.PageCount, "parsed_pages": runParsedPages(run),
-			"field_count": m.FieldCount, "evidence_count": m.EvidenceCount, "table_count": m.TableCount,
+			"field_count": m.FieldCount, "clause_count": m.ClauseCount, "evidence_count": m.EvidenceCount, "table_count": m.TableCount,
 			"warning_count": p.WarningCount, "last_error": userFacingStageError(p.Stage, p.LastError),
 			"control": controlResponse(control), "can_pause": p.Status == repov3.ProjectRunning && !controlPending,
 			"can_resume": p.Status == repov3.ProjectPaused && !controlPending, "can_skip_current": canSkip,
 			"skip_blocked_reason": skipBlockedReason(p.Stage), "created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
 			"fact_subtask": factSubtask, "fact_subtask_label": factSubtaskLabel(factSubtask), "fact_subtask_progress": factSubtaskProgress,
+			"stage_runs": stageRunsPayload, "stage_detail": stageDetail, "stage_progress": stageProgress,
 		})
 	}
 	c.JSON(200, gin.H{"code": 200, "data": gin.H{"items": rows, "total": total, "page": page, "page_size": size, "status_counts": statusCounts}})
@@ -264,26 +309,51 @@ func runParsedPages(run *model.BidAnalysisV3ParseRun) int64 {
 	return int64(run.ParsedPages)
 }
 
+// listClauseNoiseTitleRe 与详情页前端 CLAUSE_NOISE_TITLE_RE 保持同一口径，
+// 过滤 LLM 抽取阶段偶发的“剔除/排除/正文片段”等噪声条目，保证列表与详情页条款数严格一致。
+var listClauseNoiseTitleRe = regexp.MustCompile(`^(剔除|排除|删除|忽略|跳过|非条款|无关|目录)|正文片段`)
+
 type projectMetric struct {
 	ProjectID     int64
 	FieldCount    int64
+	ClauseCount   int64
 	EvidenceCount int64
 	TableCount    int64
 }
 
-// projectMetrics 汇总项目级“生效结果”指标：字段、证据、表格计数都跟随 current_run_id，
-// 与详情页读取结果的口径一致；页数覆盖属于进度指标，由 runParsedPages 单独提供。
+// projectMetrics 汇总项目级“生效结果”指标：字段、条款、证据、表格计数都跟随 current_run_id，
+// 且与详情页保持完全一致的统计口径：
+//   - field_count：详情页展示的有效字段数（extract_status <> 'not_found' 或已生成非空 AI 解读）；
+//   - clause_count：属于当前运行有效章节、且排除噪声标题后的关键条款数；
+//   - 页数覆盖属于进度指标，由 runParsedPages 单独提供。
 func (s *Service) projectMetrics(ctx context.Context, ids []int64) (map[int64]projectMetric, error) {
 	out := map[int64]projectMetric{}
 	if len(ids) == 0 {
 		return out, nil
 	}
 	var rows []projectMetric
-	if err := s.repo.DB().WithContext(ctx).Raw(`SELECT p.id project_id,(SELECT COUNT(*) FROM bid_analysis_v3_field f WHERE f.project_id=p.id AND f.extract_status IN ('found','ambiguous')) field_count,(SELECT COUNT(*) FROM bid_analysis_v3_field_value_evidence e JOIN bid_analysis_v3_field_value v ON v.id=e.field_value_id WHERE e.project_id=p.id AND (v.run_id=p.current_run_id OR v.origin='user') AND v.value_status IN ('active','suggestion')) evidence_count,(SELECT COUNT(*) FROM bid_analysis_v3_source_table t WHERE t.project_id=p.id AND t.run_id=p.current_run_id) table_count FROM bid_analysis_v3_project p WHERE p.id IN ?`, ids).Scan(&rows).Error; err != nil {
+	if err := s.repo.DB().WithContext(ctx).Raw(`SELECT p.id project_id,(SELECT COUNT(*) FROM bid_analysis_v3_field f WHERE f.project_id=p.id AND (f.extract_status <> 'not_found' OR COALESCE(f.ai_interpretation,'') <> '')) field_count,(SELECT COUNT(*) FROM bid_analysis_v3_field_value_evidence e JOIN bid_analysis_v3_field_value v ON v.id=e.field_value_id WHERE e.project_id=p.id AND (v.run_id=p.current_run_id OR v.origin='user') AND v.value_status IN ('active','suggestion')) evidence_count,(SELECT COUNT(*) FROM bid_analysis_v3_source_table t WHERE t.project_id=p.id AND t.run_id=p.current_run_id) table_count FROM bid_analysis_v3_project p WHERE p.id IN ?`, ids).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
 		out[r.ProjectID] = r
+	}
+	type clauseTitleRow struct {
+		ProjectID int64
+		Title     string
+	}
+	var clauseRows []clauseTitleRow
+	if err := s.repo.DB().WithContext(ctx).Raw(`SELECT cl.project_id, cl.title FROM bid_analysis_v3_clause cl JOIN bid_analysis_v3_project p ON p.id=cl.project_id AND cl.run_id=p.current_run_id JOIN bid_analysis_v3_chapter ch ON ch.id=cl.chapter_id AND ch.run_id=p.current_run_id WHERE cl.project_id IN ?`, ids).Scan(&clauseRows).Error; err != nil {
+		return nil, err
+	}
+	for _, cr := range clauseRows {
+		if listClauseNoiseTitleRe.MatchString(cr.Title) {
+			continue
+		}
+		m := out[cr.ProjectID]
+		m.ProjectID = cr.ProjectID
+		m.ClauseCount++
+		out[cr.ProjectID] = m
 	}
 	return out, nil
 }
@@ -1014,6 +1084,54 @@ func factSubtaskLabel(subtask string) string {
 		repov3.FactSubtaskAIInterpret:    "事实提取-AI解读",
 	}
 	return labels[subtask]
+}
+
+// buildRunningStageSummary 为列表页运行中项目生成真实的阶段子步骤说明与完成度，
+// 让用户在全文解析、事实提取、风险整编等长耗时阶段始终看到实时进度而非静态百分比。
+func buildRunningStageSummary(stage string, sr *model.BidAnalysisV3StageRun, factSubtask string, factSubtaskProgress gin.H, latestTrace *model.BidAnalysisV3AgentTrace) (string, gin.H) {
+	switch stage {
+	case "document_preprocessing":
+		return "正在转换文档并切分页块", nil
+	case "document_parsing":
+		if sr != nil && sr.TotalUnits > 0 {
+			done := sr.CompletedUnits + sr.FailedUnits
+			if done > sr.TotalUnits {
+				done = sr.TotalUnits
+			}
+			percent := int64(done) * 100 / int64(sr.TotalUnits)
+			prog := gin.H{"completed": done, "total": sr.TotalUnits, "percent": percent}
+			if done == 0 {
+				return fmt.Sprintf("正在并发解析 %d 个页块", sr.TotalUnits), prog
+			}
+			return fmt.Sprintf("正在并发解析页块（已完成 %d/%d 块）", done, sr.TotalUnits), prog
+		}
+		return "正在调度全文解析", nil
+	case "document_summary":
+		return "正在生成文档摘要", nil
+	case "chapter_identifying":
+		return "正在识别文档章节结构", nil
+	case "chapter_fact_extracting":
+		label := factSubtaskLabel(factSubtask)
+		if label == "" {
+			label = "正在并行提取章节字段与条款"
+		}
+		return label, factSubtaskProgress
+	case "content_consolidating":
+		var prog gin.H
+		if sr != nil && sr.TotalUnits > 0 {
+			done := sr.CompletedUnits + sr.FailedUnits
+			if done > sr.TotalUnits {
+				done = sr.TotalUnits
+			}
+			prog = gin.H{"completed": done, "total": sr.TotalUnits, "percent": int64(done) * 100 / int64(sr.TotalUnits)}
+		}
+		if latestTrace != nil && strings.TrimSpace(latestTrace.Title) != "" {
+			return "风险整编 · " + strings.TrimSpace(latestTrace.Title), prog
+		}
+		return "正在整编风险与待确认事项", prog
+	default:
+		return stageDisplayName(stage), nil
+	}
 }
 
 func userFacingStageError(stage, raw string) string {

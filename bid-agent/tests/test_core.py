@@ -194,3 +194,42 @@ def test_structured_output_cache_only_caches_deterministic_rejection():
     finally:
         llm_factory._STRUCTURED_OUTPUT_UNSUPPORTED.discard(llm_factory._structured_output_key(cfg_a))
         llm_factory._STRUCTURED_OUTPUT_UNSUPPORTED.discard(llm_factory._structured_output_key(cfg_b))
+
+
+def test_thinking_mode_mapping_and_rejection_cache():
+    from app.core import llm_factory
+    from app.core.models import LLMConfig
+
+    ds_cfg = LLMConfig(
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key="k",
+        model="glm-5.1",
+        thinking_mode="off",
+    )
+    bm_cfg = LLMConfig(
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+        api_key="k",
+        model="glm-4.5",
+        thinking_mode="off",
+    )
+    unknown_cfg = LLMConfig(
+        base_url="https://custom.proxy.local/v1",
+        api_key="k",
+        model="custom-chat",
+        thinking_mode="off",
+    )
+    try:
+        assert llm_factory.resolve_thinking_extra_body(ds_cfg) == {"enable_thinking": False}
+        assert llm_factory.resolve_thinking_extra_body(bm_cfg) == {"thinking": {"type": "disabled"}}
+        assert llm_factory.resolve_thinking_extra_body(unknown_cfg) == {}
+
+        # 500 瞬时不写入不支持缓存
+        assert llm_factory.mark_thinking_param_unsupported(ds_cfg, _FakeLLMError("Error code: 500", status_code=500)) is False
+        assert llm_factory.resolve_thinking_extra_body(ds_cfg) == {"enable_thinking": False}
+        # 400 明确拒绝 enable_thinking 写入缓存，后续返回空 dict
+        assert llm_factory.mark_thinking_param_unsupported(
+            ds_cfg, _FakeLLMError("Error code: 400 unknown field enable_thinking", status_code=400)
+        ) is True
+        assert llm_factory.resolve_thinking_extra_body(ds_cfg) == {}
+    finally:
+        llm_factory._THINKING_PARAM_UNSUPPORTED.discard(llm_factory._structured_output_key(ds_cfg))

@@ -55,6 +55,7 @@ export function useInfiniteList<T extends { id: number | string }>({
   const seqRef = useRef(0);
   const pageNumRef = useRef(1);
   const pageSizeRef = useRef(pageSize);
+  const refreshInFlightRef = useRef(false);
   pageSizeRef.current = pageSize;
 
   const loadFirstPage = useCallback(async () => {
@@ -119,11 +120,13 @@ export function useInfiniteList<T extends { id: number | string }>({
     }
   }, [loadingMore, hasMore, fetcher]);
 
-  // 轮询刷新：拉取已加载的全部页并按 id 合并状态/进度
+  // 轮询刷新：拉取已加载的全部页并按 id 合并状态/进度（防重入，避免并发轮询相互取消或乱序覆写）
   const mergeRefresh = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
     const seq = seqRef.current;
     const pages = pageNumRef.current;
     if (pages <= 0) return;
+    refreshInFlightRef.current = true;
     try {
       const results = await Promise.all(
         Array.from({ length: pages }, (_, i) => fetcher(i + 1)),
@@ -136,6 +139,8 @@ export function useInfiniteList<T extends { id: number | string }>({
       if (first) setTotal(first.total);
     } catch {
       // 轮询失败静默保留现有数据
+    } finally {
+      refreshInFlightRef.current = false;
     }
   }, [fetcher]);
 

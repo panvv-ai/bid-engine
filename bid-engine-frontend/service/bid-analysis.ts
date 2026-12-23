@@ -67,6 +67,26 @@ export interface V3RunControl {
   applied_at: string | null;
 }
 
+export interface V3ListStageRun {
+  stage: AnalysisStage | string;
+  status:
+    | "pending"
+    | "running"
+    | "succeeded"
+    | "partial"
+    | "failed"
+    | "skipped";
+  total_units: number;
+  completed_units: number;
+  failed_units: number;
+}
+
+export interface V3StageProgress {
+  completed: number;
+  total: number;
+  percent: number;
+}
+
 export interface V3ProjectListItem {
   id: number;
   run_id: number;
@@ -78,17 +98,17 @@ export interface V3ProjectListItem {
   page_count: number;
   parsed_pages: number;
   field_count: number;
+  clause_count?: number;
   evidence_count: number;
   table_count: number;
   warning_count: number;
   last_error: string;
   fact_subtask?: string;
   fact_subtask_label?: string;
-  fact_subtask_progress?: {
-    completed: number;
-    total: number;
-    percent: number;
-  };
+  fact_subtask_progress?: V3StageProgress | null;
+  stage_detail?: string;
+  stage_progress?: V3StageProgress | null;
+  stage_runs?: V3ListStageRun[];
   control: V3RunControl | null;
   can_pause: boolean;
   can_resume: boolean;
@@ -158,7 +178,7 @@ export interface V3BlueprintData {
 export const useAnalysisProjects = () => {
   const [{ data, loading, error }, execute] = useAxios(
     { url: "/zb/v3/projects", method: "GET" },
-    { manual: true, useCache: false },
+    { manual: true, useCache: false, autoCancel: false },
   );
   return { data: data?.data, loading, error, execute };
 };

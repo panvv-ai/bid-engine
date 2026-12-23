@@ -29,7 +29,7 @@ import (
 const (
 	maxSourceBytes    = int64(100 << 20)
 	maxSourcePages    = 1000
-	defaultChunkPages = 10
+	defaultChunkPages = 5
 	maxChunkBytes     = int64(20 << 20)
 )
 
@@ -401,9 +401,11 @@ func parseChunkWithRetry(ctx context.Context, svc docling.Service, localPath str
 }
 
 // parseChunkOnce 执行一次完整的页块解析尝试：
-// Docling 解析 → ParseDocument → 页数校验 →（文本稀疏时）OCR 重解析与校验。
+// 首轮关闭整块 OCR 解析数字文本层与精准表格 → 逐页覆盖校验 →
+// 仅对稀疏扫描页或含大面积嵌图（证照/公章/图表扫描图）的连续页区间执行定向中英文 OCR 并合并。
 func parseChunkOnce(ctx context.Context, svc docling.Service, localPath string, expectedPages int, cacheKey string, bypassCache bool) (*docling.ParseResult, *docling.DoclingDocument, bool, error) {
-	result, err := svc.Parse(ctx, localPath, &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DocumentTimeout: 600, CacheKey: cacheKey, BypassCache: bypassCache})
+	noOCR := false
+	result, err := svc.Parse(ctx, localPath, &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DoOCR: &noOCR, DocumentTimeout: 600, CacheKey: cacheKey, BypassCache: bypassCache})
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -420,9 +422,14 @@ func parseChunkOnce(ctx context.Context, svc docling.Service, localPath string, 
 	if err := validateDoclingCoverage(doc, expectedPages); err != nil {
 		return nil, nil, false, err
 	}
-	ocrUsed := false
-	if documentTextChars(doc) < expectedPages*40 {
-		ocr := true
+	ocrSpans := docling.DetectPagesNeedingOCR(doc, expectedPages, docling.DefaultSparsePageChars, docling.DefaultLargePictureAreaRatio)
+	if len(ocrSpans) == 0 {
+		return result, doc, false, nil
+	}
+
+	ocr := true
+	// 整块全部页面均需 OCR（例如纯扫描件）时直接对当前页块执行一次完整 OCR，避免额外切分开销。
+	if len(ocrSpans) == 1 && ocrSpans[0][0] == 1 && ocrSpans[0][1] == expectedPages {
 		ocrResult, ocrErr := svc.Parse(ctx, localPath, &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DoOCR: &ocr, OCRLang: []string{"zh", "en"}, DocumentTimeout: 600, CacheKey: cacheKey, BypassCache: bypassCache})
 		if ocrErr != nil {
 			return nil, nil, false, fmt.Errorf("稀疏页块 OCR 解析失败: %w", ocrErr)
@@ -437,10 +444,54 @@ func parseChunkOnce(ctx context.Context, svc docling.Service, localPath string, 
 		if err := validateDoclingCoverage(ocrDoc, expectedPages); err != nil {
 			return nil, nil, false, err
 		}
-		result, doc = ocrResult, ocrDoc
-		ocrUsed = true
+		if docling.MergeOCRPages(doc, ocrDoc, 1, expectedPages) {
+			if mergedJSON, mErr := json.Marshal(doc); mErr == nil {
+				result.JSON = mergedJSON
+			}
+			return result, doc, true, nil
+		}
+		return result, doc, false, nil
 	}
-	return result, doc, ocrUsed, nil
+
+	// 混合页块：仅对命中的稀疏页/大图片页切片执行定向中英文 OCR，数字页完全保持原样。
+	ocrImproved := false
+	for _, span := range ocrSpans {
+		spanStart, spanEnd := span[0], span[1]
+		spanPages := spanEnd - spanStart + 1
+		spanPath := filepath.Join(filepath.Dir(localPath), fmt.Sprintf("%s-ocr-%03d-%03d.pdf",
+			strings.TrimSuffix(filepath.Base(localPath), filepath.Ext(localPath)), spanStart, spanEnd))
+		if err := utils.ExtractPDFPageRange(localPath, spanPath, spanStart, spanEnd); err != nil {
+			return nil, nil, false, fmt.Errorf("提取第 %d-%d 页 OCR 切片失败: %w", spanStart, spanEnd, err)
+		}
+		spanCacheKey := ""
+		if cacheKey != "" {
+			spanCacheKey = fmt.Sprintf("%s:sub:%d-%d", cacheKey, spanStart, spanEnd)
+		}
+		ocrResult, ocrErr := svc.Parse(ctx, spanPath, &docling.ParseOptions{ToFormats: []string{"json"}, TableMode: "accurate", DoOCR: &ocr, OCRLang: []string{"zh", "en"}, DocumentTimeout: 600, CacheKey: spanCacheKey, BypassCache: bypassCache})
+		_ = os.Remove(spanPath)
+		if ocrErr != nil {
+			return nil, nil, false, fmt.Errorf("第 %d-%d 页定向 OCR 解析失败: %w", spanStart, spanEnd, ocrErr)
+		}
+		if ocrResult == nil || ocrResult.Status != "success" {
+			return nil, nil, false, fmt.Errorf("第 %d-%d 页定向 OCR 未成功", spanStart, spanEnd)
+		}
+		ocrDoc, err := ocrResult.ParseDocument()
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("解析第 %d-%d 页 OCR Docling JSON 失败: %w", spanStart, spanEnd, err)
+		}
+		if err := validateDoclingCoverage(ocrDoc, spanPages); err != nil {
+			return nil, nil, false, err
+		}
+		if docling.MergeOCRPages(doc, ocrDoc, spanStart, spanEnd) {
+			ocrImproved = true
+		}
+	}
+	if ocrImproved {
+		if mergedJSON, mErr := json.Marshal(doc); mErr == nil {
+			result.JSON = mergedJSON
+		}
+	}
+	return result, doc, ocrImproved, nil
 }
 
 func tableTextChars(table docling.TableItem) int {

@@ -20,6 +20,18 @@ logger = logging.getLogger(__name__)
 _EMBED_NO_DIM_ENDPOINTS: set[tuple[str, str]] = set()
 # 进程内缓存明确不支持原生 with_structured_output 的 (endpoint, model)，仅在确定性能力拒绝时写入
 _STRUCTURED_OUTPUT_UNSUPPORTED: set[tuple[str, str]] = set()
+# 进程内缓存明确拒绝思考控制参数（400/422）的 (endpoint, model)，自动降级为默认模式
+_THINKING_PARAM_UNSUPPORTED: set[tuple[str, str]] = set()
+
+_THINKING_REJECTION_MARKERS = (
+    "enable_thinking",
+    "thinking",
+    "reasoning_effort",
+    "unknown field",
+    "extra_forbidden",
+    "unexpected",
+    "invalid parameter",
+)
 
 _STRUCTURED_UNSUPPORTED_MARKERS = (
     "response_format",
@@ -121,6 +133,59 @@ def mark_structured_output_unsupported(cfg: LLMConfig | None, exc: BaseException
     if key not in _STRUCTURED_OUTPUT_UNSUPPORTED:
         _STRUCTURED_OUTPUT_UNSUPPORTED.add(key)
         logger.info("Cached structured-output unsupported endpoint=%s model=%s", key[0], key[1])
+    return True
+
+
+def resolve_thinking_extra_body(cfg: LLMConfig | None) -> dict[str, Any]:
+    """根据厂商端点与模型名称，将抽象 thinking_mode 映射为对应 extra_body 参数。"""
+    if cfg is None:
+        return {}
+    mode = (getattr(cfg, "thinking_mode", "default") or "default").strip().lower()
+    if mode not in ("off", "low"):
+        return {}
+    if _structured_output_key(cfg) in _THINKING_PARAM_UNSUPPORTED:
+        return {}
+    base = (cfg.base_url or "").strip().lower()
+    model = (cfg.model or "").strip().lower()
+
+    if "dashscope" in base or "siliconflow" in base:
+        if mode == "off":
+            return {"enable_thinking": False}
+        return {"enable_thinking": True, "thinking_budget": 1024}
+    if "bigmodel.cn" in base or "volces.com" in base:
+        if mode == "off":
+            return {"thinking": {"type": "disabled"}}
+        return {}
+    if (
+        "api.openai.com" in base
+        or model.startswith(("o1", "o3", "o4", "gpt-5"))
+    ):
+        return {"reasoning_effort": "low"}
+    if "qwen3" in model or "glm-5" in model or "glm-4.5" in model:
+        if mode == "off":
+            return {"enable_thinking": False}
+    return {}
+
+
+def is_thinking_param_rejection(exc: BaseException) -> bool:
+    """判断错误是否为提供方对思考参数的确定性 400/422 拒绝。"""
+    if is_transient_llm_error(exc) or is_forbidden_llm_error(exc):
+        return False
+    status_code = _status_code(exc)
+    msg = str(exc).lower()
+    if status_code not in (400, 422) and "error code: 400" not in msg and "error code: 422" not in msg:
+        return False
+    return any(marker in msg for marker in _THINKING_REJECTION_MARKERS)
+
+
+def mark_thinking_param_unsupported(cfg: LLMConfig | None, exc: BaseException) -> bool:
+    """若提供方拒绝思考控制参数则写入进程内缓存，后续调用自动恢复默认模式。"""
+    if cfg is None or not is_thinking_param_rejection(exc):
+        return False
+    key = _structured_output_key(cfg)
+    if key not in _THINKING_PARAM_UNSUPPORTED:
+        _THINKING_PARAM_UNSUPPORTED.add(key)
+        logger.info("Cached thinking-param unsupported endpoint=%s model=%s", key[0], key[1])
     return True
 
 
@@ -360,6 +425,10 @@ def build_chat_model(cfg: LLMConfig, *, streaming: bool = False) -> ChatOpenAI:
     }
     if use_responses:
         kwargs["use_responses_api"] = True
+    else:
+        extra_body = resolve_thinking_extra_body(cfg)
+        if extra_body:
+            kwargs["extra_body"] = extra_body
     return ChatOpenAI(**kwargs)
 
 

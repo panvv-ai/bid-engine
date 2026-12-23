@@ -63,7 +63,7 @@ func (c *openAIClient) ChatOnce(ctx context.Context, req *ChatRequest) (*ChatRes
 	if err := client.validate(); err != nil {
 		return nil, err
 	}
-	creq, model, err := client.buildChatCompletionRequest(req, false)
+	creq, model, thinkingInjected, err := client.buildChatCompletionRequest(req, false)
 	if err != nil {
 		return nil, err
 	}
@@ -73,15 +73,41 @@ func (c *openAIClient) ChatOnce(ctx context.Context, req *ChatRequest) (*ChatRes
 	}
 
 	var lastErr error
+	timeoutRetried := false
 	for attempt := 1; attempt <= llmRetryAttempts; attempt++ {
-		result, retryable, callErr := client.chatOnceAttempt(ctx, body)
+		result, retryable, isAttemptTimeout, callErr := client.chatOnceAttempt(ctx, body)
 		if callErr == nil {
 			if result != nil && result.Model == "" {
 				result.Model = model
 			}
 			return result, nil
 		}
+		// 若提供方明确拒绝思考深度参数（400/422），立即缓存不支持并去掉该参数无感重试一次。
+		if thinkingInjected && isThinkingParamRejection(callErr) {
+			markThinkingParamUnsupported(client.endpointURL(), model)
+			client.logger.Infow("模型网关不支持思考深度控制参数，自动降级为默认模式", "provider", provider, "model", model)
+			thinkingInjected = false
+			stripped := *req
+			stripped.ThinkingMode = ThinkingDefault
+			creq2, _, _, buildErr := client.buildChatCompletionRequest(&stripped, false)
+			if buildErr == nil {
+				if body2, mErr := json.Marshal(creq2); mErr == nil {
+					body = body2
+					continue
+				}
+			}
+		}
 		lastErr = callErr
+		// 单次请求超时（外层 ctx 仍存活）：关闭可能僵死的空闲连接，最多允许新建连接重试 1 次，
+		// 既能从偶发 TCP 半开/卡死恢复，又避免对真实慢请求无限叠等。
+		if isAttemptTimeout {
+			c.hc.CloseIdleConnections()
+			if timeoutRetried || ctx.Err() != nil {
+				break
+			}
+			timeoutRetried = true
+			retryable = true
+		}
 		if !retryable || attempt == llmRetryAttempts {
 			break
 		}
@@ -102,40 +128,42 @@ func (c *openAIClient) ChatOnce(ctx context.Context, req *ChatRequest) (*ChatRes
 	return nil, lastErr
 }
 
-// chatOnceAttempt 执行一次 LLM 请求，返回结果、该错误是否值得退避重试与错误。
-func (c *openAIClient) chatOnceAttempt(ctx context.Context, body []byte) (*ChatResult, bool, error) {
+// chatOnceAttempt 执行一次 LLM 请求，返回结果、是否瞬时可重试、是否触发单次请求超时保护与错误。
+func (c *openAIClient) chatOnceAttempt(ctx context.Context, body []byte) (*ChatResult, bool, bool, error) {
 	ctx2, cancel := c.applyTimeout(ctx)
 	defer cancel()
 
 	httpReq, err := http.NewRequestWithContext(ctx2, "POST", c.endpointURL(), bytes.NewReader(body))
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.hc.Do(httpReq)
 	if err != nil {
-		return nil, retryableTransportError(err), err
+		attemptTimeout := ctx.Err() == nil && errors.Is(ctx2.Err(), context.DeadlineExceeded)
+		return nil, retryableTransportError(err), attemptTimeout, err
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, retryableTransportError(err), err
+		attemptTimeout := ctx.Err() == nil && errors.Is(ctx2.Err(), context.DeadlineExceeded)
+		return nil, retryableTransportError(err), attemptTimeout, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		httpErr := &httpStatusError{Status: resp.StatusCode, Body: string(respBody)}
-		return nil, retryableLLMResponse(resp.StatusCode, string(respBody)), httpErr
+		return nil, retryableLLMResponse(resp.StatusCode, string(respBody)), false, httpErr
 	}
 
 	var parsed chatCompletionResponse
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return nil, false, fmt.Errorf("unmarshal llm response failed: %w", err)
+		return nil, false, false, fmt.Errorf("unmarshal llm response failed: %w", err)
 	}
 	content := strings.TrimSpace(parsed.firstContent())
 	if content == "" {
-		return nil, false, ErrEmptyLLMResponse
+		return nil, false, false, ErrEmptyLLMResponse
 	}
 
 	return &ChatResult{
@@ -144,7 +172,7 @@ func (c *openAIClient) chatOnceAttempt(ctx context.Context, body []byte) (*ChatR
 		FinishReason: parsed.firstFinishReason(),
 		Usage:        parsed.Usage,
 		Raw:          json.RawMessage(respBody),
-	}, false, nil
+	}, false, false, nil
 }
 
 // retryableLLMStatus HTTP 状态码是否属于瞬时故障（限流/服务端错误），可退避重试。
@@ -207,7 +235,7 @@ func (c *openAIClient) ChatOnceStream(ctx context.Context, req *ChatRequest) (<-
 			errC <- err
 			return
 		}
-		creq, model, err := client.buildChatCompletionRequest(req, true)
+		creq, model, _, err := client.buildChatCompletionRequest(req, true)
 		if err != nil {
 			errC <- err
 			return
@@ -311,15 +339,19 @@ func (c *openAIClient) validate() error {
 	return nil
 }
 
+// applyTimeout 为单次 LLM HTTP 请求施加超时上限：
+// 即使外层任务队列 ctx 已带长超时（如 45 分钟整单流水线超时），仍强制收紧到单次调用上限
+// （默认 TimeoutSeconds，如 300s），避免单条 TCP 僵死拖垮整单；若外层已有更短超时则保持更短值。
 func (c *openAIClient) applyTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
-	if _, ok := ctx.Deadline(); ok {
-		return ctx, func() {}
-	}
 	sec := c.cfg.TimeoutSeconds
 	if sec <= 0 {
-		sec = 60
+		sec = 300
 	}
-	return context.WithTimeout(ctx, time.Duration(sec)*time.Second)
+	attemptTimeout := time.Duration(sec) * time.Second
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= attemptTimeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, attemptTimeout)
 }
 
 func (c *openAIClient) endpointURL() string {
@@ -334,16 +366,16 @@ func (c *openAIClient) endpointURL() string {
 	return base + path
 }
 
-func (c *openAIClient) buildChatCompletionRequest(req *ChatRequest, stream bool) (*chatCompletionRequest, string, error) {
+func (c *openAIClient) buildChatCompletionRequest(req *ChatRequest, stream bool) (*chatCompletionRequest, string, bool, error) {
 	if req == nil {
-		return nil, "", ErrInvalidRequest
+		return nil, "", false, ErrInvalidRequest
 	}
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		model = strings.TrimSpace(c.cfg.Model)
 	}
 	if model == "" {
-		return nil, "", ErrMissingModel
+		return nil, "", false, ErrMissingModel
 	}
 
 	messages := req.Messages
@@ -353,7 +385,7 @@ func (c *openAIClient) buildChatCompletionRequest(req *ChatRequest, stream bool)
 		}
 		prompt := strings.TrimSpace(req.Prompt)
 		if prompt == "" {
-			return nil, "", ErrInvalidRequest
+			return nil, "", false, ErrInvalidRequest
 		}
 		messages = append(messages, Message{Role: RoleUser, Content: prompt})
 	}
@@ -391,10 +423,25 @@ func (c *openAIClient) buildChatCompletionRequest(req *ChatRequest, stream bool)
 	if req.ResponseFormat != nil {
 		out.ResponseFormat = req.ResponseFormat
 	}
-	if len(req.Extra) > 0 {
-		out.Extra = req.Extra
+	thinkingInjected := false
+	mergedExtra := make(map[string]any, len(req.Extra)+2)
+	for k, v := range req.Extra {
+		mergedExtra[k] = v
 	}
-	return out, model, nil
+	if req.ThinkingMode != "" && !isThinkingParamUnsupported(c.endpointURL(), model) {
+		if thinkingExtra := resolveThinkingExtra(c.cfg.BaseURL, model, req.ThinkingMode); len(thinkingExtra) > 0 {
+			for k, v := range thinkingExtra {
+				if _, exists := mergedExtra[k]; !exists {
+					mergedExtra[k] = v
+					thinkingInjected = true
+				}
+			}
+		}
+	}
+	if len(mergedExtra) > 0 {
+		out.Extra = mergedExtra
+	}
+	return out, model, thinkingInjected, nil
 }
 
 type chatCompletionRequest struct {

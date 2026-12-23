@@ -14,6 +14,7 @@ class LLMConfig(BaseModel):
     context_window_tokens: int = 32768
     max_output_tokens: int = 8192
     temperature: float = 0.2
+    thinking_mode: Literal["default", "off", "low"] = "default"
 
 
 class EmbeddingConfig(BaseModel):

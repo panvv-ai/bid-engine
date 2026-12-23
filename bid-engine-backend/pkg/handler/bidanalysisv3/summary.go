@@ -222,7 +222,7 @@ func (s *Service) persistSummary(ctx context.Context, projectID, runID int64, su
 
 func (s *Service) callSummaryLLMWithFormat(ctx context.Context, projectID, runID int64, payload string, maxOutput int, systemPrompt string, format map[string]any) (*postprocessSummary, error) {
 	temperature := 0.2
-	req := &repollm.ChatRequest{System: systemPrompt, Prompt: payload, Temperature: &temperature, MaxTokens: &maxOutput, ResponseFormat: format}
+	req := &repollm.ChatRequest{System: systemPrompt, Prompt: payload, Temperature: &temperature, MaxTokens: &maxOutput, ResponseFormat: format, ThinkingMode: repollm.ThinkingOff}
 	response, err := s.invokeStructuredLLM(ctx, projectID, runID, 0, llmFeatureSummary, payload, req)
 	if err != nil {
 		return nil, err

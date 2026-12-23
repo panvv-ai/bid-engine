@@ -150,7 +150,7 @@ func (s *Service) selectDynamicFields(ctx context.Context, projectID, runID int6
 		return fallback(err)
 	}
 	maxOutput, temperature := 1024, 0.1
-	req := &repollm.ChatRequest{System: fmt.Sprintf(dynamicFieldSelectSystemPrompt, dynamicFieldLimit), Prompt: "DYNAMIC_FIELDS:\n" + string(payload), Temperature: &temperature, MaxTokens: &maxOutput, ResponseFormat: dynamicFieldSelectFormat(dynamicFieldLimit)}
+	req := &repollm.ChatRequest{System: fmt.Sprintf(dynamicFieldSelectSystemPrompt, dynamicFieldLimit), Prompt: "DYNAMIC_FIELDS:\n" + string(payload), Temperature: &temperature, MaxTokens: &maxOutput, ResponseFormat: dynamicFieldSelectFormat(dynamicFieldLimit), ThinkingMode: repollm.ThinkingOff}
 	resp, err := s.invokeStructuredLLM(ctx, projectID, runID, 0, llmFeatureConsolidate, string(payload), req)
 	if err != nil {
 		return fallback(err)
@@ -428,7 +428,7 @@ func (s *Service) tierClauses(ctx context.Context, projectID, runID int64, plans
 	if cfg := repollm.ResolveConfig(ctx, llmFeatureConsolidate); cfg != nil {
 		maxOutput = resolveMaxOutput(cfg.DefaultMaxTokens, llmOutputCapConsolidate)
 	}
-	req := &repollm.ChatRequest{System: fmt.Sprintf(clauseTierSystemPrompt, limit), Prompt: "CLAUSES:\n" + string(payload), Temperature: &temperature, MaxTokens: &maxOutput, ResponseFormat: clauseTierFormat(len(input))}
+	req := &repollm.ChatRequest{System: fmt.Sprintf(clauseTierSystemPrompt, limit), Prompt: "CLAUSES:\n" + string(payload), Temperature: &temperature, MaxTokens: &maxOutput, ResponseFormat: clauseTierFormat(len(input)), ThinkingMode: repollm.ThinkingOff}
 	resp, err := s.invokeStructuredLLM(ctx, projectID, runID, 0, llmFeatureConsolidate, string(payload), req)
 	if err != nil {
 		fallback(err)

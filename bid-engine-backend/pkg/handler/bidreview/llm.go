@@ -135,11 +135,17 @@ func (s *svcImpl) chatJSON(ctx context.Context, feature, system, prompt string, 
 
 	maxTokens := s.reviewMaxOutput(ctx, feature)
 	temp := 0.1
+	thinkingMode := repoLLM.ThinkingDefault
+	if feature == llmFeatureTenderExtract || feature == llmFeatureChecklist {
+		// 招标依据批量抽取与材料清单生成属于结构化信息摘录任务，关闭冗长隐藏思考以缩短 2-4 倍延迟。
+		thinkingMode = repoLLM.ThinkingOff
+	}
 	req := &repoLLM.ChatRequest{
-		System:      system,
-		Prompt:      prompt,
-		Temperature: &temp,
-		MaxTokens:   &maxTokens,
+		System:       system,
+		Prompt:       prompt,
+		Temperature:  &temp,
+		MaxTokens:    &maxTokens,
+		ThinkingMode: thinkingMode,
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, timeout)

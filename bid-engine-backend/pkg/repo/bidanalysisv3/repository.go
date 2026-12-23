@@ -38,12 +38,12 @@ type StageDefinition struct {
 }
 
 var Stages = []StageDefinition{
-	{Name: "document_preprocessing", Weight: 4},
-	{Name: "document_parsing", Weight: 40},
+	{Name: "document_preprocessing", Weight: 3},
+	{Name: "document_parsing", Weight: 42},
 	{Name: "document_summary", Weight: 3},
 	{Name: "chapter_identifying", Weight: 2},
-	{Name: "chapter_fact_extracting", Weight: 41},
-	{Name: "content_consolidating", Weight: 10},
+	{Name: "chapter_fact_extracting", Weight: 32},
+	{Name: "content_consolidating", Weight: 18},
 }
 
 const (
@@ -55,11 +55,11 @@ const (
 )
 
 var factSubtaskWeights = map[string]int32{
-	FactSubtaskDynamicClauses: 7,
-	FactSubtaskFixedFields:    7,
+	FactSubtaskDynamicClauses: 10,
+	FactSubtaskFixedFields:    10,
 	FactSubtaskEvidence:       3,
-	FactSubtaskConsolidation:  8,
-	FactSubtaskAIInterpret:    16,
+	FactSubtaskConsolidation:  5,
+	FactSubtaskAIInterpret:    4,
 }
 
 var factSubtaskTaskTypes = map[string]string{
@@ -823,6 +823,42 @@ func (r *Repository) StageRuns(ctx context.Context, runID int64) ([]*model.BidAn
 	var stages []*model.BidAnalysisV3StageRun
 	err := r.db.WithContext(ctx).Where("run_id = ?", runID).Order("id").Find(&stages).Error
 	return stages, err
+}
+
+func (r *Repository) StageRunsByRuns(ctx context.Context, runIDs []int64) (map[int64][]*model.BidAnalysisV3StageRun, error) {
+	out := make(map[int64][]*model.BidAnalysisV3StageRun, len(runIDs))
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	var rows []*model.BidAnalysisV3StageRun
+	if err := r.db.WithContext(ctx).Where("run_id IN ?", runIDs).Order("id").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out[row.RunID] = append(out[row.RunID], row)
+	}
+	return out, nil
+}
+
+func (r *Repository) LatestTracesByRuns(ctx context.Context, runIDs []int64, stage string) (map[int64]*model.BidAnalysisV3AgentTrace, error) {
+	out := make(map[int64]*model.BidAnalysisV3AgentTrace, len(runIDs))
+	if len(runIDs) == 0 {
+		return out, nil
+	}
+	var rows []*model.BidAnalysisV3AgentTrace
+	q := r.db.WithContext(ctx).Where("run_id IN ?", runIDs)
+	if strings.TrimSpace(stage) != "" {
+		q = q.Where("stage = ?", strings.TrimSpace(stage))
+	}
+	if err := q.Order("updated_at DESC, id DESC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if _, exists := out[row.RunID]; !exists {
+			out[row.RunID] = row
+		}
+	}
+	return out, nil
 }
 
 func (r *Repository) StageTasks(ctx context.Context, runID int64) ([]*model.BidAnalysisV3StageTask, error) {

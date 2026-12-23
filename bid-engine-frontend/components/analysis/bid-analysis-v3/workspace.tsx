@@ -91,12 +91,12 @@ export function CommandBar({
 }
 
 export const STAGES = [
-  { key: "document_preprocessing", label: "文档预处理", start: 0, end: 4 },
-  { key: "document_parsing", label: "全文解析", start: 4, end: 44 },
-  { key: "document_summary", label: "文档摘要", start: 44, end: 47 },
-  { key: "chapter_identifying", label: "章节识别", start: 47, end: 49 },
-  { key: "chapter_fact_extracting", label: "事实提取", start: 49, end: 90 },
-  { key: "content_consolidating", label: "风险整编", start: 90, end: 100 },
+  { key: "document_preprocessing", label: "文档预处理", start: 0, end: 3 },
+  { key: "document_parsing", label: "全文解析", start: 3, end: 45 },
+  { key: "document_summary", label: "文档摘要", start: 45, end: 48 },
+  { key: "chapter_identifying", label: "章节识别", start: 48, end: 50 },
+  { key: "chapter_fact_extracting", label: "事实提取", start: 50, end: 82 },
+  { key: "content_consolidating", label: "风险整编", start: 82, end: 100 },
 ] as const;
 
 // 旧版本存量项目的阶段名展示兜底，避免已完成项目进度条显示异常。
