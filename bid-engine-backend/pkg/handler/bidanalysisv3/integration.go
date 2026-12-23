@@ -50,9 +50,34 @@ func (s *Service) BlueprintNodes(ctx context.Context, projectID int64) ([]*model
 	if err != nil {
 		return nil, err
 	}
+	var gen model.BidAnalysisV3BlueprintGeneration
+	if err := s.repo.DB().WithContext(ctx).
+		Where("project_id=? AND run_id=? AND status='succeeded'", projectID, p.CurrentRunID).
+		Order("id DESC").
+		First(&gen).Error; err != nil {
+		return nil, err
+	}
 	var nodes []*model.BidAnalysisV3Blueprint
-	err = s.repo.DB().WithContext(ctx).Where("project_id=? AND run_id=?", projectID, p.CurrentRunID).Order("sort_order,id").Find(&nodes).Error
+	err = s.repo.DB().WithContext(ctx).
+		Where("blueprint_generation_id=? AND suggestion_status<>'removed'", gen.ID).
+		Order("sort_order,id").
+		Find(&nodes).Error
 	return nodes, err
+}
+
+func (s *Service) BlueprintNodeSpecs(ctx context.Context, generationID int64) (map[int64]*model.BidBlueprintNodeSpec, error) {
+	out := map[int64]*model.BidBlueprintNodeSpec{}
+	if generationID <= 0 {
+		return out, nil
+	}
+	var rows []*model.BidBlueprintNodeSpec
+	if err := s.repo.DB().WithContext(ctx).Where("blueprint_generation_id=?", generationID).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.NodeID] = r
+	}
+	return out, nil
 }
 
 func (s *Service) Clauses(ctx context.Context, projectID int64) ([]*model.BidAnalysisV3Clause, error) {

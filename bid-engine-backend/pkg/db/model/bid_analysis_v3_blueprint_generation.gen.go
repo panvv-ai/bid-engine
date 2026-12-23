@@ -15,13 +15,18 @@ type BidAnalysisV3BlueprintGeneration struct {
 	ID                     int64      `gorm:"column:id;primaryKey;autoIncrement:true" json:"id"`                          // 主键
 	ProjectID              int64      `gorm:"column:project_id;not null" json:"project_id"`                               // 招标解析项目ID
 	RunID                  int64      `gorm:"column:run_id;not null" json:"run_id"`                                       // 来源解析运行ID
+	Version                int32      `gorm:"column:version;not null;default:1" json:"version"`                           // è“å›¾ç‰ˆæœ¬å·ï¼ˆåŒé¡¹ç›®åŒè¿è¡Œé€’å¢žï¼‰
 	Status                 string     `gorm:"column:status;not null;default:pending" json:"status"`                       // pending/running/succeeded/failed/invalidated
 	TaskID                 string     `gorm:"column:task_id;not null" json:"task_id"`                                     // 队列任务ID
+	ThreadID               string     `gorm:"column:thread_id;not null" json:"thread_id"`                                 // LangGraph Checkpointer çº¿ç¨‹ID
 	Attempts               int32      `gorm:"column:attempts;not null" json:"attempts"`                                   // 已尝试次数
 	Model                  string     `gorm:"column:model;not null" json:"model"`                                         // 模型名称
+	EngineVersion          string     `gorm:"column:engine_version;not null;default:langgraph_v2" json:"engine_version"`  // è“å›¾ç”Ÿæˆå¼•æ“Žç‰ˆæœ¬
 	ContentHash            string     `gorm:"column:content_hash;not null" json:"content_hash"`                           // 输入内容哈希
 	NodeCount              int32      `gorm:"column:node_count;not null" json:"node_count"`                               // 蓝图节点数量
 	WarningCount           int32      `gorm:"column:warning_count;not null" json:"warning_count"`                         // 告警数量
+	CoverageReportJSON     string     `gorm:"column:coverage_report_json" json:"coverage_report_json"`                    // è“å›¾è¦†ç›–çŽ‡ä¸Žç´ æå°±ç»ªåº¦å®¡è®¡æŠ¥å‘ŠJSON
+	TraceJSON              string     `gorm:"column:trace_json" json:"trace_json"`                                        // LangGraphæ‰§è¡Œè½¨è¿¹JSON
 	LastError              string     `gorm:"column:last_error" json:"last_error"`                                        // 最近一次错误信息
 	AssociatedBidProjectID int64      `gorm:"column:associated_bid_project_id;not null" json:"associated_bid_project_id"` // 关联投标书项目ID
 	StartedAt              *time.Time `gorm:"column:started_at" json:"started_at"`                                        // 开始时间

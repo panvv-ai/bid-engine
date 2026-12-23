@@ -191,6 +191,7 @@ func (s *svcImpl) DeleteProjectCascadeWithCleanupForUser(ctx context.Context, us
 			{"素材引用", &model.BidGenMaterialRef{}},
 			{"导出记录", &model.BidGenExportRecord{}},
 			{"推理轨迹", &model.BidGenAgentTrace{}},
+			{"大纲富规格", &model.BidGenOutlineSpec{}},
 			{"大纲", &model.BidGenOutline{}},
 		}
 		for _, deletion := range deletions {

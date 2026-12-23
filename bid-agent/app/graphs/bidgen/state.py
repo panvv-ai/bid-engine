@@ -63,6 +63,94 @@ def merge_unique_ints(
     return out
 
 
+class MaterialNeed(TypedDict, total=False):
+    need_id: str
+    need_key: str
+    name: str
+    material_type: Literal["qualification", "performance", "template", ""]
+    reason: str
+    necessity: Literal["required", "recommended"]
+    need_image: bool
+    query: str
+    min_contract_amount: Optional[float]
+
+
+class MaterialPlaceholderRecord(TypedDict, total=False):
+    placeholder_id: str
+    need_id: str
+    need_key: str
+    name: str
+    material_type: str
+    reason: str
+    necessity: Literal["required", "recommended"]
+    need_image: bool
+
+
+class MaterialUsageRecord(TypedDict, total=False):
+    material_key: str
+    material_type: str
+    material_id: int
+    material_name: str
+    figure_placed_outline_id: int
+    figure_placed_title: str
+    cited_outline_ids: list[int]
+
+
+class GapDecisionRecord(TypedDict, total=False):
+    need_key: str
+    action: Literal["bind_material", "placeholder"]
+    material_type: str
+    material_id: int
+    placeholder_name: str
+    reason: str
+    necessity: Literal["required", "recommended"]
+
+
+def merge_material_usage_ledger(
+    existing: Optional[dict[str, MaterialUsageRecord]],
+    incoming: Optional[dict[str, MaterialUsageRecord]],
+) -> dict[str, MaterialUsageRecord]:
+    """跨章合并素材使用与插图账本：保留首次贴图章节，累积文字引用章节列表。"""
+    merged: dict[str, MaterialUsageRecord] = {
+        k: dict(v) for k, v in (existing or {}).items() if k and isinstance(v, dict)
+    }
+    for key, rec in (incoming or {}).items():
+        if not key or not isinstance(rec, dict):
+            continue
+        prev = merged.get(key)
+        if prev is None:
+            copied = dict(rec)
+            copied["cited_outline_ids"] = merge_unique_ints([], copied.get("cited_outline_ids"))
+            merged[key] = copied  # type: ignore[assignment]
+            continue
+        updated = dict(prev)
+        if not int(updated.get("figure_placed_outline_id") or 0) and int(rec.get("figure_placed_outline_id") or 0) > 0:
+            updated["figure_placed_outline_id"] = int(rec.get("figure_placed_outline_id") or 0)
+            updated["figure_placed_title"] = str(rec.get("figure_placed_title") or "")
+        if not updated.get("material_name") and rec.get("material_name"):
+            updated["material_name"] = str(rec["material_name"])
+        updated["cited_outline_ids"] = merge_unique_ints(
+            updated.get("cited_outline_ids"),
+            rec.get("cited_outline_ids"),
+        )
+        merged[key] = updated  # type: ignore[assignment]
+    return merged
+
+
+def merge_gap_decisions(
+    existing: Optional[dict[str, GapDecisionRecord]],
+    incoming: Optional[dict[str, GapDecisionRecord]],
+) -> dict[str, GapDecisionRecord]:
+    """跨章合并缺失素材处置决策：同 need_key 后写覆盖前写（例如后来补传了真实素材）。"""
+    merged: dict[str, GapDecisionRecord] = {
+        k: dict(v) for k, v in (existing or {}).items() if k and isinstance(v, dict)
+    }
+    for key, rec in (incoming or {}).items():
+        if key and isinstance(rec, dict):
+            merged[key] = dict(rec)  # type: ignore[assignment]
+    return merged
+
+
 class ClaimRecord(TypedDict):
     outline_id: int
     chapter_title: str
@@ -78,6 +166,8 @@ class CriticIssue(TypedDict):
         "cross_chapter_conflict",
         "anonymous_violation",
         "missing_figure",
+        "duplicate_figure",
+        "missing_placeholder",
         "under_length",
     ]
     target_ref: str
@@ -86,7 +176,7 @@ class CriticIssue(TypedDict):
 
 
 class BidDocState(TypedDict, total=False):
-    """父图 State：管整篇标书编排进度与跨章一致性。"""
+    """父图 State：管整篇标书编排进度、跨章一致性与素材插图账本。"""
 
     # 租户与项目上下文
     project_id: int
@@ -115,6 +205,8 @@ class BidDocState(TypedDict, total=False):
 
     # 子图回传单章结果
     new_claims: list[ClaimRecord]
+    new_material_usage: dict[str, MaterialUsageRecord]
+    new_gap_decisions: dict[str, GapDecisionRecord]
     chapter_failed: bool
     chapter_error_msg: str
 
@@ -122,12 +214,15 @@ class BidDocState(TypedDict, total=False):
     initialized: bool
     current_index: int
     committed_claims: Annotated[list[ClaimRecord], merge_committed_claims]
+    material_usage_ledger: Annotated[dict[str, MaterialUsageRecord], merge_material_usage_ledger]
+    gap_decisions: Annotated[dict[str, GapDecisionRecord], merge_gap_decisions]
+    auto_placeholder_all: bool
     completed_outline_ids: Annotated[list[int], merge_unique_ints]
     failed_outline_ids: Annotated[list[int], merge_unique_ints]
 
 
 class ChapterState(TypedDict, total=False):
-    """子图 State：管单章 Plan -> Retrieve -> [HITL] -> Write -> Critique -> Revise -> Extract 闭环。"""
+    """子图 State：管单章 Plan -> Retrieve -> Evaluate -> [HITL/Recheck] -> Write -> Critique -> Revise -> Extract 闭环。"""
 
     # 从父图继承的只读上下文
     project_id: int
@@ -148,6 +243,9 @@ class ChapterState(TypedDict, total=False):
     enable_spec_hitl: bool
     is_single_chapter_task: bool
     committed_claims: list[ClaimRecord]
+    material_usage_ledger: dict[str, MaterialUsageRecord]
+    gap_decisions: dict[str, GapDecisionRecord]
+    auto_placeholder_all: bool
     outline_node: dict[str, Any]
     existing_content: str
 
@@ -155,6 +253,15 @@ class ChapterState(TypedDict, total=False):
     spec: Optional[dict[str, Any]]
     clauses: list[dict[str, Any]]
     materials: list[dict[str, Any]]
+    material_needs: list[MaterialNeed]
+    need_hits: dict[str, list[dict[str, Any]]]
+    missing_material_gaps: list[dict[str, Any]]
+    already_placed_materials: list[dict[str, Any]]
+    must_place_figure_refs: list[str]
+    force_place_figure_refs: list[str]
+    placeholders: list[MaterialPlaceholderRecord]
+    hitl_recheck_requested: bool
+    hitl_recheck_count: int
     hunter_messages: Annotated[list[AnyMessage], add_messages]
     hunter_steps: int
     chapter_instruction: str
@@ -166,6 +273,8 @@ class ChapterState(TypedDict, total=False):
 
     # 回传父图字段
     new_claims: list[ClaimRecord]
+    new_material_usage: dict[str, MaterialUsageRecord]
+    new_gap_decisions: dict[str, GapDecisionRecord]
     chapter_failed: bool
     chapter_error_msg: str
 

@@ -1,6 +1,7 @@
 package material
 
 import (
+	"context"
 	"sync"
 
 	"github.com/gin-gonic/gin"
@@ -69,6 +70,10 @@ type Service interface {
 
 	// 企业素材向量索引重建（Stage 0）
 	RebuildMaterialIndex(c *gin.Context)
+
+	// 供标书生成模块在现场补传或“素材库已更新”重检前同步刷新向量索引
+	SyncMaterialIndexNow(ctx context.Context, companyID int32, userID int64, materialType string, materialID int64) error
+	SyncUserMaterialsNow(ctx context.Context, companyID int32, userID int64) error
 }
 
 type svcImpl struct {

@@ -575,3 +575,232 @@ async def test_bidgen_single_chapter_failure_isolated():
     snap = await graph.aget_state(config, subgraphs=True)
     assert snap.values["failed_outline_ids"] == [41]
     assert snap.values["completed_outline_ids"] == [42]
+
+
+def test_deterministic_critic_catches_duplicate_figure_and_missing_placeholder():
+    materials = [
+        {
+            "ref": "M1",
+            "material_id": 10,
+            "material_type": "qualification",
+            "name": "营业执照",
+            "has_images": True,
+            "image_meta": [{"image_id": 1, "name": "营业执照扫描件", "object_key": "k/1.png"}],
+        }
+    ]
+    placeholders = [
+        {
+            "placeholder_id": "P1",
+            "need_id": "N1",
+            "need_key": "qualification:iso27001",
+            "name": "ISO27001 认证证书",
+            "material_type": "qualification",
+            "reason": "评分项要求提供",
+            "necessity": "required",
+        }
+    ]
+    long_text = "我方严格遵循质量与安全体系标准。\n\n[[图:M1]]\n\n" + "详细实施方案内容。" * 45
+    issues = run_deterministic_critic(
+        draft_content=long_text,
+        outline_node={"id": 2, "title": "安全保障", "target_words": 400, "children": []},
+        spec={"material_refs": ["M1"]},
+        materials=materials,
+        gen_mode="write",
+        is_anonymous=False,
+        company_forbidden_terms=[],
+        must_place_figure_refs=[],
+        already_placed_refs={"M1": "第一章 资格审查资料"},
+        placeholders=placeholders,
+    )
+    types = {i["issue_type"] for i in issues}
+    assert "duplicate_figure" in types
+    assert "missing_placeholder" in types
+
+
+@pytest.mark.asyncio
+async def test_bidgen_material_gap_interrupt_recheck_placeholder_and_dedup():
+    """验证：缺素材自动 interrupt -> 点击“素材库已更新”回流重检 -> 预留占位+补传绑定 -> 下一章同素材不再重复贴图。"""
+    checkpointer = MemorySaver()
+    store = InMemoryStore()
+    graph = compile_bidgen_graph(checkpointer=checkpointer)
+
+    class _GapFlowLLM:
+        async def ainvoke(self, messages: list[Any], **kwargs: Any) -> AIMessage:
+            sys_text = str(messages[0].content)
+            if "写作规划专家" in sys_text:
+                return AIMessage(
+                    content=json.dumps(
+                        {
+                            "points": [{"title": "资质证明响应", "detail": "提供营业执照与 ISO27001", "evidence_refs": []}],
+                            "tables": [],
+                            "scoring_refs": [],
+                            "material_needs": [
+                                {
+                                    "name": "营业执照",
+                                    "material_type": "qualification",
+                                    "reason": "资格审查必交",
+                                    "necessity": "required",
+                                    "need_image": True,
+                                    "query": "营业执照",
+                                },
+                                {
+                                    "name": "ISO27001 信息安全认证",
+                                    "material_type": "qualification",
+                                    "reason": "评分项要求",
+                                    "necessity": "required",
+                                    "need_image": True,
+                                    "query": "ISO27001",
+                                },
+                            ],
+                            "search_intents": [],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            if "素材匹配审核专家" in sys_text:
+                return AIMessage(
+                    content=json.dumps(
+                        {"matches": [{"need_id": "N1", "matched_keys": ["qualification:1"], "reason": "完全匹配"}]},
+                        ensure_ascii=False,
+                    )
+                )
+            if "投标取证助手" in sys_text:
+                return AIMessage(content="证据已充足")
+            if "质量评审专家" in sys_text:
+                return AIMessage(content=json.dumps({"scoring_coverage": [], "issues": []}))
+            if "口径抽取专家" in sys_text:
+                return AIMessage(content=json.dumps({"claims": []}))
+            return AIMessage(content="{}")
+
+        async def astream(self, messages: list[Any], **kwargs: Any):
+            prompt_text = str(messages[1].content)
+            if "已在前序章节" in prompt_text:
+                # 第二章：营业执照已贴过图，仅文字引用；ISO27001 继承占位
+                body = "我方营业执照原件扫描件详见第一章，信息安全认证占位如下。\n\n[[待补:P1]]\n\n" + "合规保障措施详述。" * 35
+            else:
+                body = "我方持有合法有效营业执照，并提供信息安全认证占位。\n\n[[图:M1]]\n\n[[待补:P1]]\n\n" + "资格说明内容。" * 35
+            yield AIMessageChunk(content=body)
+
+    license_card = {
+        "material_id": 1,
+        "material_type": "qualification",
+        "name": "营业执照副本",
+        "description": "有效期内",
+        "ocr_text": "",
+        "structured_json": {},
+        "valid_to": None,
+        "contract_amount": None,
+        "labels": ["营业执照"],
+        "has_images": True,
+        "image_meta": [{"image_id": 101, "name": "营业执照扫描件", "description": "", "object_key": "mat/lic.png"}],
+        "score": 0.9,
+        "dense_score": 0.88,
+        "lexical_score": 0.85,
+    }
+
+    async def _fake_search(deps, *, query: str, **kwargs):
+        if "营业执照" in query:
+            return [license_card]
+        return []
+
+    deps = BidGenRuntimeDeps(
+        pool=None,  # type: ignore[arg-type]
+        writer_llm_config=_dummy_llm_cfg(),
+        planner_critic_llm_config=_dummy_llm_cfg(),
+        embedding_config=None,
+        store=store,
+    )
+    config = {"configurable": {"thread_id": make_bidgen_thread_id(303, 505), "deps": deps}, "recursion_limit": 120}
+    graph_input = {
+        "project_id": 303,
+        "task_id": 505,
+        "company_id": 1,
+        "user_id": 7,
+        "tender_project_id": 0,
+        "project_name": "缺素材暂停与防重测试",
+        "global_context": "",
+        "length_tier": "standard",
+        "gen_mode": "write",
+        "instruction": "",
+        "is_anonymous": False,
+        "company_forbidden_terms": [],
+        "global_facts": [],
+        "all_scoring_rows": [],
+        "target_outlines": [
+            {"id": 51, "parent_id": 0, "level": 1, "title": "第一章 资格审查资料", "target_words": 350, "children": []},
+            {"id": 52, "parent_id": 0, "level": 1, "title": "第二章 商务响应说明", "target_words": 350, "children": []},
+        ],
+        "all_titles": ["一级 第一章 资格审查资料", "一级 第二章 商务响应说明"],
+        "enable_spec_hitl": False,
+        "reuse_claims_from_project": False,
+        "is_single_chapter_task": False,
+        "initialized": False,
+        "current_index": 0,
+        "committed_claims": [],
+        "material_usage_ledger": {},
+        "gap_decisions": {},
+        "auto_placeholder_all": False,
+        "completed_outline_ids": [],
+        "failed_outline_ids": [],
+    }
+
+    finals: list[dict[str, Any]] = []
+    with (
+        patch("app.graphs.bidgen.chapter.build_chat_model", return_value=_GapFlowLLM()),
+        patch("app.graphs.bidgen.chapter.run_search_materials", side_effect=_fake_search),
+        patch("app.graphs.bidgen.chapter.run_search_tender_clauses", new=AsyncMock(return_value=[])),
+    ):
+        # 1. 首轮自动在第一章因缺 ISO27001 暂停
+        async for _ in graph.astream(graph_input, config=config, stream_mode="custom", subgraphs=True):
+            pass
+        snap1 = await graph.aget_state(config, subgraphs=True)
+        intr1 = _extract_pending_interrupt(snap1)
+        assert intr1 is not None
+        assert intr1["interruptType"] == "material_gap"
+        assert len(intr1["missingMaterials"]) == 1
+        assert intr1["missingMaterials"][0]["name"] == "ISO27001 信息安全认证"
+
+        # 2. 用户点击“素材库已更新，重新检索”，仍缺失时再次暂停且 recheckCount=1
+        async for _ in graph.astream(
+            Command(resume={"action": "recheck_materials"}),
+            config=config,
+            stream_mode="custom",
+            subgraphs=True,
+        ):
+            pass
+        snap2 = await graph.aget_state(config, subgraphs=True)
+        intr2 = _extract_pending_interrupt(snap2)
+        assert intr2 is not None
+        assert intr2["recheckCount"] == 1
+        assert len(intr2["missingMaterials"]) == 1
+
+        # 3. 用户选择“预留占位”，继续跑完两章（第二章不再暂停且营业执照不重复插图）
+        async for raw_item in graph.astream(
+            Command(
+                resume={
+                    "action": "resolve",
+                    "approved": True,
+                    "gap_resolutions": [
+                        {
+                            "need_id": intr2["missingMaterials"][0]["need_id"],
+                            "need_key": intr2["missingMaterials"][0]["need_key"],
+                            "action": "placeholder",
+                        }
+                    ],
+                }
+            ),
+            config=config,
+            stream_mode="custom",
+            subgraphs=True,
+        ):
+            chunk = raw_item[1] if isinstance(raw_item, tuple) and len(raw_item) == 2 else raw_item
+            if isinstance(chunk, dict) and chunk.get("event") == "chapter_final":
+                finals.append(chunk)
+
+    assert len(finals) == 2
+    assert finals[0]["must_place_figure_refs"] == ["M1"]
+    assert len(finals[0]["placeholders"]) == 1
+    # 第二章营业执照已被记入全篇账本 -> 不在 must_place_figure_refs，而是在 already_placed_refs
+    assert finals[1]["must_place_figure_refs"] == []
+    assert "M1" in finals[1]["already_placed_refs"]
+    assert len(finals[1]["placeholders"]) == 1

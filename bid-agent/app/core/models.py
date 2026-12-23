@@ -316,8 +316,14 @@ class BidGenOutlineNodeInput(BaseModel):
     clause_ids: list[int] = Field(default_factory=list)
     existing_content: str = ""
     is_required_file: bool = False
+    chapter_type: str = ""
+    prebound_scoring_refs: list[str] = Field(default_factory=list)
+    score_weight: float = 0.0
+    format_template_text: str = ""
+    writing_guidance: str = ""
+    prebound_materials: list[dict[str, Any]] = Field(default_factory=list)
 
-    @field_validator("children", "clause_ids", mode="before")
+    @field_validator("children", "clause_ids", "prebound_scoring_refs", "prebound_materials", mode="before")
     @classmethod
     def _coerce_none_list(cls, v: Any) -> Any:
         return [] if v is None else v
@@ -371,15 +377,30 @@ class BidGenMaterialSelector(BaseModel):
     material_id: int = Field(gt=0)
 
 
+class BidGenGapResolutionInput(BaseModel):
+    need_id: str = ""
+    need_key: str = ""
+    name: str = ""
+    reason: str = ""
+    necessity: Literal["required", "recommended"] = "required"
+    action: Literal["bind_material", "placeholder"] = "placeholder"
+    material_type: str = ""
+    material_id: int = 0
+    force_place_image: bool = False
+
+
 class BidGenResumeRequest(BaseModel):
     project_id: int = Field(gt=0)
     task_id: int = Field(gt=0)
     outline_id: int = Field(gt=0)
     thread_id: Optional[str] = None
+    action: Literal["resolve", "recheck_materials"] = "resolve"
     approved: bool = True
     points: Optional[list[dict[str, Any]]] = None
     selected_material_ids: Optional[list[int]] = None
     selected_materials: Optional[list[BidGenMaterialSelector]] = None
+    gap_resolutions: Optional[list[BidGenGapResolutionInput]] = None
+    auto_placeholder_all: bool = False
     extra_instruction: str = ""
     writer_llm_config: LLMConfig
     planner_critic_llm_config: Optional[LLMConfig] = None

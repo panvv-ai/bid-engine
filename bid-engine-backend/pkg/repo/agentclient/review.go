@@ -121,6 +121,7 @@ type AgentTraceEventPayload struct {
 	ToolName  string         `json:"tool_name,omitempty"`
 	Title     string         `json:"title"`
 	Status    string         `json:"status"` // running / done / warning / error
+	Progress  int            `json:"progress,omitempty"`
 	Detail    map[string]any `json:"detail,omitempty"`
 }
 

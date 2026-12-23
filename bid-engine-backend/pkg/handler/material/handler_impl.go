@@ -205,6 +205,27 @@ func (s *svcImpl) AddQualification(c *gin.Context) {
 	}
 	s.saveUploadedFiles(c, info.ID, u.UserID, u.CompanyID, files)
 	s.triggerPostCreateAsync(c, info.ID, "qualification", req)
+	syncNow := strings.EqualFold(strings.TrimSpace(c.PostForm("sync_index")), "true") || strings.TrimSpace(c.PostForm("sync_index")) == "1"
+	if syncNow {
+		if err := s.SyncMaterialIndexNow(c.Request.Context(), u.CompanyID, u.UserID, "qualification", info.ID); err != nil {
+			s.logger.Warnw("资质同步写入向量索引失败，回退异步重试", "id", info.ID, "err", err)
+			s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "qualification", info.ID)
+		}
+		imgs, _ := s.repo.ListMaterialImages(c, info.ID)
+		imgList := make([]map[string]interface{}, 0, len(imgs))
+		for _, im := range imgs {
+			imgList = append(imgList, map[string]interface{}{
+				"id": im.ID, "name": im.Name, "object_key": im.ObjectKey,
+			})
+		}
+		handler.SendOKResp(c, map[string]interface{}{
+			"id":            info.ID,
+			"material_type": "qualification",
+			"name":          info.Name,
+			"images":        imgList,
+		})
+		return
+	}
 	s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "qualification", info.ID)
 	handler.SendOKResp(c, map[string]interface{}{"id": info.ID})
 }
@@ -323,6 +344,27 @@ func (s *svcImpl) AddPerformance(c *gin.Context) {
 	}
 	s.saveUploadedFiles(c, info.ID, u.UserID, u.CompanyID, files)
 	s.triggerPostCreateAsync(c, info.ID, "performance", req)
+	syncNow := strings.EqualFold(strings.TrimSpace(c.PostForm("sync_index")), "true") || strings.TrimSpace(c.PostForm("sync_index")) == "1"
+	if syncNow {
+		if err := s.SyncMaterialIndexNow(c.Request.Context(), u.CompanyID, u.UserID, "performance", info.ID); err != nil {
+			s.logger.Warnw("业绩同步写入向量索引失败，回退异步重试", "id", info.ID, "err", err)
+			s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "performance", info.ID)
+		}
+		imgs, _ := s.repo.ListMaterialImages(c, info.ID)
+		imgList := make([]map[string]interface{}, 0, len(imgs))
+		for _, im := range imgs {
+			imgList = append(imgList, map[string]interface{}{
+				"id": im.ID, "name": im.Name, "object_key": im.ObjectKey,
+			})
+		}
+		handler.SendOKResp(c, map[string]interface{}{
+			"id":            info.ID,
+			"material_type": "performance",
+			"name":          info.Name,
+			"images":        imgList,
+		})
+		return
+	}
 	s.syncMaterialIndexAsync(u.CompanyID, u.UserID, "performance", info.ID)
 	handler.SendOKResp(c, map[string]interface{}{"id": info.ID})
 }

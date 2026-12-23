@@ -34,6 +34,7 @@ func main() {
 		gen.FieldType("blueprint_generation_id", "*int64"),
 	))
 	g.ApplyBasic(g.GenerateModel("bid_gen_outline"))
+	g.ApplyBasic(g.GenerateModel("bid_gen_outline_spec"))
 	g.ApplyBasic(g.GenerateModel("bid_gen_chapter_content"))
 	g.ApplyBasic(g.GenerateModel("bid_gen_doc_content"))
 	g.ApplyBasic(g.GenerateModel("bid_gen_task",
@@ -95,6 +96,7 @@ func main() {
 	))
 	g.ApplyBasic(g.GenerateModel("bid_analysis_v3_follow"))
 	g.ApplyBasic(g.GenerateModel("bid_analysis_v3_blueprint"))
+	g.ApplyBasic(g.GenerateModel("bid_blueprint_node_spec"))
 	g.ApplyBasic(g.GenerateModel("bid_analysis_v3_blueprint_generation",
 		gen.FieldType("started_at", "*time.Time"),
 		gen.FieldType("completed_at", "*time.Time"),

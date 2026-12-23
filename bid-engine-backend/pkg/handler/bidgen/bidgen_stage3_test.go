@@ -152,3 +152,59 @@ func TestMaterialRefRecordsUsesCompositeKey(t *testing.T) {
 		t.Fatalf("expected performance #3 NOT to collide with qualification #3, got %+v", refs[1])
 	}
 }
+
+func TestRenderChapterWithGapOptionsBlocksDuplicateAndRendersPlaceholder(t *testing.T) {
+	agentMats := []agentclient.BidGenMaterialCard{
+		{
+			Ref:          "M1",
+			MaterialID:   1,
+			MaterialType: "qualification",
+			Name:         "营业执照",
+			HasImages:    true,
+			ImageMeta: []agentclient.BidGenMaterialImageMeta{
+				{ImageID: 10, Name: "营业执照扫描件", ObjectKey: "materials/lic.png"},
+			},
+		},
+	}
+	agentPlaceholders := []agentclient.BidGenPlaceholderCard{
+		{
+			PlaceholderID: "P1",
+			NeedID:        "N2",
+			NeedKey:       "qualification:iso27001",
+			Name:          "ISO27001 信息安全认证证书",
+			MaterialType:  "qualification",
+			Reason:        "评分项 S2 要求提供有效证书",
+			Necessity:     "required",
+			NeedImage:     true,
+		},
+	}
+	ev := buildChapterEvidenceFromAgent(nil, nil, agentMats, agentPlaceholders...)
+
+	// M1 在 already_placed_refs 中，即使正文写了 [[图:M1]] 也绝不能重复渲染；[[待补:P1]] 应渲染为 materialPlaceholder 节点
+	nodes, figures := renderChapterWithGapOptions(
+		"营业执照详见第一章。\n\n[[图:M1]]\n\n安全认证待补充。\n\n[[待补:P1]]",
+		ev,
+		2,
+		nil,
+		[]string{"M1"},
+		true,
+	)
+	if len(figures) != 0 {
+		t.Fatalf("expected 0 figures when M1 is blocked as already placed, got %d", len(figures))
+	}
+	hasPlaceholder := false
+	for _, n := range nodes {
+		if n.Type == "image" {
+			t.Fatalf("unexpected duplicate image rendered: %+v", n)
+		}
+		if n.Type == "materialPlaceholder" {
+			hasPlaceholder = true
+			if n.Attrs["placeholderId"] != "P1" || n.Attrs["name"] != "ISO27001 信息安全认证证书" {
+				t.Fatalf("unexpected placeholder attrs: %+v", n.Attrs)
+			}
+		}
+	}
+	if !hasPlaceholder {
+		t.Fatal("expected materialPlaceholder node to be rendered")
+	}
+}

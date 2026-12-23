@@ -17,7 +17,7 @@ from app.core.persistence import delete_checkpoints_by_prefix
 from app.core.sse import format_sse, heartbeat_sse
 from app.graphs.bidgen.parent import compile_bidgen_graph
 from app.graphs.bidgen.state import BidGenRuntimeDeps, make_bidgen_thread_id
-from app.graphs.bidgen.tools import delete_project_claims
+from app.graphs.bidgen.tools import delete_project_claims, delete_project_material_ledger
 
 logger = logging.getLogger(__name__)
 
@@ -291,6 +291,9 @@ async def run_bidgen_stream(
             "initialized": False,
             "current_index": 0,
             "committed_claims": [c.model_dump() for c in payload.initial_claims],
+            "material_usage_ledger": {},
+            "gap_decisions": {},
+            "auto_placeholder_all": False,
             "completed_outline_ids": [],
             "failed_outline_ids": [],
         }
@@ -384,8 +387,10 @@ async def resume_bidgen_stream(
             )
     else:
         resume_value: dict[str, Any] = {
+            "action": payload.action,
             "approved": payload.approved,
             "extra_instruction": payload.extra_instruction,
+            "auto_placeholder_all": payload.auto_placeholder_all,
         }
         if payload.points is not None:
             resume_value["points"] = payload.points
@@ -396,6 +401,10 @@ async def resume_bidgen_stream(
             ]
         if payload.selected_material_ids is not None:
             resume_value["selected_material_ids"] = payload.selected_material_ids
+        if payload.gap_resolutions is not None:
+            resume_value["gap_resolutions"] = [
+                g.model_dump() for g in payload.gap_resolutions
+            ]
         graph_input = Command(resume=resume_value)
 
     return StreamingResponse(
@@ -429,4 +438,5 @@ async def delete_bidgen_project_state(
     persistence = _get_persistence(request)
     deleted_rows = await delete_checkpoints_by_prefix(persistence.pool, f"gen:{project_id}:")
     await delete_project_claims(persistence.store, user_id=tenant.user_id, project_id=project_id)
+    await delete_project_material_ledger(persistence.store, user_id=tenant.user_id, project_id=project_id)
     return {"ok": True, "project_id": project_id, "deleted_checkpoint_rows": deleted_rows}

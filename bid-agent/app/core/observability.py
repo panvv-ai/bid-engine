@@ -43,3 +43,23 @@ def get_langfuse_callbacks(
     except Exception as exc:
         logger.warning("init langfuse callback failed, degrading to noop: %s", exc)
         return []
+
+
+def extract_langfuse_trace_url(callbacks: list[Any] | None) -> str:
+    """从已创建的 Langfuse CallbackHandler 提取可点击的 Trace URL（未启用时返回空串）。"""
+    if not callbacks:
+        return ""
+    settings = get_settings()
+    host = (settings.langfuse_host or "").strip().rstrip("/")
+    for cb in callbacks:
+        try:
+            if hasattr(cb, "get_trace_url"):
+                url = cb.get_trace_url()
+                if url and isinstance(url, str):
+                    return url
+            trace_id = getattr(cb, "trace_id", None)
+            if trace_id and host:
+                return f"{host}/trace/{trace_id}"
+        except Exception:
+            continue
+    return ""

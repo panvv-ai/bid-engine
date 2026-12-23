@@ -53,12 +53,14 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		BidAnalysisV3SummaryRiskResolution: newBidAnalysisV3SummaryRiskResolution(db, opts...),
 		BidAnalysisV3Warning:               newBidAnalysisV3Warning(db, opts...),
 		BidAskSession:                      newBidAskSession(db, opts...),
+		BidBlueprintNodeSpec:               newBidBlueprintNodeSpec(db, opts...),
 		BidGenChapterContent:               newBidGenChapterContent(db, opts...),
 		BidGenChapterSpec:                  newBidGenChapterSpec(db, opts...),
 		BidGenDocContent:                   newBidGenDocContent(db, opts...),
 		BidGenExportRecord:                 newBidGenExportRecord(db, opts...),
 		BidGenMaterialRef:                  newBidGenMaterialRef(db, opts...),
 		BidGenOutline:                      newBidGenOutline(db, opts...),
+		BidGenOutlineSpec:                  newBidGenOutlineSpec(db, opts...),
 		BidGenProject:                      newBidGenProject(db, opts...),
 		BidGenSourceSnapshot:               newBidGenSourceSnapshot(db, opts...),
 		BidGenTask:                         newBidGenTask(db, opts...),
@@ -137,12 +139,14 @@ type Query struct {
 	BidAnalysisV3SummaryRiskResolution bidAnalysisV3SummaryRiskResolution
 	BidAnalysisV3Warning               bidAnalysisV3Warning
 	BidAskSession                      bidAskSession
+	BidBlueprintNodeSpec               bidBlueprintNodeSpec
 	BidGenChapterContent               bidGenChapterContent
 	BidGenChapterSpec                  bidGenChapterSpec
 	BidGenDocContent                   bidGenDocContent
 	BidGenExportRecord                 bidGenExportRecord
 	BidGenMaterialRef                  bidGenMaterialRef
 	BidGenOutline                      bidGenOutline
+	BidGenOutlineSpec                  bidGenOutlineSpec
 	BidGenProject                      bidGenProject
 	BidGenSourceSnapshot               bidGenSourceSnapshot
 	BidGenTask                         bidGenTask
@@ -222,12 +226,14 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		BidAnalysisV3SummaryRiskResolution: q.BidAnalysisV3SummaryRiskResolution.clone(db),
 		BidAnalysisV3Warning:               q.BidAnalysisV3Warning.clone(db),
 		BidAskSession:                      q.BidAskSession.clone(db),
+		BidBlueprintNodeSpec:               q.BidBlueprintNodeSpec.clone(db),
 		BidGenChapterContent:               q.BidGenChapterContent.clone(db),
 		BidGenChapterSpec:                  q.BidGenChapterSpec.clone(db),
 		BidGenDocContent:                   q.BidGenDocContent.clone(db),
 		BidGenExportRecord:                 q.BidGenExportRecord.clone(db),
 		BidGenMaterialRef:                  q.BidGenMaterialRef.clone(db),
 		BidGenOutline:                      q.BidGenOutline.clone(db),
+		BidGenOutlineSpec:                  q.BidGenOutlineSpec.clone(db),
 		BidGenProject:                      q.BidGenProject.clone(db),
 		BidGenSourceSnapshot:               q.BidGenSourceSnapshot.clone(db),
 		BidGenTask:                         q.BidGenTask.clone(db),
@@ -314,12 +320,14 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		BidAnalysisV3SummaryRiskResolution: q.BidAnalysisV3SummaryRiskResolution.replaceDB(db),
 		BidAnalysisV3Warning:               q.BidAnalysisV3Warning.replaceDB(db),
 		BidAskSession:                      q.BidAskSession.replaceDB(db),
+		BidBlueprintNodeSpec:               q.BidBlueprintNodeSpec.replaceDB(db),
 		BidGenChapterContent:               q.BidGenChapterContent.replaceDB(db),
 		BidGenChapterSpec:                  q.BidGenChapterSpec.replaceDB(db),
 		BidGenDocContent:                   q.BidGenDocContent.replaceDB(db),
 		BidGenExportRecord:                 q.BidGenExportRecord.replaceDB(db),
 		BidGenMaterialRef:                  q.BidGenMaterialRef.replaceDB(db),
 		BidGenOutline:                      q.BidGenOutline.replaceDB(db),
+		BidGenOutlineSpec:                  q.BidGenOutlineSpec.replaceDB(db),
 		BidGenProject:                      q.BidGenProject.replaceDB(db),
 		BidGenSourceSnapshot:               q.BidGenSourceSnapshot.replaceDB(db),
 		BidGenTask:                         q.BidGenTask.replaceDB(db),
@@ -396,12 +404,14 @@ type queryCtx struct {
 	BidAnalysisV3SummaryRiskResolution *bidAnalysisV3SummaryRiskResolutionDo
 	BidAnalysisV3Warning               *bidAnalysisV3WarningDo
 	BidAskSession                      *bidAskSessionDo
+	BidBlueprintNodeSpec               *bidBlueprintNodeSpecDo
 	BidGenChapterContent               *bidGenChapterContentDo
 	BidGenChapterSpec                  *bidGenChapterSpecDo
 	BidGenDocContent                   *bidGenDocContentDo
 	BidGenExportRecord                 *bidGenExportRecordDo
 	BidGenMaterialRef                  *bidGenMaterialRefDo
 	BidGenOutline                      *bidGenOutlineDo
+	BidGenOutlineSpec                  *bidGenOutlineSpecDo
 	BidGenProject                      *bidGenProjectDo
 	BidGenSourceSnapshot               *bidGenSourceSnapshotDo
 	BidGenTask                         *bidGenTaskDo
@@ -478,12 +488,14 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		BidAnalysisV3SummaryRiskResolution: q.BidAnalysisV3SummaryRiskResolution.WithContext(ctx),
 		BidAnalysisV3Warning:               q.BidAnalysisV3Warning.WithContext(ctx),
 		BidAskSession:                      q.BidAskSession.WithContext(ctx),
+		BidBlueprintNodeSpec:               q.BidBlueprintNodeSpec.WithContext(ctx),
 		BidGenChapterContent:               q.BidGenChapterContent.WithContext(ctx),
 		BidGenChapterSpec:                  q.BidGenChapterSpec.WithContext(ctx),
 		BidGenDocContent:                   q.BidGenDocContent.WithContext(ctx),
 		BidGenExportRecord:                 q.BidGenExportRecord.WithContext(ctx),
 		BidGenMaterialRef:                  q.BidGenMaterialRef.WithContext(ctx),
 		BidGenOutline:                      q.BidGenOutline.WithContext(ctx),
+		BidGenOutlineSpec:                  q.BidGenOutlineSpec.WithContext(ctx),
 		BidGenProject:                      q.BidGenProject.WithContext(ctx),
 		BidGenSourceSnapshot:               q.BidGenSourceSnapshot.WithContext(ctx),
 		BidGenTask:                         q.BidGenTask.WithContext(ctx),

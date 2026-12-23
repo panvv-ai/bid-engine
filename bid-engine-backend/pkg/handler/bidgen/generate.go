@@ -14,6 +14,7 @@ import (
 
 	"bid-engine/pkg/db/model"
 	"bid-engine/pkg/entity"
+	materialHandler "bid-engine/pkg/handler/material"
 	"bid-engine/pkg/repo/agentclient"
 	bidgenRepo "bid-engine/pkg/repo/bidgen"
 	repoLLM "bid-engine/pkg/repo/llm"
@@ -297,6 +298,23 @@ func (s *svcImpl) ResumeGenerateSpec(c *gin.Context) {
 		return
 	}
 
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action != "recheck_materials" {
+		action = "resolve"
+	}
+	// 用户在外部素材库页面补传后点击“素材库已更新，重新检索”：先同步刷新该用户向量索引，确保最新素材立即可命中
+	if action == "recheck_materials" {
+		var companyID int32
+		if cid, exists := c.Get("company_id"); exists {
+			if v, ok := cid.(int32); ok {
+				companyID = v
+			}
+		}
+		if syncErr := materialHandler.GetInstance().SyncUserMaterialsNow(c.Request.Context(), companyID, userID); syncErr != nil {
+			s.logger.Warnw("重新检测素材前同步向量索引失败，将使用已有索引继续检索", "user_id", userID, "task_id", task.ID, "err", syncErr)
+		}
+	}
+
 	approved := true
 	if req.Approved != nil {
 		approved = *req.Approved
@@ -304,10 +322,13 @@ func (s *svcImpl) ResumeGenerateSpec(c *gin.Context) {
 	resumePayload := taskResumePayload{
 		OutlineID:           req.OutlineID,
 		ThreadID:            strings.TrimSpace(req.ThreadID),
+		Action:              action,
 		Approved:            approved,
 		Points:              req.Points,
 		SelectedMaterialIDs: req.SelectedMaterialIDs,
 		SelectedMaterials:   req.SelectedMaterials,
+		GapResolutions:      req.GapResolutions,
+		AutoPlaceholderAll:  req.AutoPlaceholderAll,
 		ExtraInstruction:    strings.TrimSpace(req.ExtraInstruction),
 	}
 	if err := s.saveResumePayload(c.Request.Context(), task.ID, resumePayload); err != nil {
@@ -391,7 +412,7 @@ func (s *svcImpl) renderAndSaveAgentChapter(
 		return nil, fmt.Errorf("主文档内容为空")
 	}
 
-	ev := buildChapterEvidenceFromAgent(allScoring, finalEvt.ScoringRefs, finalEvt.Materials)
+	ev := buildChapterEvidenceFromAgent(allScoring, finalEvt.ScoringRefs, finalEvt.Materials, finalEvt.Placeholders...)
 	chapterNo := chapterOrdinal(ordered, node)
 
 	var existingImages []pmNode
@@ -404,23 +425,20 @@ func (s *svcImpl) renderAndSaveAgentChapter(
 		}
 	}
 
+	// 严格受控：只对 bid-agent 明确指派给本章首次插图的 must_place_figure_refs 做受控补位，
+	// 彻底废除“把召回到的全部带图素材塞进 pendingRefs 章末强插”的旧逻辑！
 	var pendingRefs []string
-	if !isAnonymous && genMode == GenModeWrite {
-		pendingRefs = make([]string, 0, len(ev.Materials))
-		for _, card := range ev.Materials {
-			if len(card.Images) > 0 {
-				pendingRefs = append(pendingRefs, card.Ref)
-			}
-		}
+	if !isAnonymous && genMode == GenModeWrite && len(finalEvt.MustPlaceFigureRefs) > 0 {
+		pendingRefs = append(pendingRefs, finalEvt.MustPlaceFigureRefs...)
 	}
 
 	var chapterNodes []pmNode
 	var figures []chapterFigure
 	if genMode == GenModeWrite {
-		chapterNodes, figures = renderChapterWithOptions(content, ev, chapterNo, pendingRefs, !isAnonymous)
+		chapterNodes, figures = renderChapterWithGapOptions(content, ev, chapterNo, pendingRefs, finalEvt.AlreadyPlacedRefs, !isAnonymous)
 	} else {
 		// 非暗标模式下重写/扩写/缩写支持新补检素材的 [[图:Mx]] 占位符，同时不丢失原有证明图片
-		chapterNodes, figures = renderChapterWithOptions(content, ev, chapterNo, nil, !isAnonymous)
+		chapterNodes, figures = renderChapterWithGapOptions(content, ev, chapterNo, nil, finalEvt.AlreadyPlacedRefs, !isAnonymous)
 		if !isAnonymous && len(figures) == 0 && len(existingImages) > 0 {
 			chapterNodes = append(chapterNodes, existingImages...)
 		}

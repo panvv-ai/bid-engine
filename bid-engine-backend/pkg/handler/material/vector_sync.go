@@ -23,6 +23,65 @@ var (
 	validDateRe         = regexp.MustCompile(`(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})`)
 )
 
+// SyncMaterialIndexNow 同步将单条素材立即写入 bid-agent 向量索引（用于写标暂停现场补传后立即可检索）。
+func (s *svcImpl) SyncMaterialIndexNow(ctx context.Context, companyID int32, userID int64, materialType string, materialID int64) error {
+	if userID <= 0 || materialID <= 0 || materialType == "" {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	embCfg, _, err := s.sysllm.ResolveEmbedding(callCtx)
+	if err != nil {
+		if errors.Is(err, repoSysLLM.ErrNoEmbeddingCandidate) {
+			return nil
+		}
+		return err
+	}
+	snap, err := s.repo.GetMaterialIndexSnapshot(callCtx, materialType, materialID)
+	if err != nil || snap == nil {
+		return err
+	}
+	targetUID := snap.UserID
+	if targetUID <= 0 {
+		targetUID = userID
+	}
+	targetCID := snap.CompanyID
+	if targetCID <= 0 {
+		targetCID = companyID
+	}
+	item := snapshotToIndexItem(snap)
+	_, err = s.agentClient.UpsertMaterials(callCtx, int64(targetCID), targetUID, toAgentEmbeddingCfg(embCfg), []agentclient.MaterialIndexItem{item})
+	return err
+}
+
+// SyncUserMaterialsNow 同步将当前用户最新素材库写入 bid-agent 向量索引（用于用户外部上传素材后点击“素材库已更新”重检）。
+func (s *svcImpl) SyncUserMaterialsNow(ctx context.Context, companyID int32, userID int64) error {
+	if userID <= 0 {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+
+	embCfg, _, err := s.sysllm.ResolveEmbedding(callCtx)
+	if err != nil {
+		if errors.Is(err, repoSysLLM.ErrNoEmbeddingCandidate) {
+			return nil
+		}
+		return err
+	}
+	snaps, err := s.repo.ListUserMaterialSnapshots(callCtx, userID, "")
+	if err != nil {
+		return err
+	}
+	items := make([]agentclient.MaterialIndexItem, 0, len(snaps))
+	for _, snap := range snaps {
+		items = append(items, snapshotToIndexItem(snap))
+	}
+	_, err = s.agentClient.RebuildMaterials(callCtx, int64(companyID), userID, toAgentEmbeddingCfg(embCfg), "", items)
+	return err
+}
+
 // syncMaterialIndexAsync 异步将单条素材同步到 bid-agent pgvector 索引（按 user_id 强隔离，兼容个人与企业账号）。
 // 失败仅记录告警日志，绝不阻塞 MySQL 主业务写入。
 func (s *svcImpl) syncMaterialIndexAsync(companyID int32, userID int64, materialType string, materialID int64) {

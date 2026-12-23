@@ -30,6 +30,7 @@ type chapterMarkerKind string
 
 const (
 	markerFigure      chapterMarkerKind = "figure"
+	markerPlaceholder chapterMarkerKind = "placeholder"
 	markerScoring     chapterMarkerKind = "scoring"
 	markerPerformance chapterMarkerKind = "performance"
 )
@@ -50,15 +51,36 @@ func renderChapter(content string, ev *chapterEvidence, chapterNo int, pendingRe
 	return renderChapterWithOptions(content, ev, chapterNo, pendingRefs, true)
 }
 
-// renderChapterWithOptions 把模型输出的 markdown-lite 正文转换为 ProseMirror 节点，
-// 并把图片/表格占位标记替换为结构化节点。chapterNo 为所属一级章节序号（图表编号前缀）。
-// allowImages=false（如暗标模式）时严禁渲染任何 [[图:Mx]] 或章末兜底图片，防止泄露企业身份。
+// renderChapterWithOptions 兼容旧调用签名（无跨章重复拦截列表）。
 func renderChapterWithOptions(content string, ev *chapterEvidence, chapterNo int, pendingRefs []string, allowImages bool) ([]pmNode, []chapterFigure) {
+	return renderChapterWithGapOptions(content, ev, chapterNo, pendingRefs, nil, allowImages)
+}
+
+// renderChapterWithGapOptions 把模型输出的 markdown-lite 正文转换为 ProseMirror 节点，
+// 并把图片/待补占位/表格标记替换为结构化节点。
+//   - allowImages=false（如暗标模式）时严禁渲染任何 [[图:Mx]] 或章末兜底图片，防止泄露企业身份；
+//   - blockedFigureRefs 为已在前序章节展示过原图的素材编号，即使模型漏检输出了 [[图:Mx]] 也坚决拦截不重复贴图；
+//   - pendingRefs 仅接收本章明确指派首次插图的 must_place_figure_refs，不再盲目塞入全部召回素材。
+func renderChapterWithGapOptions(
+	content string,
+	ev *chapterEvidence,
+	chapterNo int,
+	pendingRefs []string,
+	blockedFigureRefs []string,
+	allowImages bool,
+) ([]pmNode, []chapterFigure) {
 	var nodes []pmNode
 	var figures []chapterFigure
 	figureNo := 0
 	tableNo := 0
 	placedRefs := make(map[string]bool, len(pendingRefs))
+	placedPlaceholders := make(map[string]bool)
+	blockedSet := make(map[string]bool, len(blockedFigureRefs))
+	for _, ref := range blockedFigureRefs {
+		if norm := strings.ToUpper(strings.TrimSpace(ref)); norm != "" {
+			blockedSet[norm] = true
+		}
+	}
 
 	appendFigureNodes := func(card materialCard) {
 		for _, image := range card.Images {
@@ -100,7 +122,7 @@ func renderChapterWithOptions(content string, ev *chapterEvidence, chapterNo int
 
 		switch block.Marker.Kind {
 		case markerFigure:
-			if !allowImages {
+			if !allowImages || blockedSet[block.Marker.Ref] || placedRefs[block.Marker.Ref] {
 				continue
 			}
 			card, ok := ev.material(block.Marker.Ref)
@@ -109,6 +131,18 @@ func renderChapterWithOptions(content string, ev *chapterEvidence, chapterNo int
 			}
 			placedRefs[block.Marker.Ref] = true
 			appendFigureNodes(card)
+		case markerPlaceholder:
+			card, ok := ev.placeholder(block.Marker.Ref)
+			if !ok {
+				// 兜底：若模型输出了未在列表登记的占位编号，仍渲染基础占位块避免丢失
+				card = placeholderCard{
+					PlaceholderID: block.Marker.Ref,
+					Name:          "待补充证明素材",
+					Necessity:     "required",
+				}
+			}
+			placedPlaceholders[strings.ToUpper(card.PlaceholderID)] = true
+			nodes = append(nodes, materialPlaceholderNode(card))
 		case markerScoring:
 			rows := scoringMatrixRows(ev.Scoring)
 			if len(rows) < 2 {
@@ -131,10 +165,11 @@ func renderChapterWithOptions(content string, ev *chapterEvidence, chapterNo int
 	}
 	flushText(strings.Join(buffer, "\n\n"))
 
-	// 兜底：非暗标模式下，规格选定但正文未放置标记的素材，图片在章末插入
+	// 受控补位：仅对明确指派给本章首次插图（must_place_figure_refs）且未重复、未放置的素材补齐
 	if allowImages {
-		for _, ref := range pendingRefs {
-			if placedRefs[ref] {
+		for _, rawRef := range pendingRefs {
+			ref := strings.ToUpper(strings.TrimSpace(rawRef))
+			if ref == "" || placedRefs[ref] || blockedSet[ref] {
 				continue
 			}
 			card, ok := ev.material(ref)
@@ -143,9 +178,21 @@ func renderChapterWithOptions(content string, ev *chapterEvidence, chapterNo int
 			}
 			placedRefs[ref] = true
 			appendFigureNodes(card)
-			if figureNo > 0 && figureNo >= 8 {
+			if figureNo >= 6 {
 				break
 			}
+		}
+	}
+
+	// 待补素材占位兜底：用户明确选择“预留占位”的条目若正文遗漏了 [[待补:Px]]，补在章末确保绝不丢失提醒
+	if ev != nil {
+		for _, ph := range ev.Placeholders {
+			pid := strings.ToUpper(strings.TrimSpace(ph.PlaceholderID))
+			if pid == "" || placedPlaceholders[pid] {
+				continue
+			}
+			placedPlaceholders[pid] = true
+			nodes = append(nodes, materialPlaceholderNode(ph))
 		}
 	}
 
@@ -153,6 +200,24 @@ func renderChapterWithOptions(content string, ev *chapterEvidence, chapterNo int
 		nodes = []pmNode{paragraphNode()}
 	}
 	return sanitizePMNodes(nodes), figures
+}
+
+func materialPlaceholderNode(card placeholderCard) pmNode {
+	necessity := card.Necessity
+	if necessity == "" {
+		necessity = "required"
+	}
+	return pmNode{
+		Type: "materialPlaceholder",
+		Attrs: map[string]interface{}{
+			"placeholderId": card.PlaceholderID,
+			"needKey":       card.NeedKey,
+			"name":          firstNonEmptyString(card.Name, "待补充证明素材"),
+			"materialType":  card.MaterialType,
+			"reason":        card.Reason,
+			"necessity":     necessity,
+		},
+	}
 }
 
 // splitChapterBlocks 按空行切分正文，并把图表占位标记识别为独立块。
@@ -187,7 +252,7 @@ func splitChapterBlocks(content string) []chapterBlock {
 	return blocks
 }
 
-// parseChapterMarker 解析 [[图:M1]]、[[表:评分]]、[[表:业绩]] 三种占位标记。
+// parseChapterMarker 解析 [[图:M1]]、[[待补:P1]]、[[表:评分]]、[[表:业绩]] 四种占位标记。
 func parseChapterMarker(line string) (chapterMarker, bool) {
 	normalized := strings.ReplaceAll(line, " ", "")
 	normalized = strings.ReplaceAll(normalized, "：", ":")
@@ -209,6 +274,14 @@ func parseChapterMarker(line string) (chapterMarker, bool) {
 			return chapterMarker{}, false
 		}
 		return chapterMarker{Kind: markerFigure, Ref: ref}, true
+	case "待补", "占位":
+		if idx := strings.Index(ref, "|"); idx > 0 {
+			ref = strings.TrimSpace(ref[:idx])
+		}
+		if !strings.HasPrefix(ref, "P") {
+			return chapterMarker{}, false
+		}
+		return chapterMarker{Kind: markerPlaceholder, Ref: ref}, true
 	case "表":
 		switch ref {
 		case "评分", "评分项", "评分响应":

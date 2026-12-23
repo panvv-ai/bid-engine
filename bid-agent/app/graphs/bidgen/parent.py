@@ -10,11 +10,17 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 
 from app.graphs.bidgen.chapter import build_chapter_subgraph
-from app.graphs.bidgen.state import BidDocState, BidGenRuntimeDeps
+from app.graphs.bidgen.state import (
+    BidDocState,
+    BidGenRuntimeDeps,
+    merge_material_usage_ledger,
+)
 from app.graphs.bidgen.tools import (
     deduplicate_claims,
     load_project_claims,
+    load_project_material_ledger,
     save_project_claims,
+    save_project_material_ledger,
 )
 
 logger = logging.getLogger(__name__)
@@ -59,12 +65,29 @@ async def init_doc_node(state: BidDocState, config: RunnableConfig) -> dict[str,
                 if k not in existing_keys:
                     loaded_claims.append(item)
 
+    loaded_ledger = {}
+    if state.get("reuse_claims_from_project") or not (state.get("material_usage_ledger") or {}):
+        stored_ledger = await load_project_material_ledger(deps.store, user_id=user_id, project_id=project_id)
+        if stored_ledger:
+            # 单章重写时允许当前目标章覆盖自身的历史贴图记录，其它章的贴图记录予以保留
+            target_ids = {int(n.get("id") or 0) for n in (state.get("target_outlines") or [])}
+            for mk, rec in stored_ledger.items():
+                placed_oid = int(rec.get("figure_placed_outline_id") or 0)
+                if placed_oid > 0 and placed_oid in target_ids:
+                    cleaned = dict(rec)
+                    cleaned["figure_placed_outline_id"] = 0
+                    cleaned["figure_placed_title"] = ""
+                    loaded_ledger[mk] = cleaned
+                else:
+                    loaded_ledger[mk] = rec
+
     targets = list(state.get("target_outlines") or [])
     return {
         "initialized": True,
         "current_index": int(state.get("current_index") or 0),
         "is_single_chapter_task": len(targets) == 1,
         "committed_claims": loaded_claims,
+        "material_usage_ledger": loaded_ledger,
     }
 
 
@@ -93,6 +116,8 @@ async def prepare_chapter_node(state: BidDocState, config: RunnableConfig) -> di
             "outline_node": node,
             "existing_content": str(node.get("existing_content") or ""),
             "new_claims": [],
+            "new_material_usage": {},
+            "new_gap_decisions": {},
             "chapter_failed": False,
             "chapter_error_msg": "",
         }
@@ -121,11 +146,20 @@ async def commit_chapter_node(state: BidDocState, config: RunnableConfig) -> dic
     idx = int(state.get("current_index") or 0)
     failed = bool(state.get("chapter_failed"))
     new_claims = deduplicate_claims(list(state.get("new_claims") or []))
+    new_usage = dict(state.get("new_material_usage") or {})
+    new_decisions = dict(state.get("new_gap_decisions") or {})
 
     updates: dict[str, Any] = {
         "current_index": idx + 1,
         "new_claims": [],
+        "new_material_usage": {},
+        "new_gap_decisions": {},
     }
+    if new_decisions:
+        updates["gap_decisions"] = new_decisions
+    if state.get("auto_placeholder_all"):
+        updates["auto_placeholder_all"] = True
+
     if failed:
         if outline_id > 0:
             updates["failed_outline_ids"] = [outline_id]
@@ -133,6 +167,15 @@ async def commit_chapter_node(state: BidDocState, config: RunnableConfig) -> dic
 
     if outline_id > 0:
         updates["completed_outline_ids"] = [outline_id]
+    if new_usage:
+        updates["material_usage_ledger"] = new_usage
+        merged_ledger = merge_material_usage_ledger(state.get("material_usage_ledger"), new_usage)
+        await save_project_material_ledger(
+            deps.store,
+            user_id=int(state.get("user_id") or 0),
+            project_id=int(state.get("project_id") or 0),
+            ledger=merged_ledger,
+        )
     if new_claims:
         updates["committed_claims"] = new_claims
         # 将项目级最新口径镜像写入 AsyncPostgresStore（替换本章旧口径 + 保留其他章口径）

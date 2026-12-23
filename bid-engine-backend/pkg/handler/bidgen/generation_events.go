@@ -39,10 +39,13 @@ type taskGenOptions struct {
 type taskResumePayload struct {
 	OutlineID           int64                           `json:"outline_id"`
 	ThreadID            string                          `json:"thread_id,omitempty"`
+	Action              string                          `json:"action,omitempty"` // resolve | recheck_materials
 	Approved            bool                            `json:"approved"`
 	Points              []map[string]any                `json:"points,omitempty"`
 	SelectedMaterialIDs []int64                         `json:"selected_material_ids,omitempty"`
 	SelectedMaterials   []entity.BidGenMaterialSelector `json:"selected_materials,omitempty"`
+	GapResolutions      []entity.BidGenGapResolution    `json:"gap_resolutions,omitempty"`
+	AutoPlaceholderAll  bool                            `json:"auto_placeholder_all,omitempty"`
 	ExtraInstruction    string                          `json:"extra_instruction,omitempty"`
 }
 

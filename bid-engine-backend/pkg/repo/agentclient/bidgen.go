@@ -29,15 +29,21 @@ type BidGenScoringRowInput struct {
 
 // BidGenOutlineNodeInput 待生成大纲章节输入。
 type BidGenOutlineNodeInput struct {
-	ID              int64    `json:"id"`
-	ParentID        int64    `json:"parent_id"`
-	Level           int32    `json:"level"`
-	Title           string   `json:"title"`
-	TargetWords     int      `json:"target_words"`
-	Children        []string `json:"children"`
-	ClauseIDs       []int64  `json:"clause_ids,omitempty"`
-	ExistingContent string   `json:"existing_content,omitempty"`
-	IsRequiredFile  bool     `json:"is_required_file"`
+	ID                  int64            `json:"id"`
+	ParentID            int64            `json:"parent_id"`
+	Level               int32            `json:"level"`
+	Title               string           `json:"title"`
+	TargetWords         int              `json:"target_words"`
+	Children            []string         `json:"children"`
+	ClauseIDs           []int64          `json:"clause_ids,omitempty"`
+	ExistingContent     string           `json:"existing_content,omitempty"`
+	IsRequiredFile      bool             `json:"is_required_file"`
+	ChapterType         string           `json:"chapter_type,omitempty"`
+	PreboundScoringRefs []string         `json:"prebound_scoring_refs,omitempty"`
+	ScoreWeight         float64          `json:"score_weight,omitempty"`
+	FormatTemplateText  string           `json:"format_template_text,omitempty"`
+	WritingGuidance     string           `json:"writing_guidance,omitempty"`
+	PreboundMaterials   []map[string]any `json:"prebound_materials,omitempty"`
 }
 
 // BidGenClaimRecord 跨章核心承诺口径。
@@ -78,20 +84,48 @@ type BidGenMaterialSelector struct {
 	MaterialID   int64  `json:"material_id"`
 }
 
-// BidGenResumeRequest 恢复 spec_gate 挂起章节请求。
+// BidGenGapResolutionInput 单项缺失素材的处置决策。
+type BidGenGapResolutionInput struct {
+	NeedID          string `json:"need_id"`
+	NeedKey         string `json:"need_key"`
+	Name            string `json:"name,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	Necessity       string `json:"necessity,omitempty"`
+	Action          string `json:"action"` // bind_material | placeholder
+	MaterialType    string `json:"material_type,omitempty"`
+	MaterialID      int64  `json:"material_id,omitempty"`
+	ForcePlaceImage bool   `json:"force_place_image,omitempty"`
+}
+
+// BidGenPlaceholderCard 用户选择“预留待补占位”的素材卡片元数据。
+type BidGenPlaceholderCard struct {
+	PlaceholderID string `json:"placeholder_id"`
+	NeedID        string `json:"need_id"`
+	NeedKey       string `json:"need_key"`
+	Name          string `json:"name"`
+	MaterialType  string `json:"material_type"`
+	Reason        string `json:"reason"`
+	Necessity     string `json:"necessity"`
+	NeedImage     bool   `json:"need_image"`
+}
+
+// BidGenResumeRequest 恢复 spec_gate / 缺素材暂停挂起章节请求。
 type BidGenResumeRequest struct {
-	ProjectID              int64                    `json:"project_id"`
-	TaskID                 int64                    `json:"task_id"`
-	OutlineID              int64                    `json:"outline_id"`
-	ThreadID               string                   `json:"thread_id,omitempty"`
-	Approved               bool                     `json:"approved"`
-	Points                 []map[string]any         `json:"points,omitempty"`
-	SelectedMaterialIDs    []int64                  `json:"selected_material_ids,omitempty"`
-	SelectedMaterials      []BidGenMaterialSelector `json:"selected_materials,omitempty"`
-	ExtraInstruction       string                   `json:"extra_instruction,omitempty"`
-	WriterLLMConfig        LLMConfig                `json:"writer_llm_config"`
-	PlannerCriticLLMConfig *LLMConfig               `json:"planner_critic_llm_config,omitempty"`
-	EmbeddingConfig        *EmbeddingConfig         `json:"embedding_config,omitempty"`
+	ProjectID              int64                      `json:"project_id"`
+	TaskID                 int64                      `json:"task_id"`
+	OutlineID              int64                      `json:"outline_id"`
+	ThreadID               string                     `json:"thread_id,omitempty"`
+	Action                 string                     `json:"action,omitempty"` // resolve | recheck_materials
+	Approved               bool                       `json:"approved"`
+	Points                 []map[string]any           `json:"points,omitempty"`
+	SelectedMaterialIDs    []int64                    `json:"selected_material_ids,omitempty"`
+	SelectedMaterials      []BidGenMaterialSelector   `json:"selected_materials,omitempty"`
+	GapResolutions         []BidGenGapResolutionInput `json:"gap_resolutions,omitempty"`
+	AutoPlaceholderAll     bool                       `json:"auto_placeholder_all,omitempty"`
+	ExtraInstruction       string                     `json:"extra_instruction,omitempty"`
+	WriterLLMConfig        LLMConfig                  `json:"writer_llm_config"`
+	PlannerCriticLLMConfig *LLMConfig                 `json:"planner_critic_llm_config,omitempty"`
+	EmbeddingConfig        *EmbeddingConfig           `json:"embedding_config,omitempty"`
 }
 
 // BidGenMaterialImageMeta bid-agent 返回的素材图片元数据。
@@ -120,17 +154,20 @@ type BidGenMaterialCard struct {
 
 // BidGenChapterFinalPayload bid-agent 内部发出的单章定稿事件，由 Go 渲染 ProseMirror 并落库。
 type BidGenChapterFinalPayload struct {
-	OutlineID     int64                `json:"outlineId"`
-	Title         string               `json:"title"`
-	Content       string               `json:"content"`
-	Spec          map[string]any       `json:"spec"`
-	Materials     []BidGenMaterialCard `json:"materials"`
-	ScoringRefs   []string             `json:"scoring_refs"`
-	Coverage      []map[string]any     `json:"coverage"`
-	CriticIssues  []map[string]any     `json:"critic_issues"`
-	RevisionCount int                  `json:"revision_count"`
-	NewClaims     []BidGenClaimRecord  `json:"new_claims"`
-	Model         string               `json:"model"`
+	OutlineID           int64                   `json:"outlineId"`
+	Title               string                  `json:"title"`
+	Content             string                  `json:"content"`
+	Spec                map[string]any          `json:"spec"`
+	Materials           []BidGenMaterialCard    `json:"materials"`
+	MustPlaceFigureRefs []string                `json:"must_place_figure_refs"`
+	AlreadyPlacedRefs   []string                `json:"already_placed_refs"`
+	Placeholders        []BidGenPlaceholderCard `json:"placeholders"`
+	ScoringRefs         []string                `json:"scoring_refs"`
+	Coverage            []map[string]any        `json:"coverage"`
+	CriticIssues        []map[string]any        `json:"critic_issues"`
+	RevisionCount       int                     `json:"revision_count"`
+	NewClaims           []BidGenClaimRecord     `json:"new_claims"`
+	Model               string                  `json:"model"`
 }
 
 func (c *clientImpl) RunBidGenStream(

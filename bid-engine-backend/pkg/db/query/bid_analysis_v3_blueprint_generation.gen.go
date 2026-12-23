@@ -30,13 +30,18 @@ func newBidAnalysisV3BlueprintGeneration(db *gorm.DB, opts ...gen.DOOption) bidA
 	_bidAnalysisV3BlueprintGeneration.ID = field.NewInt64(tableName, "id")
 	_bidAnalysisV3BlueprintGeneration.ProjectID = field.NewInt64(tableName, "project_id")
 	_bidAnalysisV3BlueprintGeneration.RunID = field.NewInt64(tableName, "run_id")
+	_bidAnalysisV3BlueprintGeneration.Version = field.NewInt32(tableName, "version")
 	_bidAnalysisV3BlueprintGeneration.Status = field.NewString(tableName, "status")
 	_bidAnalysisV3BlueprintGeneration.TaskID = field.NewString(tableName, "task_id")
+	_bidAnalysisV3BlueprintGeneration.ThreadID = field.NewString(tableName, "thread_id")
 	_bidAnalysisV3BlueprintGeneration.Attempts = field.NewInt32(tableName, "attempts")
 	_bidAnalysisV3BlueprintGeneration.Model = field.NewString(tableName, "model")
+	_bidAnalysisV3BlueprintGeneration.EngineVersion = field.NewString(tableName, "engine_version")
 	_bidAnalysisV3BlueprintGeneration.ContentHash = field.NewString(tableName, "content_hash")
 	_bidAnalysisV3BlueprintGeneration.NodeCount = field.NewInt32(tableName, "node_count")
 	_bidAnalysisV3BlueprintGeneration.WarningCount = field.NewInt32(tableName, "warning_count")
+	_bidAnalysisV3BlueprintGeneration.CoverageReportJSON = field.NewString(tableName, "coverage_report_json")
+	_bidAnalysisV3BlueprintGeneration.TraceJSON = field.NewString(tableName, "trace_json")
 	_bidAnalysisV3BlueprintGeneration.LastError = field.NewString(tableName, "last_error")
 	_bidAnalysisV3BlueprintGeneration.AssociatedBidProjectID = field.NewInt64(tableName, "associated_bid_project_id")
 	_bidAnalysisV3BlueprintGeneration.StartedAt = field.NewTime(tableName, "started_at")
@@ -56,13 +61,18 @@ type bidAnalysisV3BlueprintGeneration struct {
 	ID                     field.Int64  // 主键
 	ProjectID              field.Int64  // 招标解析项目ID
 	RunID                  field.Int64  // 来源解析运行ID
+	Version                field.Int32  // è“å›¾ç‰ˆæœ¬å·ï¼ˆåŒé¡¹ç›®åŒè¿è¡Œé€’å¢žï¼‰
 	Status                 field.String // pending/running/succeeded/failed/invalidated
 	TaskID                 field.String // 队列任务ID
+	ThreadID               field.String // LangGraph Checkpointer çº¿ç¨‹ID
 	Attempts               field.Int32  // 已尝试次数
 	Model                  field.String // 模型名称
+	EngineVersion          field.String // è“å›¾ç”Ÿæˆå¼•æ“Žç‰ˆæœ¬
 	ContentHash            field.String // 输入内容哈希
 	NodeCount              field.Int32  // 蓝图节点数量
 	WarningCount           field.Int32  // 告警数量
+	CoverageReportJSON     field.String // è“å›¾è¦†ç›–çŽ‡ä¸Žç´ æå°±ç»ªåº¦å®¡è®¡æŠ¥å‘ŠJSON
+	TraceJSON              field.String // LangGraphæ‰§è¡Œè½¨è¿¹JSON
 	LastError              field.String // 最近一次错误信息
 	AssociatedBidProjectID field.Int64  // 关联投标书项目ID
 	StartedAt              field.Time   // 开始时间
@@ -88,13 +98,18 @@ func (b *bidAnalysisV3BlueprintGeneration) updateTableName(table string) *bidAna
 	b.ID = field.NewInt64(table, "id")
 	b.ProjectID = field.NewInt64(table, "project_id")
 	b.RunID = field.NewInt64(table, "run_id")
+	b.Version = field.NewInt32(table, "version")
 	b.Status = field.NewString(table, "status")
 	b.TaskID = field.NewString(table, "task_id")
+	b.ThreadID = field.NewString(table, "thread_id")
 	b.Attempts = field.NewInt32(table, "attempts")
 	b.Model = field.NewString(table, "model")
+	b.EngineVersion = field.NewString(table, "engine_version")
 	b.ContentHash = field.NewString(table, "content_hash")
 	b.NodeCount = field.NewInt32(table, "node_count")
 	b.WarningCount = field.NewInt32(table, "warning_count")
+	b.CoverageReportJSON = field.NewString(table, "coverage_report_json")
+	b.TraceJSON = field.NewString(table, "trace_json")
 	b.LastError = field.NewString(table, "last_error")
 	b.AssociatedBidProjectID = field.NewInt64(table, "associated_bid_project_id")
 	b.StartedAt = field.NewTime(table, "started_at")
@@ -129,17 +144,22 @@ func (b *bidAnalysisV3BlueprintGeneration) GetFieldByName(fieldName string) (fie
 }
 
 func (b *bidAnalysisV3BlueprintGeneration) fillFieldMap() {
-	b.fieldMap = make(map[string]field.Expr, 16)
+	b.fieldMap = make(map[string]field.Expr, 21)
 	b.fieldMap["id"] = b.ID
 	b.fieldMap["project_id"] = b.ProjectID
 	b.fieldMap["run_id"] = b.RunID
+	b.fieldMap["version"] = b.Version
 	b.fieldMap["status"] = b.Status
 	b.fieldMap["task_id"] = b.TaskID
+	b.fieldMap["thread_id"] = b.ThreadID
 	b.fieldMap["attempts"] = b.Attempts
 	b.fieldMap["model"] = b.Model
+	b.fieldMap["engine_version"] = b.EngineVersion
 	b.fieldMap["content_hash"] = b.ContentHash
 	b.fieldMap["node_count"] = b.NodeCount
 	b.fieldMap["warning_count"] = b.WarningCount
+	b.fieldMap["coverage_report_json"] = b.CoverageReportJSON
+	b.fieldMap["trace_json"] = b.TraceJSON
 	b.fieldMap["last_error"] = b.LastError
 	b.fieldMap["associated_bid_project_id"] = b.AssociatedBidProjectID
 	b.fieldMap["started_at"] = b.StartedAt

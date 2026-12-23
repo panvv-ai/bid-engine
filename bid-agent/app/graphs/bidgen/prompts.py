@@ -29,11 +29,13 @@ BID_EVIDENCE_CONTRACT = """证据使用规范：
 2. 引用企业资质、业绩、人员等素材时，必须直接使用素材卡片给出的名称、证书编号、有效期、合同金额等原始信息，不得改写或补充卡片以外的数据。
 3. 若本章认领了评分项，必须逐条实质性响应：每条评分项都要有明确的响应结论、落地方案与支撑说明，不得遗漏、合并或敷衍带过。"""
 
-BID_FIGURE_TABLE_CONTRACT = """图表使用规范：
+BID_FIGURE_TABLE_CONTRACT = """图表与待补素材占位使用规范：
 1. 出现招标参数响应对照、评分项响应情况、类似项目业绩一览、项目人员配置与职责分工、实施进度计划时，应使用 Markdown 管道表格呈现。
 2. 表格必须有表头且列数一致，单元格内容简短（不超过 30 字），不得在单元格内换行。
-3. 需要展示资质证书、营业执照、业绩合同证明页或现场/设备照片时，在相应论述之后另起一行输出图片占位标记 [[图:M1]]（M1 为素材卡片编号），由系统替换为真实图片与图注。不得自行编造图片地址，不得使用 Markdown 图片语法。
-4. 需要插入评分响应对照表或业绩一览表时，可另起一行输出 [[表:评分]] 或 [[表:业绩]]。图表编号与题注由系统统一生成，正文中不要自行编序号，可用“详见下表”“见下图”指代。"""
+3. 仅对明确标注“本章可插图”的素材卡片，在相应论述之后另起一行输出图片占位标记 [[图:M1]]（M1 为素材卡片编号），由系统替换为真实图片与图注。不得自行编造图片地址，不得使用 Markdown 图片语法。
+4. 若素材卡片标注“已在前序章节展示原图”，本章严禁再次输出 [[图:Mx]]，只能以文字引用并注明“详见前序对应章节”。
+5. 若上下文给出了“待补素材占位清单”（如 P1、P2），请在正文中对应的举证位置另起一行输出 [[待补:P1]]，严禁编造缺失素材的证书编号、金额或日期，由系统渲染为醒目占位块供用户后续补图。
+6. 需要插入评分响应对照表或业绩一览表时，可另起一行输出 [[表:评分]] 或 [[表:业绩]]。图表编号与题注由系统统一生成，正文中不要自行编序号，可用“详见下表”“见下图”指代。"""
 
 BID_PROHIBITED_LIST = """禁止事项：
 1. 禁止编造资质等级、证书编号、业绩数量、合同金额、人员姓名与职称、设备型号。
@@ -130,10 +132,17 @@ def format_clauses(clauses: Sequence[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def format_materials(materials: Sequence[dict[str, Any]], *, is_anonymous: bool = False) -> str:
+def format_materials(
+    materials: Sequence[dict[str, Any]],
+    *,
+    is_anonymous: bool = False,
+    already_placed_map: Optional[dict[str, str]] = None,
+    allowed_figure_refs: Optional[set[str]] = None,
+) -> str:
+    placed_map = already_placed_map or {}
     lines: list[str] = []
     for m in materials:
-        ref = str(m.get("ref") or "")
+        ref = str(m.get("ref") or "").upper()
         mtype = _MATERIAL_TYPE_LABELS.get(str(m.get("material_type") or ""), str(m.get("material_type") or "素材"))
         name = str(m.get("name") or "").strip()
         parts = [f"[{ref}]（{mtype}）{name}"]
@@ -160,18 +169,44 @@ def format_materials(materials: Sequence[dict[str, Any]], *, is_anonymous: bool 
         if m.get("ocr_text"):
             parts.append("原文摘录：" + str(m["ocr_text"])[:450])
         images = m.get("image_meta") or []
-        if images and not is_anonymous:
+        placed_chapter = placed_map.get(ref, "")
+        if images and is_anonymous:
+            parts.append("【暗标提示】该素材含图片附件，暗标模式下严禁输出 [[图:...]]，且不得暴露企业身份信息")
+        elif images and placed_chapter:
+            parts.append(
+                f"【已在前序章节“{placed_chapter}”展示原图】本章严禁再次输出 [[图:{ref}]]，如需引用请用文字说明并写“详见{placed_chapter}”"
+            )
+        elif images and (allowed_figure_refs is None or ref in allowed_figure_refs):
             captions = [
                 str(img.get("name") or img.get("description") or "证明材料图片").strip()
                 for img in images
                 if isinstance(img, dict)
             ]
             parts.append(
-                f"可用图片 {len(images)} 张（{'、'.join(captions)}）；需要在正文中展示时，另起一行输出占位标记 [[图:{ref}]]"
+                f"【本章可插图】可用图片 {len(images)} 张（{'、'.join(captions)}）；在对应论述后另起一行输出 [[图:{ref}]]"
             )
-        elif images and is_anonymous:
-            parts.append("【暗标提示】该素材含图片附件，暗标模式下请勿在正文中暴露企业名称或身份信息")
+        elif images:
+            parts.append("【仅文字参考】本章无需重复插图，仅引用文字事实即可")
         lines.append("· " + " | ".join(parts))
+    return "\n".join(lines)
+
+
+def format_placeholders(placeholders: Sequence[dict[str, Any]]) -> str:
+    if not placeholders:
+        return ""
+    lines: list[str] = []
+    for p in placeholders:
+        pid = str(p.get("placeholder_id") or "").upper()
+        name = str(p.get("name") or "").strip()
+        if not pid or not name:
+            continue
+        mtype = _MATERIAL_TYPE_LABELS.get(str(p.get("material_type") or ""), "证明素材")
+        reason = str(p.get("reason") or "").strip()
+        entry = f"[{pid}]（待补{mtype}）{name}"
+        if reason:
+            entry += f" | 依据：{reason}"
+        entry += f" | 请在对应举证段落后另起一行输出 [[待补:{pid}]]"
+        lines.append("· " + entry)
     return "\n".join(lines)
 
 
@@ -282,21 +317,36 @@ def build_spec_planner_prompts(
 规划规则：
 1. 要点数量与目标字数匹配：有直接子章节时只写承上启下概述（给 2 个要点）；叶节点 300-600 字给 2-3 个要点，600-1200 字给 3-5 个要点，1200 字以上给 5-8 个要点。
 2. scoring_refs 只能从全量评分标准表中挑选与本章职责直接相关的 S# 编号；纯概述章或不相干的不要强行认领。
-3. search_intents 必须精准列出需要到向量库检索的查询（最多 4 条），每条包含：
-   - target: "materials"（查企业资质/业绩/模板）或 "clauses"（查招标书技术/商务条款）
-   - query: 语义化检索语句（包含关键专业术语、证书名称、行业场景等，不要只照抄空泛标题）
-   - material_type: 可选 "qualification" | "performance" | "template" | ""（仅 target="materials" 时有效）
+3. material_needs 仅当本章的招标要求、认领评分项或行文内容**确实需要具体企业资质证书、营业执照、财务审计报告、类似项目业绩合同/验收证明等真实证明素材**时才列出（最多 5 项）；纯概述章、纯技术架构/流程方案/售后管理方法论章节如不需要企业证明材料，必须返回空数组 []，切忌硬凑素材需求！每项包含：
+   - name: 具体素材名称（如“营业执照副本扫描件”“ISO27001 信息安全管理体系认证证书”“近三年 300 万元以上智慧政务软件开发业绩合同”）
+   - material_type: "qualification" | "performance" | "template" | ""
+   - reason: 需要该素材的简短依据（如“评分项 S2 要求提供有效 ISO27001 证书”）
+   - necessity: "required"（招标资格/评分明确要求或必交材料）或 "recommended"（建议举证增强说服力）
+   - need_image: true（通常需要附证明扫描件/截图）或 false（仅文字信息即可）
+   - query: 用于在企业素材向量库精准检索的语义查询语句
    - min_contract_amount: 可选数字（单位：元，仅评分项明确要求合同金额门槛时填）
+4. search_intents 列出需要到向量库检索招标条款的查询（target="clauses"，最多 3 条；也可补充额外素材检索），每条包含：
+   - target: "clauses" 或 "materials"
+   - query: 语义化检索语句（包含关键专业术语、证书名称、行业场景等，不要只照抄空泛标题）
    - importance: 可选 "critical" | "high" | ""（仅 target="clauses" 时有效）
-4. tables 规划本章建议输出的 Markdown 表格（最多 2 张），给出表题与列名；不需要时返回空数组。
-5. 若前序章节已有“已承诺口径”，本章规划必须与其保持一致（工期、人数、架构、SLA、质保期不冲突）。
-6. 严格只返回 JSON 对象，形如：
+5. tables 规划本章建议输出的 Markdown 表格（最多 2 张），给出表题与列名；不需要时返回空数组。
+6. 若前序章节已有“已承诺口径”，本章规划必须与其保持一致（工期、人数、架构、SLA、质保期不冲突）。
+7. 严格只返回 JSON 对象，形如：
 {{
   "points": [{{"title": "要点标题", "detail": "具体展开方向与要点说明", "evidence_refs": ["S1"]}}],
   "tables": [{{"title": "表题", "columns": ["列1", "列2"]}}],
   "scoring_refs": ["S1"],
+  "material_needs": [
+    {{
+      "name": "ISO27001 信息安全管理体系认证证书",
+      "material_type": "qualification",
+      "reason": "评分项 S1 要求提供有效期内的 ISO27001 认证证书",
+      "necessity": "required",
+      "need_image": true,
+      "query": "ISO27001 信息安全管理体系认证证书"
+    }}
+  ],
   "search_intents": [
-    {{"target": "materials", "query": "ISO27001 信息安全管理体系认证", "material_type": "qualification"}},
     {{"target": "clauses", "query": "项目实施周期 驻场运维 SLA 要求", "importance": "high"}}
   ]
 }}"""
@@ -313,6 +363,32 @@ def build_spec_planner_prompts(
             + "、".join(str(c) for c in children)
             + "\n（注意：本章包含独立子章节，只规划承上启下的概述内容，避免与子章节重复）"
         )
+    # 注入标书蓝图预规划规格（章节角色、预分配评分项、写作策略、所需素材预检）
+    bp_lines: list[str] = []
+    if outline_node.get("chapter_type"):
+        bp_lines.append(f"章节角色：{outline_node['chapter_type']}")
+    if outline_node.get("prebound_scoring_refs"):
+        bp_lines.append(
+            "蓝图已预分配评分项（必须全部纳入 scoring_refs，不得遗漏）："
+            + "、".join(str(x) for x in outline_node["prebound_scoring_refs"])
+        )
+    if float(outline_node.get("score_weight") or 0) > 0:
+        bp_lines.append(f"本章承载分值权重：{outline_node['score_weight']} 分")
+    if outline_node.get("writing_guidance"):
+        bp_lines.append(f"蓝图写作策略：{outline_node['writing_guidance']}")
+    if outline_node.get("format_template_text"):
+        bp_lines.append("原样格式模板：本章已挂载招标文件规定格式模板，写作时将严格按模板填空，无需强行扩写散文。")
+    pre_mats = outline_node.get("prebound_materials") or []
+    if pre_mats:
+        mat_desc = "；".join(
+            f"{m.get('name', '')}（类型:{m.get('material_type', '')}，{'必交' if m.get('mandatory', True) else '建议'}）"
+            for m in pre_mats[:5]
+            if isinstance(m, dict) and m.get("name")
+        )
+        if mat_desc:
+            bp_lines.append(f"蓝图预检所需素材（请优先纳入 material_needs）：{mat_desc}")
+    if bp_lines:
+        parts.append("【标书蓝图预规划规格】\n" + "\n".join(bp_lines))
     if all_titles:
         parts.append("【全篇大纲目录】\n" + "\n".join(all_titles[:60]))
     if global_context:
@@ -334,6 +410,54 @@ def build_spec_planner_prompts(
     return system, "\n\n".join(parts)
 
 
+def build_material_evaluator_prompts(
+    *,
+    chapter_title: str,
+    needs_with_candidates: Sequence[dict[str, Any]],
+) -> tuple[str, str]:
+    """轻量语义对齐判定：判断召回的候选企业素材是否真正满足对应素材需求，严防张冠李戴。"""
+    system = f"""{BID_WRITING_SAFETY_PREFIX}
+
+你是严格的投标素材匹配审核专家。你的唯一任务是逐条判断：候选企业素材是否真正满足本章的对应素材需求。
+
+判定铁律：
+1. 严禁张冠李戴：例如需求要“ISO27001 信息安全认证”，候选只有“营业执照”或“ISO9001”，必须判为未匹配（matched_material_key 置空 ""）！
+2. 业绩类需求要核对行业/内容相关性与金额门槛：完全不相关行业的业绩或明显不达标金额，判为未匹配。
+3. 若候选素材确实对口，返回最匹配的单个或多个 candidate key（格式为 "material_type:material_id"，如 "qualification:12"）。
+4. 严格只返回 JSON：
+{{
+  "matches": [
+    {{
+      "need_id": "N1",
+      "matched_keys": ["qualification:12"],
+      "reason": "简短判定依据（不超过 40 字）"
+    }}
+  ]
+}}"""
+
+    blocks: list[str] = [f"【当前章节】{chapter_title}"]
+    for item in needs_with_candidates:
+        cands = item.get("candidates") or []
+        cand_lines = []
+        for c in cands[:5]:
+            key = f"{c.get('material_type', '')}:{c.get('material_id', 0)}"
+            amt = f"，合同额:{c['contract_amount']}元" if c.get("contract_amount") is not None else ""
+            vto = f"，有效期至:{c['valid_to']}" if c.get("valid_to") else ""
+            desc = str(c.get("description") or "")[:120]
+            ocr = str(c.get("ocr_text") or "")[:160]
+            cand_lines.append(
+                f"  - key={key} | 名称：{c.get('name', '')}{amt}{vto}"
+                f"{(' | 描述：' + desc) if desc else ''}"
+                f"{(' | 摘录：' + ocr) if ocr else ''}"
+            )
+        blocks.append(
+            f"需求 [{item.get('need_id', '')}]：{item.get('name', '')}（类型：{item.get('material_type') or '不限'}，依据：{item.get('reason', '')}）\n"
+            + ("候选素材：\n" + "\n".join(cand_lines) if cand_lines else "候选素材：无")
+        )
+    blocks.append("请严格判定每条需求的真实匹配结果并输出 JSON：")
+    return system, "\n\n".join(blocks)
+
+
 def build_writer_prompts(
     *,
     outline_node: dict[str, Any],
@@ -353,6 +477,9 @@ def build_writer_prompts(
     revision_count: int,
     previous_draft: str,
     critic_issues: Sequence[CriticIssue],
+    already_placed_map: Optional[dict[str, str]] = None,
+    allowed_figure_refs: Optional[set[str]] = None,
+    placeholders: Sequence[dict[str, Any]] = (),
 ) -> tuple[str, str]:
     children = outline_node.get("children") or []
     target_words = int(outline_node.get("target_words") or 600)
@@ -379,7 +506,7 @@ def build_writer_prompts(
         """输出格式要求：
 1. 只输出该章节的正文内容，不要重复输出当前章节标题本身，不要输出任何前言、解释或结语。
 2. 用 ## / ### 作为正文小标题，用 - 作为项目符号，用 Markdown 管道表格 | 呈现表格；段落之间空一行。
-3. 需要插入素材图片时，在相应论述后另起一行输出 [[图:M1]]；需要评分对照或业绩汇总表时，可另起一行输出 [[表:评分]] 或 [[表:业绩]]。""",
+3. 仅在素材明确标注“本章可插图”时，在对应论述后另起一行输出 [[图:M1]]；对标注“已在前序章节展示原图”的素材，严禁再次输出 [[图:Mx]]；若存在“待补素材占位清单”，必须在对应举证处另起一行输出 [[待补:P1]]；需要评分对照或业绩汇总表时，可另起一行输出 [[表:评分]] 或 [[表:业绩]]。""",
     ]
     if children:
         system_parts.append("本章包含独立子章节；这里只撰写承上启下的章节概述，不要展开子章节的具体细节。")
@@ -400,9 +527,22 @@ def build_writer_prompts(
         parts.append(global_context)
 
     ch_lines = [f"【章节标题】{outline_node.get('title', '')}"]
+    if outline_node.get("chapter_type"):
+        ch_lines.append(f"【章节角色】{outline_node['chapter_type']}")
     if children:
         ch_lines.append("【直接子章节】" + "、".join(str(c) for c in children))
+    if outline_node.get("writing_guidance"):
+        ch_lines.append(f"【标书蓝图写作指导】{outline_node['writing_guidance']}")
     parts.append("\n".join(ch_lines))
+
+    fmt_tpl = str(outline_node.get("format_template_text") or "").strip()
+    if fmt_tpl:
+        parts.append(
+            "【招标文件规定原样格式模板（必须严格遵循）】\n"
+            "请严格保留以下招标文件规定的函件/表格格式骨架与栏位顺序，用“招标关键事实”和“企业素材卡片”中的真实数据逐项填入；"
+            "上下文未提供的签署人、日期、印章或报价空白栏位请标注“（待填）”或“（盖章）”，切勿改成散文段落：\n"
+            + fmt_tpl[:3000]
+        )
 
     ev_blocks: list[str] = []
     clauses_txt = format_clauses(clauses)
@@ -414,9 +554,17 @@ def build_writer_prompts(
     scoring_txt = format_scoring_rows(selected_scoring)
     if scoring_txt:
         ev_blocks.append("【本章对应评分标准】\n" + scoring_txt)
-    mats_txt = format_materials(materials, is_anonymous=is_anonymous)
+    mats_txt = format_materials(
+        materials,
+        is_anonymous=is_anonymous,
+        already_placed_map=already_placed_map,
+        allowed_figure_refs=allowed_figure_refs,
+    )
     if mats_txt:
         ev_blocks.append("【企业素材卡片】\n" + mats_txt)
+    ph_txt = format_placeholders(placeholders)
+    if ph_txt:
+        ev_blocks.append("【待补素材占位清单（用户已确认预留占位，严禁编造具体数据，必须在对应处输出 [[待补:Px]]）】\n" + ph_txt)
     if ev_blocks:
         parts.append("【章节证据包】\n" + "\n\n".join(ev_blocks))
 

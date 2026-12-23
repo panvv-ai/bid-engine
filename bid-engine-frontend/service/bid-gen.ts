@@ -346,6 +346,36 @@ export type SpecApprovalMaterial = {
   contract_amount?: number | null;
   has_images?: boolean;
   image_count?: number;
+  already_placed_in?: string;
+};
+
+export type MissingMaterialCandidate = {
+  material_id: number;
+  material_type: string;
+  name: string;
+  valid_to?: string | null;
+  contract_amount?: number | null;
+  has_images?: boolean;
+};
+
+export type MissingMaterialGap = {
+  need_id: string;
+  need_key: string;
+  name: string;
+  material_type: string;
+  reason?: string;
+  necessity?: "required" | "recommended";
+  need_image?: boolean;
+  suggested_candidates?: MissingMaterialCandidate[];
+};
+
+export type AlreadyPlacedMaterial = {
+  ref: string;
+  material_key: string;
+  material_type: string;
+  material_id: number;
+  name: string;
+  placed_in_chapter: string;
 };
 
 export type SpecApprovalScoringRow = {
@@ -356,10 +386,12 @@ export type SpecApprovalScoringRow = {
 };
 
 export type SpecApprovalEvent = {
+  interruptType?: "material_gap" | "spec_approval" | "spec_and_material_gap";
   taskId: number;
   outlineId: number;
   title: string;
   threadId: string;
+  recheckCount?: number;
   spec: {
     target_words?: number;
     points: SpecApprovalPoint[];
@@ -367,6 +399,8 @@ export type SpecApprovalEvent = {
     scoring_refs?: string[];
   };
   materials: SpecApprovalMaterial[];
+  missingMaterials?: MissingMaterialGap[];
+  alreadyPlacedMaterials?: AlreadyPlacedMaterial[];
   scoringRows?: SpecApprovalScoringRow[];
 };
 
@@ -375,15 +409,30 @@ export type SpecApprovalMaterialSelector = {
   materialId: number;
 };
 
+export type GapResolutionItem = {
+  needId: string;
+  needKey: string;
+  name?: string;
+  reason?: string;
+  necessity?: string;
+  action: "bind_material" | "placeholder";
+  materialType?: string;
+  materialId?: number;
+  forcePlaceImage?: boolean;
+};
+
 export type ResumeGenerationSpecReq = {
   projectId: number;
   taskId: number;
   outlineId: number;
   threadId?: string;
+  action?: "resolve" | "recheck_materials";
   approved?: boolean;
   points?: SpecApprovalPoint[];
   selectedMaterialIds?: number[];
   selectedMaterials?: SpecApprovalMaterialSelector[];
+  gapResolutions?: GapResolutionItem[];
+  autoPlaceholderAll?: boolean;
   extraInstruction?: string;
 };
 
@@ -552,6 +601,144 @@ export async function resumeGenerationSpec(
   }
   if (!res.ok || payload?.code !== 200) {
     throw new Error(payload?.msg || `提交确认失败（${res.status}）`);
+  }
+}
+
+export type QuickUploadedImage = {
+  id: number;
+  name: string;
+  objectKey: string;
+  url: string;
+};
+
+export type QuickUploadMaterialResult = {
+  id: number;
+  materialType: "qualification" | "performance";
+  name: string;
+  images: QuickUploadedImage[];
+};
+
+function encodeObjectKeyPath(objectKey: string): string {
+  return String(objectKey || "")
+    .split("/")
+    .map((s) => encodeURIComponent(s))
+    .join("/");
+}
+
+/**
+ * 现场快速补传素材（资质/业绩），携带 sync_index=true 同步写入向量索引立即可用。
+ */
+export async function quickUploadMaterial(params: {
+  materialType: "qualification" | "performance";
+  name: string;
+  description?: string;
+  files: File[];
+}): Promise<QuickUploadMaterialResult> {
+  const fd = new FormData();
+  fd.append("name", params.name.trim());
+  if (params.description?.trim()) {
+    fd.append("description", params.description.trim());
+  }
+  fd.append("sync_index", "true");
+  for (const file of params.files) {
+    fd.append("files", file);
+  }
+  const endpoint =
+    params.materialType === "performance"
+      ? "/api/material/performance/add"
+      : "/api/material/qualification/add";
+  const res = await fetch(endpoint, {
+    method: "POST",
+    body: fd,
+    credentials: "include",
+  });
+  let payload: any = null;
+  try {
+    payload = await res.json();
+  } catch {
+    throw new Error("上传素材失败，服务器返回格式异常");
+  }
+  if (!res.ok || payload?.code !== 200 || !payload?.data?.id) {
+    throw new Error(payload?.msg || `上传素材失败（${res.status}）`);
+  }
+  const rawImages = Array.isArray(payload.data.images) ? payload.data.images : [];
+  return {
+    id: Number(payload.data.id),
+    materialType: params.materialType,
+    name: String(payload.data.name || params.name.trim()),
+    images: rawImages
+      .filter((im: any) => Boolean(im?.object_key))
+      .map((im: any) => ({
+        id: Number(im.id || 0),
+        name: String(im.name || params.name.trim()),
+        objectKey: String(im.object_key),
+        url: `/api/material/file/download/${encodeObjectKeyPath(String(im.object_key))}`,
+      })),
+  };
+}
+
+export type LibraryMaterialOption = {
+  id: number;
+  materialType: "qualification" | "performance";
+  name: string;
+  description?: string;
+};
+
+/** 检索当前用户的企业资质/业绩列表（供暂停选库与编辑器占位替换使用）。 */
+export async function searchLibraryMaterials(
+  materialType: "qualification" | "performance",
+  keyword = "",
+): Promise<LibraryMaterialOption[]> {
+  const qs = new URLSearchParams({ pageNum: "1", pageSize: "20" });
+  if (keyword.trim()) qs.set("keyword", keyword.trim());
+  const url =
+    materialType === "performance"
+      ? `/api/material/performance/list?${qs.toString()}`
+      : `/api/material/qualification/list?${qs.toString()}`;
+  const res = await fetch(url, { method: "GET", credentials: "include" });
+  if (!res.ok) return [];
+  try {
+    const payload = await res.json();
+    const list = payload?.data?.list;
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((item: any) => Number(item?.id) > 0)
+      .map((item: any) => ({
+        id: Number(item.id),
+        materialType,
+        name: String(item.name || ""),
+        description: String(item.description || ""),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/** 读取指定素材的图片附件列表（用于编辑器内一键把占位块替换为真实图片）。 */
+export async function fetchLibraryMaterialImages(
+  materialType: "qualification" | "performance",
+  materialId: number,
+): Promise<QuickUploadedImage[]> {
+  const url =
+    materialType === "performance"
+      ? `/api/material/performance/${materialId}`
+      : `/api/material/qualification/${materialId}`;
+  const res = await fetch(url, { method: "GET", credentials: "include" });
+  if (!res.ok) return [];
+  try {
+    const payload = await res.json();
+    const imgs = payload?.data?.image_files;
+    if (!Array.isArray(imgs)) return [];
+    return imgs
+      .filter((im: any) => Boolean(im?.object_key))
+      .map((im: any) => ({
+        id: Number(im.id || 0),
+        name: String(im.name || ""),
+        objectKey: String(im.object_key),
+        url: `/api/material/file/download/${encodeObjectKeyPath(String(im.object_key))}`,
+      }));
+  } catch {
+    return [];
   }
 }
 

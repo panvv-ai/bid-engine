@@ -136,6 +136,36 @@ export type BlueprintStatus =
   | "failed"
   | "invalidated";
 
+export interface V3BlueprintScoringRef {
+  score_id: string;
+  item: string;
+  score: string;
+  score_numeric: number;
+  criteria_excerpt: string;
+}
+
+export interface V3BlueprintRequiredMaterial {
+  need_id: string;
+  name: string;
+  material_type: "qualification" | "performance" | "template" | "other";
+  description: string;
+  mandatory: boolean;
+  query: string;
+  readiness: "ready" | "missing" | "unchecked";
+  matched_material_ids: number[];
+  matched_names: string[];
+}
+
+export interface V3BlueprintNodeSpec {
+  chapter_type: string;
+  scoring_refs: V3BlueprintScoringRef[];
+  score_weight: number;
+  required_materials: V3BlueprintRequiredMaterial[];
+  format_template_text: string;
+  writing_guidance: string;
+  suggested_words: number;
+}
+
 export interface V3BlueprintNode {
   id: number;
   project_id: number;
@@ -158,21 +188,85 @@ export interface V3BlueprintNode {
   is_user_added: boolean;
   is_ai_suggested: boolean;
   is_locked: boolean;
+  spec?: V3BlueprintNodeSpec;
+}
+
+export interface V3BlueprintTraceItem {
+  step_key: string;
+  node: string;
+  tool_name?: string;
+  title: string;
+  status: string;
+  progress?: number;
+  detail?: Record<string, unknown>;
+  updated_at?: number;
+}
+
+export interface V3BlueprintScoringMatrixItem {
+  score_id: string;
+  item: string;
+  score: string;
+  score_numeric: number;
+  covered: boolean;
+  node_keys: string[];
+  node_titles: string[];
+}
+
+export interface V3BlueprintMissingMaterial {
+  name: string;
+  material_type: string;
+  mandatory: boolean;
+  node_key: string;
+  node_title: string;
+}
+
+export interface V3BlueprintCoverageReport {
+  scoring_total: number;
+  scoring_covered: number;
+  scoring_coverage_pct: number;
+  uncovered_scoring_items: string[];
+  scoring_matrix: V3BlueprintScoringMatrixItem[];
+  mandatory_total: number;
+  mandatory_covered: number;
+  uncovered_mandatory_items: string[];
+  format_templates_extracted: number;
+  materials_total: number;
+  materials_ready: number;
+  materials_missing: number;
+  missing_materials_summary: V3BlueprintMissingMaterial[];
+}
+
+export interface V3AssociatedBidSummary {
+  bid_project_id: number;
+  generation_id: number;
+  version: number;
+  created_at: string;
 }
 
 export interface V3BlueprintData {
   status: BlueprintStatus;
   generation: null | {
     id: number;
+    version?: number;
     status: BlueprintStatus;
+    thread_id?: string;
+    engine_version?: string;
+    model?: string;
     node_count: number;
     warning_count: number;
     last_error: string;
     associated_bid_project_id: number;
+    started_at?: string | null;
+    completed_at?: string | null;
     created_at: string;
     updated_at: string;
   };
   nodes: V3BlueprintNode[];
+  coverage_report?: V3BlueprintCoverageReport | null;
+  traces?: V3BlueprintTraceItem[];
+  progress?: number;
+  langfuse_trace_url?: string;
+  associated_bid_projects?: V3AssociatedBidSummary[];
 }
 
 export const useAnalysisProjects = () => {

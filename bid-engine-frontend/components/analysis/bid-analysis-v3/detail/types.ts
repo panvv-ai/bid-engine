@@ -186,6 +186,7 @@ export type BlueprintPanelProps = {
   data: V3BlueprintData | null;
   loading: boolean;
   loadError: string;
+  sourceOpen?: boolean;
   mutate: (config: any) => Promise<any>;
   mutating: boolean;
   reload: () => Promise<void>;

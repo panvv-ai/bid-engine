@@ -94,16 +94,32 @@ type BidGenMaterialSelector struct {
 	MaterialID   int64  `json:"materialId"`
 }
 
-// BidGenResumeSpecReq 恢复单章 spec_gate 人工确认请求
+// BidGenGapResolution 单项缺失素材的人工处置决策（补传绑定 / 从库选定 / 预留占位）
+type BidGenGapResolution struct {
+	NeedID          string `json:"needId"`
+	NeedKey         string `json:"needKey"`
+	Name            string `json:"name,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+	Necessity       string `json:"necessity,omitempty"`
+	Action          string `json:"action"` // bind_material | placeholder
+	MaterialType    string `json:"materialType,omitempty"`
+	MaterialID      int64  `json:"materialId,omitempty"`
+	ForcePlaceImage bool   `json:"forcePlaceImage,omitempty"`
+}
+
+// BidGenResumeSpecReq 恢复单章 spec_gate / 缺素材暂停的人工确认请求
 type BidGenResumeSpecReq struct {
 	ProjectID           int64                    `json:"projectId" binding:"required"`
 	TaskID              int64                    `json:"taskId" binding:"required"`
 	OutlineID           int64                    `json:"outlineId" binding:"required"`
 	ThreadID            string                   `json:"threadId,omitempty"`
+	Action              string                   `json:"action,omitempty"` // resolve（默认）| recheck_materials
 	Approved            *bool                    `json:"approved,omitempty"`
 	Points              []map[string]any         `json:"points,omitempty"`
 	SelectedMaterialIDs []int64                  `json:"selectedMaterialIds,omitempty"`
 	SelectedMaterials   []BidGenMaterialSelector `json:"selectedMaterials,omitempty"`
+	GapResolutions      []BidGenGapResolution    `json:"gapResolutions,omitempty"`
+	AutoPlaceholderAll  bool                     `json:"autoPlaceholderAll,omitempty"`
 	ExtraInstruction    string                   `json:"extraInstruction,omitempty"`
 }
 

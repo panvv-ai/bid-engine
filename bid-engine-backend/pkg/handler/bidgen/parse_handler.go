@@ -170,8 +170,12 @@ func (s *svcImpl) blueprintToOutline(ctx context.Context, genProj *model.BidGenP
 
 	// 蓝图后处理：按树序重排章节序号（幂等，兼容存量旧蓝图），返回父先于子的树序列表
 	ordered := normalizeBlueprintTitles(blueprintNodes)
+	specByNodeID, _ := s.analysisSvc.BlueprintNodeSpecs(ctx, ordered[0].BlueprintGenerationID)
 
 	return s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("project_id=?", genProj.ID).Delete(&model.BidGenOutlineSpec{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("project_id=?", genProj.ID).Delete(&model.BidGenOutline{}).Error; err != nil {
 			return err
 		}
@@ -192,6 +196,22 @@ func (s *svcImpl) blueprintToOutline(ctx context.Context, genProj *model.BidGenP
 			}
 			idMap[bn.ID] = node.ID
 			outlineNodes = append(outlineNodes, node)
+			if sp := specByNodeID[bn.ID]; sp != nil {
+				if err := tx.Create(&model.BidGenOutlineSpec{
+					OutlineID:             node.ID,
+					ProjectID:             genProj.ID,
+					ChapterType:           sp.ChapterType,
+					ScoringRefsJSON:       sp.ScoringRefsJSON,
+					ScoreWeight:           sp.ScoreWeight,
+					RequiredMaterialsJSON: sp.RequiredMaterialsJSON,
+					FormatTemplateText:    sp.FormatTemplateText,
+					WritingGuidance:       sp.WritingGuidance,
+					SuggestedWords:        sp.SuggestedWords,
+					TenderBlockRefsJSON:   sp.TenderBlockRefsJSON,
+				}).Error; err != nil {
+					return fmt.Errorf("复制大纲富规格失败: %w", err)
+				}
+			}
 		}
 		docJSON, err := buildDocFromOutline(outlineNodes)
 		if err != nil {

@@ -622,15 +622,36 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 					})
 				}
 			}
+			agentGaps := make([]agentclient.BidGenGapResolutionInput, 0, len(resumeData.GapResolutions))
+			for _, g := range resumeData.GapResolutions {
+				agentGaps = append(agentGaps, agentclient.BidGenGapResolutionInput{
+					NeedID:          g.NeedID,
+					NeedKey:         g.NeedKey,
+					Name:            g.Name,
+					Reason:          g.Reason,
+					Necessity:       g.Necessity,
+					Action:          g.Action,
+					MaterialType:    g.MaterialType,
+					MaterialID:      g.MaterialID,
+					ForcePlaceImage: g.ForcePlaceImage,
+				})
+			}
+			resumeAction := resumeData.Action
+			if resumeAction == "" {
+				resumeAction = "resolve"
+			}
 			req := agentclient.BidGenResumeRequest{
 				ProjectID:              proj.ID,
 				TaskID:                 task.ID,
 				OutlineID:              resumeData.OutlineID,
 				ThreadID:               resumeData.ThreadID,
+				Action:                 resumeAction,
 				Approved:               resumeData.Approved,
 				Points:                 resumeData.Points,
 				SelectedMaterialIDs:    resumeData.SelectedMaterialIDs,
 				SelectedMaterials:      agentMats,
+				GapResolutions:         agentGaps,
+				AutoPlaceholderAll:     resumeData.AutoPlaceholderAll,
 				ExtraInstruction:       resumeData.ExtraInstruction,
 				WriterLLMConfig:        writerCfg,
 				PlannerCriticLLMConfig: plannerCfg,
@@ -670,6 +691,15 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 			})
 		}
 
+		// 一次性加载本项目大纲富规格表（无 N+1），把蓝图沉淀的章节角色、预绑评分项、原样格式模板、写作要点与素材需求无损传入写标引擎
+		specByOutlineID := map[int64]*model.BidGenOutlineSpec{}
+		var outlineSpecs []*model.BidGenOutlineSpec
+		if err := s.repo.DB().WithContext(ctx).Where("project_id=?", proj.ID).Find(&outlineSpecs).Error; err == nil {
+			for _, sp := range outlineSpecs {
+				specByOutlineID[sp.OutlineID] = sp
+			}
+		}
+
 		agentTargets := make([]agentclient.BidGenOutlineNodeInput, 0, len(targets))
 		for _, node := range targets {
 			content := contentByOutline[node.ID]
@@ -702,16 +732,63 @@ func (s *svcImpl) executeGenerationTask(ctx context.Context, task *model.BidGenT
 			if children == nil {
 				children = make([]string, 0)
 			}
+
+			var (
+				chapterType        string
+				preboundScoring    []string
+				scoreWeight        float64
+				formatTemplateText string
+				writingGuidance    string
+				preboundMaterials  []map[string]any
+			)
+			if sp := specByOutlineID[node.ID]; sp != nil {
+				chapterType = sp.ChapterType
+				scoreWeight = sp.ScoreWeight
+				formatTemplateText = sp.FormatTemplateText
+				writingGuidance = sp.WritingGuidance
+				if strings.TrimSpace(sp.ScoringRefsJSON) != "" {
+					var srefs []agentclient.BlueprintScoringRef
+					if json.Unmarshal([]byte(sp.ScoringRefsJSON), &srefs) == nil {
+						for _, sr := range srefs {
+							if strings.TrimSpace(sr.ScoreID) != "" {
+								preboundScoring = append(preboundScoring, strings.TrimSpace(sr.ScoreID))
+							}
+						}
+					}
+				}
+				if strings.TrimSpace(sp.RequiredMaterialsJSON) != "" {
+					_ = json.Unmarshal([]byte(sp.RequiredMaterialsJSON), &preboundMaterials)
+				}
+				if sp.SuggestedWords > 0 && len(children) == 0 {
+					scaled := float64(sp.SuggestedWords)
+					switch task.LengthTier {
+					case LengthConcise:
+						scaled *= 0.72
+					case LengthDetailed:
+						scaled *= 1.35
+					}
+					if int(scaled) >= minChapterWords {
+						tw = int(scaled)
+					}
+				}
+			}
+
 			agentTargets = append(agentTargets, agentclient.BidGenOutlineNodeInput{
-				ID:              node.ID,
-				ParentID:        node.ParentID,
-				Level:           node.Level,
-				Title:           node.Title,
-				TargetWords:     tw,
-				Children:        children,
-				ClauseIDs:       clauseIDs,
-				ExistingContent: existingText,
-				IsRequiredFile:  node.IsRequiredFile,
+				ID:                  node.ID,
+				ParentID:            node.ParentID,
+				Level:               node.Level,
+				Title:               node.Title,
+				TargetWords:         tw,
+				Children:            children,
+				ClauseIDs:           clauseIDs,
+				ExistingContent:     existingText,
+				IsRequiredFile:      node.IsRequiredFile,
+				ChapterType:         chapterType,
+				PreboundScoringRefs: preboundScoring,
+				ScoreWeight:         scoreWeight,
+				FormatTemplateText:  formatTemplateText,
+				WritingGuidance:     writingGuidance,
+				PreboundMaterials:   preboundMaterials,
 			})
 		}
 

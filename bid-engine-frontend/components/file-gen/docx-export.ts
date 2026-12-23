@@ -2,6 +2,7 @@
 // 正文模型只存正文（见 design.md：导出时装配，编辑器不做 Word 排版）。
 import {
   AlignmentType,
+  BorderStyle,
   Footer,
   Header,
   LineRuleType,
@@ -9,6 +10,7 @@ import {
   PageNumber,
   Paragraph,
   SectionType,
+  ShadingType,
   TableOfContents,
   TextRun,
 } from "docx";
@@ -455,6 +457,8 @@ export async function buildBidDocxBlob(options: {
 
   const marks = {
     ...defaultMarks,
+    // TipTap StarterKit 使用 camelCase 标记名（strike），而 prosemirror-docx 默认仅注册了 strikethrough
+    strike: defaultMarks.strikethrough,
     textStyle(state: any, node: any, mark: any) {
       const options: Record<string, unknown> = {};
       const color = toHexColor(mark.attrs?.color);
@@ -472,6 +476,19 @@ export async function buildBidDocxBlob(options: {
   const baseHeading = defaultAsyncNodes.heading;
   const paragraphs: Record<string, any> = {
     ...defaultAsyncNodes,
+    // TipTap v3 / StarterKit 节点采用 camelCase，补充映射到 prosemirror-docx 的 snake_case 序列化器
+    bulletList: defaultAsyncNodes.bullet_list,
+    orderedList: defaultAsyncNodes.ordered_list,
+    listItem: defaultAsyncNodes.list_item,
+    hardBreak: defaultAsyncNodes.hard_break,
+    horizontalRule: defaultAsyncNodes.horizontal_rule,
+    async blockquote(state: any, node: any) {
+      await state.renderContent(node, { style: "IntenseQuote" });
+    },
+    async codeBlock(state: any, node: any) {
+      await state.renderContent(node);
+      state.closeBlock(node);
+    },
     paragraph(state: any, node: any, parent: any, index: number) {
       const text = String(node.textContent || "").trim();
       if (CAPTION_PATTERN.test(text)) {
@@ -495,6 +512,50 @@ export async function buildBidDocxBlob(options: {
         options.contentWidthPx,
       );
       await state.image(src, percent, "center");
+      state.closeBlock(node);
+    },
+    // 待补素材占位块：保留醒目的红字灰框提示，方便用户在 Word 中手动补图并删除
+    materialPlaceholder(state: any, node: any) {
+      const name = String(node.attrs?.name || "证明材料").trim();
+      const reason = String(node.attrs?.reason || "").trim();
+      const detailText = reason
+        ? `依据：${reason}（请在 Word 中此处插入对应扫描件/截图后删除本提示框）`
+        : "请在 Word 中此处插入对应证明材料图片或扫描件，完成后删除本提示框";
+
+      const boxBorder = {
+        style: BorderStyle.SINGLE,
+        size: 12,
+        color: "C53030",
+        space: 6,
+      };
+      state.addParagraphOptions({
+        alignment: AlignmentType.CENTER,
+        indent: { firstLine: 0 },
+        spacing: { before: 160, after: 160, line: 340, lineRule: LineRuleType.AUTO },
+        shading: {
+          type: ShadingType.CLEAR,
+          color: "auto",
+          fill: "F3F4F6",
+        },
+        border: {
+          top: boxBorder,
+          bottom: boxBorder,
+          left: boxBorder,
+          right: boxBorder,
+        },
+      });
+      state.text(`【待补素材占位 · ${name}】`, {
+        bold: true,
+        color: "C53030",
+        size: 24,
+        font: { ascii: FONT_HEI, eastAsia: FONT_HEI, hAnsi: FONT_HEI },
+      });
+      state.addRunOptions({ break: 1 });
+      state.text(detailText, {
+        color: "9B2C2C",
+        size: 20,
+        font: { ascii: FONT_SONG, eastAsia: FONT_SONG, hAnsi: FONT_SONG },
+      });
       state.closeBlock(node);
     },
   };

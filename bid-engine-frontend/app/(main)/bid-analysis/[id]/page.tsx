@@ -957,6 +957,7 @@ export default function AnalysisVerificationPage() {
                 data={blueprintData}
                 loading={blueprintLoading}
                 loadError={blueprintLoadError}
+                sourceOpen={pdfOpen}
                 mutate={blueprintMutate}
                 mutating={blueprintMutating}
                 reload={() => loadBlueprint(true)}

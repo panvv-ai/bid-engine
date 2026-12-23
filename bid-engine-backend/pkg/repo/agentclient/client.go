@@ -146,6 +146,9 @@ type Client interface {
 	ResumeBidGenStream(ctx context.Context, companyID, userID int64, req BidGenResumeRequest, onEvent func(SSEEvent) error) error
 	DeleteBidGenProjectState(ctx context.Context, companyID, userID, projectID int64) error
 	RunTenderInsightStream(ctx context.Context, companyID, userID int64, req TenderInsightRunRequest, onEvent func(SSEEvent) error) error
+	RunBlueprintGenerateStream(ctx context.Context, companyID, userID int64, req BlueprintGenerateRequest, onEvent func(SSEEvent) error) error
+	RunBlueprintRefineStream(ctx context.Context, companyID, userID int64, req BlueprintRefineRequest, onEvent func(SSEEvent) error) error
+	UndoBlueprintRefine(ctx context.Context, companyID, userID int64, req BlueprintUndoRequest) (*BlueprintResultResponse, error)
 	PostSSE(ctx context.Context, path string, companyID, userID int64, payload any, onEvent func(SSEEvent) error) error
 }
 

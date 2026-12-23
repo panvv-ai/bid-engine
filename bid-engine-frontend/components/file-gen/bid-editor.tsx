@@ -84,6 +84,15 @@ import {
   sanitizePMDoc,
 } from "./pm-json";
 import { BidTextAlign, type BidTextAlignValue } from "./extensions/bid-text-align";
+import {
+  MaterialPlaceholder,
+  type MaterialPlaceholderAttrs,
+} from "./extensions/material-placeholder";
+
+export type PlaceholderDocItem = {
+  pos: number;
+  attrs: MaterialPlaceholderAttrs;
+};
 
 export type BidEditorHandle = {
   replaceChapter: (outlineId: number, contentNodes: any[]) => boolean;
@@ -114,6 +123,13 @@ export type BidEditorHandle = {
   ) => void;
   resetOutlineBaseline: () => void;
   getHeadingSnapshot: () => HeadingSnap[] | null;
+  listPlaceholders: () => PlaceholderDocItem[];
+  scrollToPlaceholder: (index: number) => boolean;
+  replacePlaceholderWithImages: (
+    pos: number,
+    images: { url: string; name?: string }[],
+    fallbackCaption?: string,
+  ) => boolean;
 };
 
 export type RewriteStreamHandlers = {
@@ -145,6 +161,10 @@ type Props = {
   ) => void;
   // AI 重写选中片段：由页面注入（封装 service streamRewrite，自带 projectId）
   rewriteStream?: RewriteStreamFn;
+  // 点击“待补素材占位块”上的替换按钮时由页面唤起补传/选库弹窗
+  onReplacePlaceholder?: (pos: number, attrs: MaterialPlaceholderAttrs) => void;
+  // 编辑器内待补素材占位数量变化回调
+  onPlaceholderCountChange?: (count: number) => void;
 };
 
 type RewriteSession = {
@@ -513,7 +533,13 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
       h,
       onOutlineSync,
       rewriteStream,
+      onReplacePlaceholder,
+      onPlaceholderCountChange,
     } = props;
+    const onReplacePlaceholderRef = useRef(onReplacePlaceholder);
+    onReplacePlaceholderRef.current = onReplacePlaceholder;
+    const onPlaceholderCountChangeRef = useRef(onPlaceholderCountChange);
+    onPlaceholderCountChangeRef.current = onPlaceholderCountChange;
     const [headingValue, setHeadingValue] = useState("0");
     const [tableOpen, setTableOpen] = useState(false);
     const [textColorOpen, setTextColorOpen] = useState(false);
@@ -559,6 +585,11 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
         Color,
         BackgroundColor,
         BidTextAlign,
+        MaterialPlaceholder.configure({
+          onReplacePlaceholder: (pos, attrs) => {
+            onReplacePlaceholderRef.current?.(pos, attrs);
+          },
+        }),
         // 图片：允许 base64（本地插图即 data URL）；四角拖拽等比缩放
         Image.configure({
           allowBase64: true,
@@ -1251,7 +1282,89 @@ const BidEditor = forwardRef<BidEditorHandle, Props>(
         }
       },
       getHeadingSnapshot: () => (editor ? collectHeadings(editor) : null),
+      listPlaceholders: () => {
+        if (!editor) return [];
+        const items: PlaceholderDocItem[] = [];
+        editor.state.doc.descendants((node: any, pos: number) => {
+          if (node.type?.name === "materialPlaceholder") {
+            items.push({ pos, attrs: node.attrs as MaterialPlaceholderAttrs });
+          }
+          return true;
+        });
+        return items;
+      },
+      scrollToPlaceholder: (index: number) => {
+        if (!editor) return false;
+        const items: PlaceholderDocItem[] = [];
+        editor.state.doc.descendants((node: any, pos: number) => {
+          if (node.type?.name === "materialPlaceholder") {
+            items.push({ pos, attrs: node.attrs as MaterialPlaceholderAttrs });
+          }
+          return true;
+        });
+        if (items.length === 0) return false;
+        const target = items[index % items.length];
+        try {
+          const dom = editor.view.nodeDOM(target.pos) as HTMLElement | null;
+          if (dom && typeof dom.scrollIntoView === "function") {
+            dom.scrollIntoView({ behavior: "smooth", block: "center" });
+            return true;
+          }
+        } catch {
+          // ignore
+        }
+        return false;
+      },
+      replacePlaceholderWithImages: (
+        pos: number,
+        images: { url: string; name?: string }[],
+        fallbackCaption?: string,
+      ) => {
+        if (!editor || !images || images.length === 0) return false;
+        const nodeAtPos = editor.state.doc.nodeAt(pos);
+        if (!nodeAtPos || nodeAtPos.type.name !== "materialPlaceholder") {
+          return false;
+        }
+        const replacementNodes: any[] = [];
+        for (const img of images) {
+          if (!img.url) continue;
+          const caption = (img.name || fallbackCaption || "证明材料图片").trim();
+          replacementNodes.push({
+            type: "image",
+            attrs: { src: img.url, alt: caption },
+          });
+          replacementNodes.push({
+            type: "paragraph",
+            attrs: { textAlign: "center" },
+            content: [{ type: "text", text: caption }],
+          });
+        }
+        if (replacementNodes.length === 0) return false;
+        return editor
+          .chain()
+          .focus()
+          .insertContentAt({ from: pos, to: pos + nodeAtPos.nodeSize }, replacementNodes)
+          .run();
+      },
     }));
+
+    // 实时统计文档中的待补素材占位数量，驱动顶栏提醒角标
+    useEffect(() => {
+      if (!editor) return;
+      const emitCount = () => {
+        let count = 0;
+        editor.state.doc.descendants((node: any) => {
+          if (node.type?.name === "materialPlaceholder") count += 1;
+          return true;
+        });
+        onPlaceholderCountChangeRef.current?.(count);
+      };
+      emitCount();
+      editor.on("update", emitCount);
+      return () => {
+        editor.off("update", emitCount);
+      };
+    }, [editor]);
 
     const onUploadImageClick = () => {
       if (disabled) return;

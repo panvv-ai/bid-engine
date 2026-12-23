@@ -78,6 +78,11 @@ import {
   pickKeyDates,
 } from "./model.mjs";
 import { BlueprintTree } from "./blueprint-tree";
+import {
+  BlueprintRefinePanel,
+  BlueprintTracePanel,
+  type BlueprintRefineMessage,
+} from "./blueprint-process-bar";
 import { InsightRiskSections } from "./insight-sections";
 import { InsightTracePanel } from "./insight-trace-panel";
 import type { AnalysisAgentTraceItem } from "@/service/bid-analysis";
@@ -2971,6 +2976,7 @@ export function BlueprintPanel({
   data,
   loading,
   loadError,
+  sourceOpen = false,
   mutate,
   mutating,
   reload,
@@ -2983,6 +2989,13 @@ export function BlueprintPanel({
   const [addParent, setAddParent] = useState(0);
   const [addTitle, setAddTitle] = useState("");
   const [creatingBid, setCreatingBid] = useState(false);
+  const [refining, setRefining] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const [recheckingMaterials, setRecheckingMaterials] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [refineMessages, setRefineMessages] = useState<
+    BlueprintRefineMessage[]
+  >([]);
   const addDialog = useDisclosure();
   const regenDialog = useDisclosure();
 
@@ -3050,9 +3063,98 @@ export function BlueprintPanel({
 
   const regenerateBlueprint = async () => {
     regenDialog.onClose();
+    setCanUndo(false);
+    setRefineMessages([]);
     await action(`/zb/v3/projects/${projectId}/blueprint`, "POST", {
       regenerate: true,
     });
+  };
+
+  const handleRefineBlueprint = async (instruction: string) => {
+    setRefining(true);
+    const userMsgId = `u-${Date.now()}`;
+    setRefineMessages((prev) => [
+      ...prev,
+      { id: userMsgId, role: "user", content: instruction },
+    ]);
+    try {
+      const response = await mutate({
+        url: `/zb/v3/projects/${projectId}/blueprint/refine`,
+        method: "POST",
+        data: { instruction },
+      });
+      const resData = response?.data?.data;
+      const summary = resData?.refine_summary || "已按指令更新标书蓝图。";
+      setCanUndo(Boolean(resData?.can_undo));
+      setRefineMessages((prev) => [
+        ...prev,
+        { id: `a-${Date.now()}`, role: "assistant", content: summary },
+      ]);
+      await reload();
+      toast({
+        status: "success",
+        title: "标书蓝图已更新",
+        description: summary,
+      });
+      return true;
+    } catch (error: any) {
+      setRefineMessages((prev) => prev.filter((m) => m.id !== userMsgId));
+      toast({
+        status: "error",
+        title: error?.response?.data?.msg || "蓝图微调失败，请重试",
+      });
+      return false;
+    } finally {
+      setRefining(false);
+    }
+  };
+
+  const handleUndoRefine = async () => {
+    setUndoing(true);
+    try {
+      const response = await mutate({
+        url: `/zb/v3/projects/${projectId}/blueprint/undo`,
+        method: "POST",
+      });
+      const resData = response?.data?.data;
+      setCanUndo(Boolean(resData?.can_undo));
+      setRefineMessages((prev) => [
+        ...prev,
+        {
+          id: `undo-${Date.now()}`,
+          role: "assistant",
+          content: "已回退至上一次微调前的蓝图版本。",
+        },
+      ]);
+      await reload();
+      toast({ status: "info", title: "已撤销上次微调" });
+    } catch (error: any) {
+      toast({
+        status: "error",
+        title: error?.response?.data?.msg || "撤销失败",
+      });
+    } finally {
+      setUndoing(false);
+    }
+  };
+
+  const handleRecheckMaterials = async () => {
+    setRecheckingMaterials(true);
+    try {
+      await mutate({
+        url: `/zb/v3/projects/${projectId}/blueprint/recheck-materials`,
+        method: "POST",
+      });
+      await reload();
+      toast({ status: "success", title: "已重新扫描素材库并更新就绪度" });
+    } catch (error: any) {
+      toast({
+        status: "error",
+        title: error?.response?.data?.msg || "复核素材库失败",
+      });
+    } finally {
+      setRecheckingMaterials(false);
+    }
   };
 
   if (loading) {
@@ -3146,86 +3248,113 @@ export function BlueprintPanel({
 
   if (data.status === "pending" || data.status === "running") {
     return (
-      <DataSurface p={{ base: 5, md: 7 }} boxShadow="none">
-        <HStack>
-          <MotionBox
-            w="10px"
-            h="10px"
-            borderRadius="full"
-            bg="gold.400"
-            animate={reducedMotion ? undefined : { opacity: [0.35, 1, 0.35] }}
-            transition={
-              reducedMotion ? undefined : { repeat: Infinity, duration: 1.5 }
-            }
-          />
-          <Text fontWeight="740" aria-live="polite">
-            正在生成标书蓝图
-          </Text>
-        </HStack>
-        <Text mt={2} color="workbench.muted" fontSize="sm">
-          可以离开当前页面，生成会在后台继续。
-        </Text>
-        <VStack mt={6} align="stretch" spacing={3}>
-          {[70, 92, 78, 86, 64].map((width, index) => (
-            <Skeleton
-              key={width}
-              ml={`${(index % 3) * 18}px`}
-              h="42px"
-              w={`${width}%`}
-              borderRadius="8px"
+      <VStack align="stretch" spacing={4}>
+        <BlueprintTracePanel
+          traces={data.traces || []}
+          running
+          progress={data.progress}
+          startedAt={data.generation?.started_at}
+          completedAt={data.generation?.completed_at}
+          langfuseTraceUrl={data.langfuse_trace_url}
+        />
+        <DataSurface p={{ base: 5, md: 7 }} boxShadow="none">
+          <HStack>
+            <MotionBox
+              w="10px"
+              h="10px"
+              borderRadius="full"
+              bg="gold.400"
+              animate={reducedMotion ? undefined : { opacity: [0.35, 1, 0.35] }}
+              transition={
+                reducedMotion ? undefined : { repeat: Infinity, duration: 1.5 }
+              }
             />
-          ))}
-        </VStack>
-      </DataSurface>
+            <Text fontWeight="740" aria-live="polite">
+              正在基于招标全文与评分标准规划标书蓝图
+            </Text>
+          </HStack>
+          <Text mt={2} color="workbench.muted" fontSize="sm">
+            可以离开当前页面，规划会在后台继续，并在上方实时展示进度、耗时与识别明细。
+          </Text>
+          <VStack mt={6} align="stretch" spacing={3}>
+            {[70, 92, 78, 86, 64].map((width, index) => (
+              <Skeleton
+                key={width}
+                ml={`${(index % 3) * 18}px`}
+                h="42px"
+                w={`${width}%`}
+                borderRadius="8px"
+              />
+            ))}
+          </VStack>
+        </DataSurface>
+      </VStack>
     );
   }
 
   if (data.status === "failed") {
     return (
-      <DataSurface
-        p={{ base: 6, md: 8 }}
-        bg="error.50"
-        borderColor="error.200"
-        boxShadow="none"
-      >
-        <Flex align="flex-start" gap={3}>
-          <Flex
-            w="42px"
-            h="42px"
-            flexShrink={0}
-            borderRadius="12px"
-            align="center"
-            justify="center"
-            bg="error.100"
-            color="error.600"
-          >
-            <Icon as={FiAlertTriangle} boxSize={5} />
-          </Flex>
-          <Box>
-            <Text fontWeight="750">蓝图生成失败</Text>
-            <Text mt={2} color="error.800" fontSize="sm" lineHeight="1.75">
-              {data.generation?.last_error ||
-                "生成结果未通过校验，本次失败不影响招标解析结果。"}
-            </Text>
-          </Box>
-        </Flex>
-        <Button
-          mt={5}
-          minH="44px"
-          leftIcon={<FiRefreshCw />}
-          colorScheme="red"
-          variant="outline"
-          isLoading={mutating}
-          onClick={() => action(`/zb/v3/projects/${projectId}/blueprint/retry`)}
+      <VStack align="stretch" spacing={4}>
+        {(data.traces || []).length > 0 && (
+          <BlueprintTracePanel
+            traces={data.traces || []}
+            running={false}
+            failed
+            progress={data.progress}
+            startedAt={data.generation?.started_at}
+            completedAt={data.generation?.completed_at}
+            langfuseTraceUrl={data.langfuse_trace_url}
+          />
+        )}
+        <DataSurface
+          p={{ base: 6, md: 8 }}
+          bg="error.50"
+          borderColor="error.200"
+          boxShadow="none"
         >
-          重新尝试
-        </Button>
-      </DataSurface>
+          <Flex align="flex-start" gap={3}>
+            <Flex
+              w="42px"
+              h="42px"
+              flexShrink={0}
+              borderRadius="12px"
+              align="center"
+              justify="center"
+              bg="error.100"
+              color="error.600"
+            >
+              <Icon as={FiAlertTriangle} boxSize={5} />
+            </Flex>
+            <Box>
+              <Text fontWeight="750">蓝图生成失败</Text>
+              <Text mt={2} color="error.800" fontSize="sm" lineHeight="1.75">
+                {data.generation?.last_error ||
+                  "生成结果未通过校验，本次失败不影响招标解析结果。"}
+              </Text>
+            </Box>
+          </Flex>
+          <Button
+            mt={5}
+            minH="44px"
+            leftIcon={<FiRefreshCw />}
+            colorScheme="red"
+            variant="outline"
+            isLoading={mutating}
+            onClick={() => action(`/zb/v3/projects/${projectId}/blueprint/retry`)}
+          >
+            重新尝试
+          </Button>
+        </DataSurface>
+      </VStack>
     );
   }
 
   const nodes = data.nodes || [];
   const associatedBidId = data.generation?.associated_bid_project_id || 0;
+  const associatedBidHistory = (data.associated_bid_projects || []).filter(
+    (item) => item.bid_project_id !== associatedBidId,
+  );
+  const blueprintVersion = data.generation?.version || 1;
   return (
     <Box>
       <Flex
@@ -3236,14 +3365,34 @@ export function BlueprintPanel({
         direction={{ base: "column", md: "row" }}
       >
         <Box>
-          <Text fontSize="lg" fontWeight="760">
-            投标书大纲
-          </Text>
+          <HStack spacing={2}>
+            <Text fontSize="lg" fontWeight="760">
+              投标书大纲
+            </Text>
+            {blueprintVersion > 1 && (
+              <Badge colorScheme="blue" variant="subtle" borderRadius="full" px={2}>
+                v{blueprintVersion}
+              </Badge>
+            )}
+          </HStack>
           <Text mt={1} color="workbench.muted" fontSize="sm">
-            按招标要求生成大纲，AI补充项可自由取舍。
+            按招标要求与评分标准规划大纲，支持对话式微调与 AI 补充项自由取舍。
           </Text>
         </Box>
-        <HStack alignSelf={{ base: "stretch", md: "auto" }}>
+        <HStack alignSelf={{ base: "stretch", md: "auto" }} flexWrap="wrap">
+          {associatedBidHistory.length > 0 && (
+            <Button
+              minH="44px"
+              variant="ghost"
+              size="sm"
+              color="primary.700"
+              onClick={() =>
+                router.push(`/file-gen/${associatedBidHistory[0].bid_project_id}`)
+              }
+            >
+              查看旧版投标书
+            </Button>
+          )}
           <Button
             minH="44px"
             leftIcon={<FiPlus />}
@@ -3260,7 +3409,7 @@ export function BlueprintPanel({
             minH="44px"
             leftIcon={<FiRefreshCw />}
             variant="outline"
-            isDisabled={associatedBidId > 0 || mutating}
+            isDisabled={mutating || refining}
             onClick={regenDialog.onOpen}
           >
             重新生成
@@ -3292,30 +3441,75 @@ export function BlueprintPanel({
         </HStack>
       </Flex>
 
-      <BlueprintTree
-        nodes={nodes}
-        actionsDisabled={associatedBidId > 0}
-        mutating={mutating}
-        onSaveTitle={async (node, nextTitle) => saveNode(node, nextTitle)}
-        onAddChild={(parentId) => {
-          setAddParent(parentId);
-          addDialog.onOpen();
-        }}
-        onMove={async (nodeId, direction) =>
-          action(`/zb/v3/blueprint-nodes/${nodeId}/move`, "POST", { direction })
+      <Box mb={4}>
+        <BlueprintTracePanel
+          traces={data.traces || []}
+          running={false}
+          progress={100}
+          startedAt={data.generation?.started_at}
+          completedAt={data.generation?.completed_at}
+          modelName={data.generation?.model}
+          langfuseTraceUrl={data.langfuse_trace_url}
+          report={data.coverage_report}
+          rechecking={recheckingMaterials}
+          onRecheckMaterials={handleRecheckMaterials}
+        />
+      </Box>
+
+      <Box
+        display="grid"
+        gridTemplateColumns={
+          sourceOpen
+            ? "minmax(0, 1fr)"
+            : { base: "minmax(0, 1fr)", xl: "minmax(0, 2fr) minmax(300px, 1fr)" }
         }
-        onAdopt={async (nodeId) =>
-          action(`/zb/v3/blueprint-nodes/${nodeId}/adopt`)
-        }
-        onRemove={async (nodeId) =>
-          action(`/zb/v3/blueprint-nodes/${nodeId}/remove`)
-        }
-        onDelete={async (nodeId) =>
-          action(`/zb/v3/blueprint-nodes/${nodeId}`, "DELETE")
-        }
-        onOpenClause={onOpenClause}
-        onOpenEvidence={onOpenEvidence}
-      />
+        gap={4}
+        alignItems="start"
+      >
+        <Box minW={0}>
+          <BlueprintTree
+            nodes={nodes}
+            actionsDisabled={associatedBidId > 0}
+            mutating={mutating}
+            onSaveTitle={async (node, nextTitle) => saveNode(node, nextTitle)}
+            onAddChild={(parentId) => {
+              setAddParent(parentId);
+              addDialog.onOpen();
+            }}
+            onMove={async (nodeId, direction) =>
+              action(`/zb/v3/blueprint-nodes/${nodeId}/move`, "POST", {
+                direction,
+              })
+            }
+            onAdopt={async (nodeId) =>
+              action(`/zb/v3/blueprint-nodes/${nodeId}/adopt`)
+            }
+            onRemove={async (nodeId) =>
+              action(`/zb/v3/blueprint-nodes/${nodeId}/remove`)
+            }
+            onDelete={async (nodeId) =>
+              action(`/zb/v3/blueprint-nodes/${nodeId}`, "DELETE")
+            }
+            onOpenClause={onOpenClause}
+            onOpenEvidence={onOpenEvidence}
+          />
+        </Box>
+        <Box
+          minW={0}
+          position={{ base: "static", xl: sourceOpen ? "static" : "sticky" }}
+          top={{ xl: "16px" }}
+        >
+          <BlueprintRefinePanel
+            disabled={associatedBidId > 0}
+            refining={refining}
+            undoing={undoing}
+            canUndo={canUndo}
+            messages={refineMessages}
+            onRefine={handleRefineBlueprint}
+            onUndo={handleUndoRefine}
+          />
+        </Box>
+      </Box>
 
       <Modal isOpen={addDialog.isOpen} onClose={addDialog.onClose} isCentered>
         <ModalOverlay />
@@ -3352,14 +3546,10 @@ export function BlueprintPanel({
           <ModalCloseButton />
           <ModalBody>
             <Text fontSize="sm" lineHeight="1.8" color="workbench.text">
-              将按最新规则重新整理大纲（一级“第一章/第二章…”，二级“1.1/1.2…”，并补充二级、三级 AI
-              建议标题）。当前蓝图中的手动调整（新增章节、采纳/移除建议）会被重置。
+              {associatedBidId > 0
+                ? "当前版本蓝图已创建投标书（原有投标书不受任何影响）。确认后将基于新规划引擎重新生成一版标书蓝图，您可据此再创建新的投标书草稿。"
+                : "将基于招标解析全量结果、评分标准与投标文件格式附件重新规划一版标书蓝图，当前蓝图中的手动调整会被新版本替代。"}
             </Text>
-            {associatedBidId > 0 && (
-              <Text mt={2} fontSize="sm" color="error.700">
-                该蓝图已用于创建投标书，不能重新生成。
-              </Text>
-            )}
           </ModalBody>
           <ModalFooter gap={2}>
             <Button onClick={regenDialog.onClose}>取消</Button>
@@ -3367,10 +3557,9 @@ export function BlueprintPanel({
               colorScheme="primary"
               leftIcon={<FiRefreshCw />}
               isLoading={mutating}
-              isDisabled={associatedBidId > 0}
               onClick={regenerateBlueprint}
             >
-              重新生成
+              确认重新生成
             </Button>
           </ModalFooter>
         </ModalContent>

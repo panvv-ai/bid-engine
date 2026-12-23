@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
 from typing import Any, Optional, Sequence
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
-from app.graphs.bidgen.state import BidGenRuntimeDeps, ClaimRecord
+from app.graphs.bidgen.state import BidGenRuntimeDeps, ClaimRecord, MaterialUsageRecord
 from app.indexing.hybrid_search import (
     get_materials_by_ids,
     get_materials_by_keys,
@@ -19,6 +21,29 @@ from app.indexing.tender_blocks import hybrid_search_tender_blocks
 logger = logging.getLogger(__name__)
 
 _CLAIMS_NAMESPACE_PREFIX = "bidgen_claims"
+_LEDGER_NAMESPACE_PREFIX = "bidgen_material_ledger"
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+DEFAULT_MATERIAL_MIN_DENSE_SCORE = _env_float("BIDGEN_MATERIAL_MIN_DENSE_SCORE", 0.45)
+DEFAULT_MATERIAL_MIN_LEXICAL_SCORE = _env_float("BIDGEN_MATERIAL_MIN_LEXICAL_SCORE", 0.25)
+
+
+def make_material_key(material_type: str, material_id: int) -> str:
+    return f"{(material_type or '').strip().lower()}:{int(material_id or 0)}"
+
+
+def normalize_need_key(material_type: str, name: str) -> str:
+    """将素材需求规范化为跨章去重键，避免同一缺失素材在多章重复弹窗打扰用户。"""
+    mt = (material_type or "").strip().lower() or "any"
+    cleaned = re.sub(r"[\s\-_/（）()《》“”\"'、，。:：]+", "", (name or "").strip().lower())
+    return f"{mt}:{cleaned[:48]}" if cleaned else f"{mt}:unnamed"
 
 
 class HybridSearchMaterialsArgs(BaseModel):
@@ -106,6 +131,9 @@ def _normalize_material_hit(raw: dict[str, Any]) -> dict[str, Any]:
         "labels": list(raw.get("labels") or []),
         "has_images": bool(raw.get("has_images")) or len(images) > 0,
         "image_meta": images,
+        "score": float(raw.get("score") or 0.0),
+        "dense_score": float(raw.get("dense_score") or 0.0),
+        "lexical_score": float(raw.get("lexical_score") or 0.0),
     }
 
 
@@ -117,6 +145,8 @@ async def run_search_materials(
     material_type: str = "",
     min_contract_amount: Optional[float] = None,
     valid_only: bool = True,
+    min_dense_score: float = DEFAULT_MATERIAL_MIN_DENSE_SCORE,
+    min_lexical_score: float = DEFAULT_MATERIAL_MIN_LEXICAL_SCORE,
     top_k: int = 6,
 ) -> list[dict[str, Any]]:
     mt = (material_type or "").strip().lower()
@@ -131,6 +161,8 @@ async def run_search_materials(
             material_type=mt or None,
             valid_only=bool(valid_only),
             min_contract_amount=min_contract_amount,
+            min_dense_score=min_dense_score,
+            min_lexical_score=min_lexical_score,
             top_k=min(max(1, int(top_k or 6)), 12),
         )
     except Exception as exc:
@@ -340,3 +372,50 @@ async def delete_project_claims(store: Any, *, user_id: int, project_id: int) ->
         await store.adelete(namespace, "committed_claims")
     except Exception as exc:
         logger.warning("delete_project_claims failed project=%s err=%s", project_id, exc)
+
+
+async def load_project_material_ledger(
+    store: Any, *, user_id: int, project_id: int
+) -> dict[str, MaterialUsageRecord]:
+    """从 AsyncPostgresStore 加载项目已插图素材账本（供单章重写/断点续跑防重复插图）。"""
+    if store is None or project_id <= 0:
+        return {}
+    namespace = (_LEDGER_NAMESPACE_PREFIX, str(user_id), str(project_id))
+    try:
+        item = await store.aget(namespace, "material_usage_ledger")
+        if item is None:
+            return {}
+        val = getattr(item, "value", None)
+        if isinstance(val, dict) and isinstance(val.get("ledger"), dict):
+            return {k: dict(v) for k, v in val["ledger"].items() if k and isinstance(v, dict)}  # type: ignore[misc]
+    except Exception as exc:
+        logger.warning("load_project_material_ledger failed project=%s err=%s", project_id, exc)
+    return {}
+
+
+async def save_project_material_ledger(
+    store: Any,
+    *,
+    user_id: int,
+    project_id: int,
+    ledger: dict[str, MaterialUsageRecord],
+) -> None:
+    """将项目素材插图账本镜像写入 AsyncPostgresStore。"""
+    if store is None or project_id <= 0:
+        return
+    namespace = (_LEDGER_NAMESPACE_PREFIX, str(user_id), str(project_id))
+    try:
+        await store.aput(namespace, "material_usage_ledger", {"ledger": dict(ledger or {})})
+    except Exception as exc:
+        logger.warning("save_project_material_ledger failed project=%s err=%s", project_id, exc)
+
+
+async def delete_project_material_ledger(store: Any, *, user_id: int, project_id: int) -> None:
+    """删除项目在 AsyncPostgresStore 中持久化的素材插图账本。"""
+    if store is None or project_id <= 0:
+        return
+    namespace = (_LEDGER_NAMESPACE_PREFIX, str(user_id), str(project_id))
+    try:
+        await store.adelete(namespace, "material_usage_ledger")
+    except Exception as exc:
+        logger.warning("delete_project_material_ledger failed project=%s err=%s", project_id, exc)

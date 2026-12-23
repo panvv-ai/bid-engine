@@ -52,17 +52,37 @@ type materialCard struct {
 	Images []materialImage
 }
 
-// chapterEvidence 供 renderChapter 渲染 [[图:Mx]] / [[表:评分]] / [[表:业绩]] 使用的轻结构
+// placeholderCard 用户选择“预留待补占位”的素材卡片元数据
+type placeholderCard struct {
+	PlaceholderID string
+	NeedID        string
+	NeedKey       string
+	Name          string
+	MaterialType  string
+	Reason        string
+	Necessity     string
+	NeedImage     bool
+}
+
+// chapterEvidence 供 renderChapter 渲染 [[图:Mx]] / [[待补:Px]] / [[表:评分]] / [[表:业绩]] 使用的轻结构
 type chapterEvidence struct {
-	Scoring    []scoringRow
-	Materials  []materialCard
-	materialBy map[string]materialCard
+	Scoring       []scoringRow
+	Materials     []materialCard
+	Placeholders  []placeholderCard
+	materialBy    map[string]materialCard
+	placeholderBy map[string]placeholderCard
 }
 
 func (e *chapterEvidence) reindex() {
 	e.materialBy = make(map[string]materialCard, len(e.Materials))
 	for _, item := range e.Materials {
 		e.materialBy[item.Ref] = item
+	}
+	e.placeholderBy = make(map[string]placeholderCard, len(e.Placeholders))
+	for _, item := range e.Placeholders {
+		if item.PlaceholderID != "" {
+			e.placeholderBy[strings.ToUpper(item.PlaceholderID)] = item
+		}
 	}
 }
 
@@ -71,6 +91,14 @@ func (e *chapterEvidence) material(ref string) (materialCard, bool) {
 		return materialCard{}, false
 	}
 	card, ok := e.materialBy[ref]
+	return card, ok
+}
+
+func (e *chapterEvidence) placeholder(ref string) (placeholderCard, bool) {
+	if e == nil || e.placeholderBy == nil {
+		return placeholderCard{}, false
+	}
+	card, ok := e.placeholderBy[strings.ToUpper(strings.TrimSpace(ref))]
 	return card, ok
 }
 
@@ -373,11 +401,12 @@ func deriveCompanyShortNames(fullName string) []string {
 	return out
 }
 
-// buildChapterEvidenceFromAgent 将 bid-agent 返回的素材与评分行映射为 renderChapter 所需的 chapterEvidence。
+// buildChapterEvidenceFromAgent 将 bid-agent 返回的素材、待补占位与评分行映射为 renderChapter 所需的 chapterEvidence。
 func buildChapterEvidenceFromAgent(
 	allScoring []scoringRow,
 	scoringRefs []string,
 	agentMaterials []agentclient.BidGenMaterialCard,
+	agentPlaceholders ...agentclient.BidGenPlaceholderCard,
 ) *chapterEvidence {
 	ev := &chapterEvidence{}
 	if len(scoringRefs) > 0 {
@@ -414,6 +443,22 @@ func buildChapterEvidenceFromAgent(
 			})
 		}
 		ev.Materials = append(ev.Materials, card)
+	}
+	for _, p := range agentPlaceholders {
+		pid := strings.ToUpper(strings.TrimSpace(p.PlaceholderID))
+		if pid == "" {
+			continue
+		}
+		ev.Placeholders = append(ev.Placeholders, placeholderCard{
+			PlaceholderID: pid,
+			NeedID:        strings.TrimSpace(p.NeedID),
+			NeedKey:       strings.TrimSpace(p.NeedKey),
+			Name:          strings.TrimSpace(p.Name),
+			MaterialType:  strings.TrimSpace(p.MaterialType),
+			Reason:        strings.TrimSpace(p.Reason),
+			Necessity:     strings.TrimSpace(p.Necessity),
+			NeedImage:     p.NeedImage,
+		})
 	}
 	ev.reindex()
 	return ev

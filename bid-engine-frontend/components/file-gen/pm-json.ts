@@ -219,6 +219,21 @@ export function textToPMJSON(text: string): PmNode[] {
       if (table.length > 0) nodes.push(tableNode(table));
       continue;
     }
+    const phMatch = block.match(/^\[\[\s*(?:待补|占位)\s*[:：]\s*(P\d+)(?:\|([^\]]+))?\s*\]\]$/i);
+    if (phMatch) {
+      nodes.push({
+        type: "materialPlaceholder",
+        attrs: {
+          placeholderId: phMatch[1].toUpperCase(),
+          needKey: "",
+          name: (phMatch[2] || "待补充证明素材").trim(),
+          materialType: "",
+          reason: "",
+          necessity: "required",
+        },
+      });
+      continue;
+    }
     if (isBulletList(block)) {
       nodes.push(bulletListNode(block));
       continue;

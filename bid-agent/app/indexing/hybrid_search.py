@@ -236,6 +236,8 @@ async def hybrid_search_materials(
     material_type: Optional[str] = None,
     valid_only: bool = False,
     min_contract_amount: Optional[float] = None,
+    min_dense_score: float = 0.0,
+    min_lexical_score: float = 0.0,
     top_k: int = 8,
 ) -> list[MaterialSearchHit]:
     """按 user_id 强隔离的 Dense + pg_trgm Lexical RRF 混合检索（无 Embedding 配置时自动退化为词面检索）。"""
@@ -328,11 +330,27 @@ async def hybrid_search_materials(
                     row_map[key] = _row_to_dict(row)
 
     rrf_scores = fuse_rrf_rankings(dense_ids, lexical_ids)
-    ranked_keys = sorted(
-        rrf_scores.keys(),
-        key=lambda k: (rrf_scores[k], dense_scores.get(k, 0.0), lexical_scores.get(k, 0.0)),
-        reverse=True,
-    )[:top_k]
+    # 相关性门槛过滤：避免素材库条目很少时“硬凑 Top-K”，把无关资质/业绩强行召回
+    if min_dense_score > 0.0 or min_lexical_score > 0.0:
+        filtered_keys = []
+        for k in rrf_scores.keys():
+            d_score = dense_scores.get(k, 0.0)
+            l_score = lexical_scores.get(k, 0.0)
+            dense_ok = (min_dense_score > 0.0 and query_vec is not None and d_score >= min_dense_score)
+            lexical_ok = (min_lexical_score > 0.0 and l_score >= min_lexical_score)
+            if dense_ok or lexical_ok:
+                filtered_keys.append(k)
+        ranked_keys = sorted(
+            filtered_keys,
+            key=lambda k: (rrf_scores[k], dense_scores.get(k, 0.0), lexical_scores.get(k, 0.0)),
+            reverse=True,
+        )[:top_k]
+    else:
+        ranked_keys = sorted(
+            rrf_scores.keys(),
+            key=lambda k: (rrf_scores[k], dense_scores.get(k, 0.0), lexical_scores.get(k, 0.0)),
+            reverse=True,
+        )[:top_k]
 
     hits: list[MaterialSearchHit] = []
     for key in ranked_keys:

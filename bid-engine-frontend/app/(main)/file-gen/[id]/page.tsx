@@ -31,7 +31,10 @@ import { useSidebarCollapse } from "@/components/layout";
 import { BackButton } from "@/components/common/header-controls";
 import { useParams, useRouter } from "next/navigation";
 
-import BidEditor, { BidEditorHandle } from "@/components/file-gen/bid-editor";
+import BidEditor, {
+  type BidEditorHandle,
+  type PlaceholderDocItem,
+} from "@/components/file-gen/bid-editor";
 import OutlineNav from "@/components/file-gen/outline-nav";
 import OutlineSidebar from "@/components/file-gen/outline-sidebar";
 import OutlineReviewGate from "@/components/file-gen/outline-review-gate";
@@ -43,6 +46,10 @@ import {
 } from "@/components/file-gen/panel-preference";
 import ChapterAiModal from "@/components/file-gen/chapter-ai-modal";
 import SpecApprovalBar from "@/components/file-gen/spec-approval-bar";
+import QuickMaterialModal, {
+  type QuickMaterialSelection,
+} from "@/components/file-gen/quick-material-modal";
+import type { MaterialPlaceholderAttrs } from "@/components/file-gen/extensions/material-placeholder";
 import AgentTracePanel from "@/components/file-gen/agent-trace-panel";
 import {
   useBidGenDetail,
@@ -65,6 +72,7 @@ import {
   fetchBidGenTraces,
   streamRewrite,
   type AgentTraceItem,
+  type GapResolutionItem,
   type GenerationPhase,
   type GenerationTask,
   type GenMode,
@@ -146,7 +154,19 @@ export default function FileGenDetailPage() {
   const [agentTraces, setAgentTraces] = useState<AgentTraceItem[]>([]);
   const [traceExpanded, setTraceExpanded] = useState(false);
   const [resumingSpec, setResumingSpec] = useState(false);
+  const [recheckingMaterials, setRecheckingMaterials] = useState(false);
   const [resumeSpecError, setResumeSpecError] = useState<string | null>(null);
+  const [placeholderCount, setPlaceholderCount] = useState(0);
+  const placeholderCycleRef = useRef(0);
+  const [replacePlaceholderTarget, setReplacePlaceholderTarget] = useState<{
+    pos: number;
+    attrs: MaterialPlaceholderAttrs;
+  } | null>(null);
+  const [exportPlaceholderAlert, setExportPlaceholderAlert] = useState<{
+    kind: "docx" | "pdf" | "review";
+    items: PlaceholderDocItem[];
+  } | null>(null);
+  const exportAlertCancelRef = useRef<any>(null);
   // 本轮任务范围内的完成数（仅作辅助展示；项目进度以大纲章节状态为唯一数据源）
   const [taskProgress, setTaskProgress] = useState({
     current: 0,
@@ -629,6 +649,7 @@ export default function FileGenDetailPage() {
         },
         onSpecApprovalRequired: (data) => {
           if (!data?.outlineId) return;
+          setRecheckingMaterials(false);
           setPendingSpec(data);
           setResumeSpecError(null);
           setGenerationPhase("awaiting_approval");
@@ -636,12 +657,17 @@ export default function FileGenDetailPage() {
             outlineId: data.outlineId,
             title: data.title || "当前章节",
           });
+          const hasMissing =
+            Array.isArray(data.missingMaterials) &&
+            data.missingMaterials.length > 0;
           setChapterStages((prev) => ({
             ...prev,
             [data.outlineId]: {
               stage: "awaiting_approval",
               revision: 0,
-              message: "等待确认本章写作要点与拟引用素材",
+              message: hasMissing
+                ? `本章缺少 ${data.missingMaterials!.length} 项素材，等待补传或预留占位`
+                : "等待确认本章写作要点与拟引用素材",
             },
           }));
           editorRef.current?.findHeadingAndScroll(data.outlineId, data.title);
@@ -821,15 +847,17 @@ export default function FileGenDetailPage() {
     ],
   );
 
-  // 单章精写 spec_gate 人工确认提交：唤醒后台 Worker 沿用同一 SSE 流继续生成
+  // 单章精写 / 缺素材暂停人工确认提交：唤醒后台 Worker 沿用同一 SSE 流继续生成
   const handleConfirmSpec = useCallback(
     async (payload: {
       points: SpecApprovalPoint[];
       selectedMaterialIds: number[];
       selectedMaterials: SpecApprovalMaterialSelector[];
+      gapResolutions: GapResolutionItem[];
+      autoPlaceholderAll: boolean;
       extraInstruction: string;
     }) => {
-      if (!pendingSpec || resumingSpec) return;
+      if (!pendingSpec || resumingSpec || recheckingMaterials) return;
       const targetTaskId = pendingSpec.taskId || activeTaskIdRef.current;
       if (!targetTaskId) return;
       setResumingSpec(true);
@@ -840,10 +868,13 @@ export default function FileGenDetailPage() {
           taskId: targetTaskId,
           outlineId: pendingSpec.outlineId,
           threadId: pendingSpec.threadId,
+          action: "resolve",
           approved: true,
           points: payload.points,
           selectedMaterialIds: payload.selectedMaterialIds,
           selectedMaterials: payload.selectedMaterials,
+          gapResolutions: payload.gapResolutions,
+          autoPlaceholderAll: payload.autoPlaceholderAll,
           extraInstruction: payload.extraInstruction || undefined,
         });
         setPendingSpec(null);
@@ -853,7 +884,7 @@ export default function FileGenDetailPage() {
           [pendingSpec.outlineId]: {
             stage: "writing",
             revision: 0,
-            message: "已确认要点与素材，正在撰写正文",
+            message: "已确认素材处置，正在继续撰写正文",
           },
         }));
       } catch (err: any) {
@@ -862,7 +893,67 @@ export default function FileGenDetailPage() {
         setResumingSpec(false);
       }
     },
-    [id, pendingSpec, resumingSpec],
+    [id, pendingSpec, recheckingMaterials, resumingSpec],
+  );
+
+  // 用户在外部素材库模块手动上传后点击“素材库已更新，重新检索”
+  const handleRecheckMaterials = useCallback(async () => {
+    if (!pendingSpec || resumingSpec || recheckingMaterials) return;
+    const targetTaskId = pendingSpec.taskId || activeTaskIdRef.current;
+    if (!targetTaskId) return;
+    setRecheckingMaterials(true);
+    setResumeSpecError(null);
+    try {
+      await resumeGenerationSpec({
+        projectId: id,
+        taskId: targetTaskId,
+        outlineId: pendingSpec.outlineId,
+        threadId: pendingSpec.threadId,
+        action: "recheck_materials",
+        approved: true,
+      });
+      setPendingSpec(null);
+      setGenerationPhase("running");
+      setChapterStages((prev) => ({
+        ...prev,
+        [pendingSpec.outlineId]: {
+          stage: "retrieving",
+          revision: 0,
+          message: "正在同步最新素材库索引并重新检索所需素材",
+        },
+      }));
+    } catch (err: any) {
+      setResumeSpecError(err?.message || "重新检索素材库失败，请重试");
+    } finally {
+      setRecheckingMaterials(false);
+    }
+  }, [id, pendingSpec, recheckingMaterials, resumingSpec]);
+
+  // 编辑器内点击“待补素材占位块”的替换回调
+  const handleEditorPlaceholderReplace = useCallback(
+    (selection: QuickMaterialSelection) => {
+      if (!replacePlaceholderTarget || !editorRef.current) return;
+      const ok = editorRef.current.replacePlaceholderWithImages(
+        replacePlaceholderTarget.pos,
+        selection.images,
+        selection.name || replacePlaceholderTarget.attrs.name,
+      );
+      if (ok) {
+        setDirty(true);
+        toast({
+          title: `已将“${replacePlaceholderTarget.attrs.name}”占位块替换为真实素材图片`,
+          status: "success",
+          duration: 2500,
+        });
+      } else {
+        toast({
+          title: "占位块位置已变动，请重新点击该占位块替换",
+          status: "warning",
+          duration: 3000,
+        });
+      }
+    },
+    [replacePlaceholderTarget, toast],
   );
 
   // 大纲导航章节菜单回调：write 直接生成；rewrite/expand/condense 打开弹层
@@ -1504,6 +1595,38 @@ export default function FileGenDetailPage() {
     [router],
   );
 
+  // 导出/提交审标前检查未补齐的待补素材占位块，提醒用户（允许仍继续导出并保留红字灰框提示）
+  const requestExportWithPlaceholderCheck = useCallback(
+    (kind: "docx" | "pdf" | "review") => {
+      const items = editorRef.current?.listPlaceholders() || [];
+      if (items.length > 0) {
+        setExportPlaceholderAlert({ kind, items });
+        return;
+      }
+      if (kind === "docx") void exportDocx();
+      else if (kind === "pdf") void exportPdf();
+      else void handleCreateReview();
+    },
+    [exportDocx, exportPdf, handleCreateReview],
+  );
+
+  const confirmProceedExportWithPlaceholders = useCallback(() => {
+    const alert = exportPlaceholderAlert;
+    setExportPlaceholderAlert(null);
+    if (!alert) return;
+    if (alert.kind === "docx") void exportDocx();
+    else if (alert.kind === "pdf") void exportPdf();
+    else void handleCreateReview();
+  }, [exportDocx, exportPdf, exportPlaceholderAlert, handleCreateReview]);
+
+  const jumpToNextPlaceholder = useCallback(() => {
+    if (!editorRef.current) return;
+    const idx = placeholderCycleRef.current;
+    if (editorRef.current.scrollToPlaceholder(idx)) {
+      placeholderCycleRef.current = idx + 1;
+    }
+  }, []);
+
   // 历史文档可能含非法节点（例如空表格单元格产生的空文本节点），
   // 直接交给编辑器会解析失败导致空白；这里先清理，并把修复结果标记为脏数据写回服务端。
   const docRepair = useMemo(() => {
@@ -1599,27 +1722,42 @@ export default function FileGenDetailPage() {
         >
           {project?.name || "标书生成"}
         </Text>
-        <Button
-          ml="auto"
-          flexShrink={0}
-          size="sm"
-          variant="outline"
-          color="workbench.paper"
-          borderColor="workbench.controlRaised"
-          borderRadius="8px"
-          leftIcon={<LuFileText size={15} />}
-          transition="background-color var(--dur-micro) var(--ease-out)"
-          _hover={{ bg: "workbench.controlRaised" }}
-          _focusVisible={{
-            outline: "2px solid",
-            outlineColor: "gold.400",
-            outlineOffset: "2px",
-          }}
-          _active={{ bg: "primary.900" }}
-          onClick={openPreview}
-        >
-          预览文档
-        </Button>
+        <Flex ml="auto" align="center" gap={2} flexShrink={0}>
+          {placeholderCount > 0 && (
+            <Button
+              size="sm"
+              bg="error.500"
+              color="white"
+              borderRadius="8px"
+              leftIcon={<FiAlertTriangle size={14} />}
+              _hover={{ bg: "error.600" }}
+              _active={{ bg: "error.700", transform: "scale(0.98)" }}
+              onClick={jumpToNextPlaceholder}
+            >
+              待补素材 {placeholderCount} 处
+            </Button>
+          )}
+          <Button
+            flexShrink={0}
+            size="sm"
+            variant="outline"
+            color="workbench.paper"
+            borderColor="workbench.controlRaised"
+            borderRadius="8px"
+            leftIcon={<LuFileText size={15} />}
+            transition="background-color var(--dur-micro) var(--ease-out)"
+            _hover={{ bg: "workbench.controlRaised" }}
+            _focusVisible={{
+              outline: "2px solid",
+              outlineColor: "gold.400",
+              outlineOffset: "2px",
+            }}
+            _active={{ bg: "primary.900" }}
+            onClick={openPreview}
+          >
+            预览文档
+          </Button>
+        </Flex>
       </Flex>
       {/* 主体三栏：大纲 + 编辑器包进可横向滚动容器，窄屏展开大纲时左右滑动而非挤压 */}
       <Flex
@@ -1804,7 +1942,9 @@ export default function FileGenDetailPage() {
               <SpecApprovalBar
                 specEvent={pendingSpec}
                 submitting={resumingSpec}
+                rechecking={recheckingMaterials}
                 errorMsg={resumeSpecError}
+                onRecheckMaterials={handleRecheckMaterials}
                 onConfirm={handleConfirmSpec}
               />
             )}
@@ -1827,6 +1967,10 @@ export default function FileGenDetailPage() {
               rewriteStream={(args, handlers, signal) =>
                 streamRewrite({ projectId: id, ...args }, handlers, signal)
               }
+              onReplacePlaceholder={(pos, attrs) =>
+                setReplacePlaceholderTarget({ pos, attrs })
+              }
+              onPlaceholderCountChange={setPlaceholderCount}
               onReady={() => {
                 // 模板导入：编辑器渲染 HTML 后回填 outlineId
                 if (project.docHtml && !docJSONObj) {
@@ -2030,13 +2174,13 @@ export default function FileGenDetailPage() {
                 onExtraForbiddenTermsChange={setExtraForbiddenTerms}
                 onGenerateAll={() => handleGenerate()}
                 onCancel={handleCancel}
-                onExportDocx={exportDocx}
-                onExportPdf={exportPdf}
+                onExportDocx={() => requestExportWithPlaceholderCheck("docx")}
+                onExportPdf={() => requestExportWithPlaceholderCheck("pdf")}
                 exportingType={exportingType}
                 canReview={canCreateReview}
                 showReviewEntry={isTenderSourced}
                 reviewProjectId={project?.reviewProjectId}
-                onCreateReview={handleCreateReview}
+                onCreateReview={() => requestExportWithPlaceholderCheck("review")}
                 onViewReview={handleViewReview}
                 creatingReview={creatingReview}
                 materialCount={
@@ -2092,7 +2236,7 @@ export default function FileGenDetailPage() {
             <Text fontSize="sm" color="gray.500" mb={4}>
               已完成{" "}
               {overallProgress.current}{" "}
-              个章节（含人工标记完成），素材图随 AI 生成内容自动插入章末。
+              个章节（含人工标记完成），对口素材图按需插入正文且全篇不重复贴图，缺失素材可补传或预留占位。
             </Text>
             <Grid templateColumns="repeat(2, 1fr)" gap={3}>
               {contentOutline
@@ -2182,6 +2326,83 @@ export default function FileGenDetailPage() {
         loading={exporting}
         errorMessage={pageMapFailed}
       />
+
+      {/* 编辑器内待补素材占位块一键替换弹窗 */}
+      <QuickMaterialModal
+        isOpen={Boolean(replacePlaceholderTarget)}
+        defaultTab="upload"
+        suggestedName={replacePlaceholderTarget?.attrs.name || ""}
+        suggestedType={replacePlaceholderTarget?.attrs.materialType || "qualification"}
+        reason={replacePlaceholderTarget?.attrs.reason || ""}
+        requireImages
+        onClose={() => setReplacePlaceholderTarget(null)}
+        onComplete={handleEditorPlaceholderReplace}
+      />
+
+      {/* 导出前未补齐占位提醒弹窗 */}
+      <AlertDialog
+        isOpen={Boolean(exportPlaceholderAlert)}
+        leastDestructiveRef={exportAlertCancelRef}
+        onClose={() => setExportPlaceholderAlert(null)}
+        isCentered
+      >
+        <AlertDialogOverlay bg="blackAlpha.500" backdropFilter="blur(2px)">
+          <AlertDialogContent borderRadius="xl">
+            <AlertDialogHeader fontSize="md" fontWeight="700" color="error.700">
+              文档中仍有 {exportPlaceholderAlert?.items.length || 0} 处待补素材占位
+            </AlertDialogHeader>
+            <AlertDialogBody fontSize="sm" color="gray.700">
+              <Text mb={2.5}>
+                以下位置尚未替换为真实证明素材图片；若继续导出，Word / PDF 中将保留醒目的红字灰框占位提示，方便您在本地手动插图：
+              </Text>
+              <Box
+                p={2.5}
+                borderRadius="lg"
+                bg="error.50"
+                border="1px solid"
+                borderColor="error.200"
+                maxH="180px"
+                overflowY="auto"
+              >
+                {(exportPlaceholderAlert?.items || []).slice(0, 8).map((item, idx) => (
+                  <Text key={`${item.pos}-${idx}`} fontSize="xs" color="error.800" py={0.5}>
+                    {idx + 1}. {item.attrs.name || "待补充证明素材"}
+                    {item.attrs.reason ? `（${item.attrs.reason}）` : ""}
+                  </Text>
+                ))}
+                {(exportPlaceholderAlert?.items.length || 0) > 8 && (
+                  <Text fontSize="xs" color="error.600" mt={1}>
+                    ……等共 {exportPlaceholderAlert?.items.length} 处未补齐
+                  </Text>
+                )}
+              </Box>
+            </AlertDialogBody>
+            <AlertDialogFooter gap={2}>
+              <Button
+                ref={exportAlertCancelRef}
+                size="sm"
+                bg="primary.600"
+                color="white"
+                _hover={{ bg: "primary.700" }}
+                onClick={() => {
+                  setExportPlaceholderAlert(null);
+                  editorRef.current?.scrollToPlaceholder(0);
+                }}
+              >
+                返回定位补齐
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                colorScheme="red"
+                onClick={confirmProceedExportWithPlaceholders}
+              >
+                仍要继续导出
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialogOverlay>
+      </AlertDialog>
     </Flex>
   );
 }

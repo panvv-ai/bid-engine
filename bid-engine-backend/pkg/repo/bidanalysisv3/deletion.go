@@ -195,6 +195,7 @@ func deleteProjectDataTx(tx *gorm.DB, projectID int64) error {
 	}{
 		{"条款证据", &model.BidAnalysisV3ClauseEvidence{}},
 		{"字段值证据", &model.BidAnalysisV3FieldValueEvidence{}},
+		{"标书蓝图节点富规格", &model.BidBlueprintNodeSpec{}},
 		{"标书蓝图节点", &model.BidAnalysisV3Blueprint{}},
 		{"标书蓝图生成记录", &model.BidAnalysisV3BlueprintGeneration{}},
 		{"解析摘要", &model.BidAnalysisV3Summary{}},
