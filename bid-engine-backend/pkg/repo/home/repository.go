@@ -188,21 +188,28 @@ func (r *Repository) Stats(ctx context.Context, userID int64, start, end time.Ti
 	breakdown := map[string]int64{
 		"qualification": 0,
 		"performance":   0,
+		"personnel":     0,
+		"product":       0,
 		"template":      0,
 	}
-	materialTables := map[string]string{
-		"qualification": "material_qualification",
-		"performance":   "material_performance",
-		"template":      "material_template",
+	var assetRows []struct {
+		AssetType string `gorm:"column:asset_type"`
+		Cnt       int64  `gorm:"column:cnt"`
+	}
+	if err := r.db.WithContext(ctx).
+		Table("material_asset").
+		Select("asset_type, COUNT(*) AS cnt").
+		Where("user_id = ? AND status = 1", userID).
+		Group("asset_type").
+		Scan(&assetRows).Error; err != nil {
+		return nil, StatsSummary{}, fmt.Errorf("count material_asset: %w", err)
 	}
 	var materialTotal int64
-	for key, table := range materialTables {
-		var count int64
-		if err := r.db.WithContext(ctx).Table(table).Where("user_id = ?", userID).Count(&count).Error; err != nil {
-			return nil, StatsSummary{}, fmt.Errorf("count material %s: %w", key, err)
+	for _, row := range assetRows {
+		if row.AssetType != "" {
+			breakdown[row.AssetType] = row.Cnt
 		}
-		breakdown[key] = count
-		materialTotal += count
+		materialTotal += row.Cnt
 	}
 	modules[ModuleMaterial] = ModuleStat{Count: materialTotal, Breakdown: breakdown}
 

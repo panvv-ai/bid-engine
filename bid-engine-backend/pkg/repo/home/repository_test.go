@@ -73,9 +73,12 @@ func setupHomeTestDB(t *testing.T) *gorm.DB {
 			create_time INTEGER NOT NULL,
 			update_time INTEGER NOT NULL
 		)`,
-		`CREATE TABLE material_qualification (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL)`,
-		`CREATE TABLE material_performance (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL)`,
-		`CREATE TABLE material_template (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL)`,
+		`CREATE TABLE material_asset (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			asset_type TEXT NOT NULL,
+			status INTEGER NOT NULL DEFAULT 1
+		)`,
 		`CREATE TABLE tender_intel_favorite (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, notice_id INTEGER NOT NULL, created_at DATETIME NOT NULL)`,
 		`CREATE TABLE bid_gen_export_record (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, status TEXT NOT NULL, user_id INTEGER NOT NULL, created_at DATETIME NOT NULL)`,
 		`CREATE TABLE bid_review_v2_export_record (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created_at DATETIME NOT NULL)`,
@@ -134,9 +137,8 @@ func TestHomeStatsAndRecentWorkUsesReviewV2AndPriorityOrder(t *testing.T) {
 		now.Unix()-600, now.Unix()-300,
 	).Error)
 
-	// 素材库
-	require.NoError(t, db.Exec(`INSERT INTO material_qualification (user_id) VALUES (10), (10)`).Error)
-	require.NoError(t, db.Exec(`INSERT INTO material_performance (user_id) VALUES (10)`).Error)
+	// 素材库（统一主表 material_asset，归档记录 status=0 不计入）
+	require.NoError(t, db.Exec(`INSERT INTO material_asset (user_id, asset_type, status) VALUES (10, 'qualification', 1), (10, 'qualification', 1), (10, 'performance', 1), (10, 'template', 0)`).Error)
 
 	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, -1, 0)
 	modules, summary, err := repo.Stats(ctx, 10, start, now.Add(time.Minute))

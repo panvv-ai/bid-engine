@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -26,84 +25,15 @@ func (s *svcImpl) DeleteMaterialGraphForUser(ctx context.Context, userID, id int
 	return s.deleteAssetGraphTx(ctx, userID, id)
 }
 
-func listMaterialsUnion(db *gorm.DB, ctx context.Context, param ListParam) ([]*entity.MaterialListItem, int64, error) {
-	tables := []string{"material_qualification", "material_performance", "material_template"}
-	var all []*entity.MaterialListItem
-	var total int64
-
-	for _, table := range tables {
-		p := param
-		p.PageNum = 1
-		p.PageSize = 10000 // fetch all, merge + paginate in Go
-		list, count, err := listMaterialsGeneric(db, ctx, table, p)
-		if err != nil {
-			return nil, 0, err
-		}
-		total += count
-		all = append(all, list...)
-	}
-
-	sort.Slice(all, func(i, j int) bool { return all[i].ID > all[j].ID })
-
-	offset := (param.PageNum - 1) * param.PageSize
-	if offset >= len(all) {
-		return []*entity.MaterialListItem{}, total, nil
-	}
-	end := offset + param.PageSize
-	if end > len(all) {
-		end = len(all)
-	}
-	return all[offset:end], total, nil
-}
-
-// MaterialSummary 跨表物料摘要
+// MaterialSummary 素材摘要
 type MaterialSummary struct {
 	ID          int64
 	Name        string
-	Type        string // "qualification", "performance", "template"
+	Type        string
 	Description string
 	UserID      int64
 	CompanyID   int32
 	CreatedAt   time.Time
-}
-
-// LookupMaterial 跨三张物料表查询物料摘要
-func (s *svcImpl) LookupMaterial(c *gin.Context, id int64) (*MaterialSummary, error) {
-	if c == nil || id <= 0 {
-		return nil, fmt.Errorf("invalid params")
-	}
-	tables := []struct {
-		table string
-		typ   string
-	}{
-		{"material_qualification", "qualification"},
-		{"material_performance", "performance"},
-		{"material_template", "template"},
-	}
-	for _, t := range tables {
-		var row struct {
-			ID          int64
-			Name        string
-			Description string
-			UserID      int64
-			CompanyID   int32
-			CreatedAt   time.Time
-		}
-		err := s.db.WithContext(c).Table(t.table).
-			Select("id, name, description, user_id, company_id, created_at").
-			Where("id = ?", id).Scan(&row).Error
-		if err != nil {
-			continue
-		}
-		if row.ID > 0 {
-			return &MaterialSummary{
-				ID: row.ID, Name: row.Name, Type: t.typ,
-				Description: row.Description, UserID: row.UserID,
-				CompanyID: row.CompanyID, CreatedAt: row.CreatedAt,
-			}, nil
-		}
-	}
-	return nil, fmt.Errorf("material not found: %d", id)
 }
 
 func (s *svcImpl) LookupMaterialForUser(ctx context.Context, userID, id int64) (*MaterialSummary, error) {
@@ -122,59 +52,6 @@ func (s *svcImpl) LookupMaterialForUser(ctx context.Context, userID, id int64) (
 		Description: a.Description, UserID: a.UserID,
 		CompanyID: a.CompanyID, CreatedAt: a.CreatedAt,
 	}, nil
-}
-
-// LookupMaterials 跨三张物料表批量查询物料摘要
-func (s *svcImpl) LookupMaterials(c *gin.Context, ids []int64) ([]*MaterialSummary, error) {
-	if c == nil || len(ids) == 0 {
-		return nil, nil
-	}
-	// deduplicate
-	seen := make(map[int64]bool, len(ids))
-	clean := make([]int64, 0, len(ids))
-	for _, id := range ids {
-		if id <= 0 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		clean = append(clean, id)
-	}
-	if len(clean) == 0 {
-		return nil, nil
-	}
-
-	tables := []struct {
-		table string
-		typ   string
-	}{
-		{"material_qualification", "qualification"},
-		{"material_performance", "performance"},
-		{"material_template", "template"},
-	}
-	var result []*MaterialSummary
-	for _, t := range tables {
-		var rows []struct {
-			ID          int64
-			Name        string
-			Description string
-			UserID      int64
-			CompanyID   int32
-			CreatedAt   time.Time
-		}
-		if err := s.db.WithContext(c).Table(t.table).
-			Select("id, name, description, user_id, company_id, created_at").
-			Where("id IN ?", clean).Scan(&rows).Error; err != nil {
-			continue
-		}
-		for _, row := range rows {
-			result = append(result, &MaterialSummary{
-				ID: row.ID, Name: row.Name, Type: t.typ,
-				Description: row.Description, UserID: row.UserID,
-				CompanyID: row.CompanyID, CreatedAt: row.CreatedAt,
-			})
-		}
-	}
-	return result, nil
 }
 
 func (s *svcImpl) LookupMaterialsForUser(ctx context.Context, userID int64, ids []int64) ([]*MaterialSummary, error) {
@@ -210,32 +87,6 @@ func (s *svcImpl) LookupMaterialsForUser(ctx context.Context, userID int64, ids 
 	return result, nil
 }
 
-func (s *svcImpl) ListCompanies(c *gin.Context) ([]*entity.MaterialCompanyOption, error) {
-	var all []*entity.MaterialCompanyOption
-	tables := []string{"material_qualification", "material_performance", "material_template"}
-	for _, table := range tables {
-		var out []*entity.MaterialCompanyOption
-		if err := s.db.WithContext(c).
-			Table(table + " m").
-			Select("DISTINCT m.company_id as company_id, c.name").
-			Joins("JOIN company c ON m.company_id = c.id").
-			Where("m.company_id IS NOT NULL AND m.company_id > 0").
-			Scan(&out).Error; err != nil {
-			continue
-		}
-		all = append(all, out...)
-	}
-	seen := make(map[int32]bool, len(all))
-	uniq := make([]*entity.MaterialCompanyOption, 0, len(all))
-	for _, o := range all {
-		if o != nil && !seen[o.CompanyID] {
-			seen[o.CompanyID] = true
-			uniq = append(uniq, o)
-		}
-	}
-	return uniq, nil
-}
-
 func (s *svcImpl) ListCompaniesForUser(ctx context.Context, userID int64) ([]*entity.MaterialCompanyOption, error) {
 	if userID <= 0 {
 		return nil, gorm.ErrRecordNotFound
@@ -249,32 +100,6 @@ func (s *svcImpl) ListCompaniesForUser(ctx context.Context, userID int64) ([]*en
 		return nil, err
 	}
 	return options, nil
-}
-
-func (s *svcImpl) ListUsers(c *gin.Context) ([]*entity.MaterialUserOption, error) {
-	var all []*entity.MaterialUserOption
-	tables := []string{"material_qualification", "material_performance", "material_template"}
-	for _, table := range tables {
-		var out []*entity.MaterialUserOption
-		if err := s.db.WithContext(c).
-			Table(table + " m").
-			Select("DISTINCT m.user_id as user_id, CASE WHEN u.nickname <> '' THEN u.nickname ELSE u.username END as name").
-			Joins("JOIN user u ON m.user_id = u.user_id").
-			Where("m.user_id IS NOT NULL AND m.user_id > 0").
-			Scan(&out).Error; err != nil {
-			continue
-		}
-		all = append(all, out...)
-	}
-	seen := make(map[int64]bool, len(all))
-	uniq := make([]*entity.MaterialUserOption, 0, len(all))
-	for _, o := range all {
-		if o != nil && !seen[o.UserID] {
-			seen[o.UserID] = true
-			uniq = append(uniq, o)
-		}
-	}
-	return uniq, nil
 }
 
 func (s *svcImpl) ListUsersForUser(ctx context.Context, userID int64) ([]*entity.MaterialUserOption, error) {
@@ -573,227 +398,4 @@ func (s *svcImpl) DeleteOcrResultsByMaterialID(c *gin.Context, materialID int64)
 	m := query.Use(s.db).MaterialOcrResult
 	_, err := m.WithContext(c).Where(m.MaterialID.Eq(materialID)).Delete(&model.MaterialOcrResult{})
 	return err
-}
-
-// ========== 三张独立物料表 CRUD ==========
-
-var typeDisplayNames = map[string]string{
-	"material_qualification": "企业资质",
-	"material_performance":   "企业业绩",
-	"material_template":      "文档模板",
-}
-
-var typeCodes = map[string]string{
-	"material_qualification": "qualification",
-	"material_performance":   "performance",
-	"material_template":      "template",
-}
-
-func buildMaterialListItem(m MaterialInfoRow, table string) *entity.MaterialListItem {
-	tc := typeCodes[table]
-	tn := typeDisplayNames[table]
-	return &entity.MaterialListItem{
-		ID: m.ID, Name: m.Name, Type: tc, TypeName: tn,
-		Description: m.Description, CompanyID: m.CompanyID, CompanyName: m.CompanyName,
-		UserID: m.UserID, UserName: m.UserName, CreatedTime: m.CreatedAt.Format("2006-1-2 15:04:05"),
-	}
-}
-
-type MaterialInfoRow struct {
-	ID          int64
-	Name        string
-	Description string
-	UserID      int64
-	CompanyID   int32
-	UserName    string
-	CompanyName string
-	CreatedAt   time.Time
-}
-
-func listMaterialsGeneric(db *gorm.DB, ctx context.Context, table string, param ListParam) ([]*entity.MaterialListItem, int64, error) {
-	if param.AuthUserID <= 0 {
-		return nil, 0, gorm.ErrRecordNotFound
-	}
-	var total int64
-	alias := "m"
-	base := db.WithContext(ctx).Table(table+" AS "+alias).
-		Joins("LEFT JOIN user u ON u.user_id = m.user_id").
-		Joins("LEFT JOIN company c ON c.id = m.company_id").
-		Where("m.user_id = ?", param.AuthUserID)
-	if param.Keyword != "" {
-		kw := "%" + param.Keyword + "%"
-		base = base.Where("(m.name LIKE ? OR m.description LIKE ?)", kw, kw)
-	}
-	if err := base.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	if total == 0 {
-		return []*entity.MaterialListItem{}, 0, nil
-	}
-
-	var rows []MaterialInfoRow
-	offset := (param.PageNum - 1) * param.PageSize
-	if err := base.Select("m.id, m.name, m.description, m.user_id, m.company_id, m.created_at, u.nickname AS user_name, c.name AS company_name").
-		Order("m.id DESC").Offset(offset).Limit(param.PageSize).Find(&rows).Error; err != nil {
-		return nil, 0, err
-	}
-
-	list := make([]*entity.MaterialListItem, 0, len(rows))
-	for _, r := range rows {
-		list = append(list, buildMaterialListItem(r, table))
-	}
-	return list, total, nil
-}
-
-// ---- Qualification ----
-func (s *svcImpl) CreateQualification(c *gin.Context, m *model.MaterialQualification) error {
-	return s.db.WithContext(c).Create(m).Error
-}
-func (s *svcImpl) GetQualification(c *gin.Context, id int64) (*model.MaterialQualification, error) {
-	var m model.MaterialQualification
-	if err := s.db.WithContext(c).Where("id = ?", id).First(&m).Error; err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
-func (s *svcImpl) GetQualificationForUser(ctx context.Context, userID, id int64) (*model.MaterialQualification, error) {
-	if userID <= 0 || id <= 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	var material model.MaterialQualification
-	if err := s.db.WithContext(ctx).Where("id = ? AND user_id = ?", id, userID).First(&material).Error; err != nil {
-		return nil, err
-	}
-	return &material, nil
-}
-func (s *svcImpl) ListQualifications(c *gin.Context, param ListParam) ([]*entity.MaterialListItem, int64, error) {
-	return listMaterialsGeneric(s.db, c, "material_qualification", param)
-}
-func (s *svcImpl) UpdateQualification(c *gin.Context, id int64, fields map[string]interface{}) error {
-	return s.db.WithContext(c).Table("material_qualification").Where("id = ?", id).Updates(fields).Error
-}
-func (s *svcImpl) UpdateQualificationForUser(ctx context.Context, userID, id int64, fields map[string]interface{}) error {
-	result := s.db.WithContext(ctx).Table("material_qualification").Where("id = ? AND user_id = ?", id, userID).Updates(fields)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-func (s *svcImpl) DeleteQualification(c *gin.Context, id int64) error {
-	return s.db.WithContext(c).Table("material_qualification").Where("id = ?", id).Delete(&model.MaterialQualification{}).Error
-}
-func (s *svcImpl) DeleteQualificationForUser(ctx context.Context, userID, id int64) error {
-	result := s.db.WithContext(ctx).Where("id = ? AND user_id = ?", id, userID).Delete(&model.MaterialQualification{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
-// ---- Performance ----
-func (s *svcImpl) CreatePerformance(c *gin.Context, m *model.MaterialPerformance) error {
-	return s.db.WithContext(c).Create(m).Error
-}
-func (s *svcImpl) GetPerformance(c *gin.Context, id int64) (*model.MaterialPerformance, error) {
-	var m model.MaterialPerformance
-	if err := s.db.WithContext(c).Where("id = ?", id).First(&m).Error; err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
-func (s *svcImpl) GetPerformanceForUser(ctx context.Context, userID, id int64) (*model.MaterialPerformance, error) {
-	if userID <= 0 || id <= 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	var material model.MaterialPerformance
-	if err := s.db.WithContext(ctx).Where("id = ? AND user_id = ?", id, userID).First(&material).Error; err != nil {
-		return nil, err
-	}
-	return &material, nil
-}
-func (s *svcImpl) ListPerformances(c *gin.Context, param ListParam) ([]*entity.MaterialListItem, int64, error) {
-	return listMaterialsGeneric(s.db, c, "material_performance", param)
-}
-func (s *svcImpl) UpdatePerformance(c *gin.Context, id int64, fields map[string]interface{}) error {
-	return s.db.WithContext(c).Table("material_performance").Where("id = ?", id).Updates(fields).Error
-}
-func (s *svcImpl) UpdatePerformanceForUser(ctx context.Context, userID, id int64, fields map[string]interface{}) error {
-	result := s.db.WithContext(ctx).Table("material_performance").Where("id = ? AND user_id = ?", id, userID).Updates(fields)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-func (s *svcImpl) DeletePerformance(c *gin.Context, id int64) error {
-	return s.db.WithContext(c).Table("material_performance").Where("id = ?", id).Delete(&model.MaterialPerformance{}).Error
-}
-func (s *svcImpl) DeletePerformanceForUser(ctx context.Context, userID, id int64) error {
-	result := s.db.WithContext(ctx).Where("id = ? AND user_id = ?", id, userID).Delete(&model.MaterialPerformance{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-
-// ---- Template ----
-func (s *svcImpl) CreateTemplate(c *gin.Context, m *model.MaterialTemplate) error {
-	return s.db.WithContext(c).Create(m).Error
-}
-func (s *svcImpl) GetTemplate(c *gin.Context, id int64) (*model.MaterialTemplate, error) {
-	var m model.MaterialTemplate
-	if err := s.db.WithContext(c).Where("id = ?", id).First(&m).Error; err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
-func (s *svcImpl) GetTemplateForUser(ctx context.Context, userID, id int64) (*model.MaterialTemplate, error) {
-	if userID <= 0 || id <= 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	var material model.MaterialTemplate
-	if err := s.db.WithContext(ctx).Where("id = ? AND user_id = ?", id, userID).First(&material).Error; err != nil {
-		return nil, err
-	}
-	return &material, nil
-}
-func (s *svcImpl) ListTemplates(c *gin.Context, param ListParam) ([]*entity.MaterialListItem, int64, error) {
-	return listMaterialsGeneric(s.db, c, "material_template", param)
-}
-func (s *svcImpl) UpdateTemplate(c *gin.Context, id int64, fields map[string]interface{}) error {
-	return s.db.WithContext(c).Table("material_template").Where("id = ?", id).Updates(fields).Error
-}
-func (s *svcImpl) UpdateTemplateForUser(ctx context.Context, userID, id int64, fields map[string]interface{}) error {
-	result := s.db.WithContext(ctx).Table("material_template").Where("id = ? AND user_id = ?", id, userID).Updates(fields)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
-}
-func (s *svcImpl) DeleteTemplate(c *gin.Context, id int64) error {
-	return s.db.WithContext(c).Table("material_template").Where("id = ?", id).Delete(&model.MaterialTemplate{}).Error
-}
-func (s *svcImpl) DeleteTemplateForUser(ctx context.Context, userID, id int64) error {
-	result := s.db.WithContext(ctx).Where("id = ? AND user_id = ?", id, userID).Delete(&model.MaterialTemplate{})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
-	}
-	return nil
 }

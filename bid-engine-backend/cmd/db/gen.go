@@ -20,16 +20,12 @@ func main() {
 	// 初始化数据库
 	g.UseDB(storage.GetDB())
 
-	// 素材库
+	// 素材库（material_asset 统一资产主表由手写 model/material_asset.go 维护）
 	g.ApplyBasic(g.GenerateModel("material_file_info"))
 	g.ApplyBasic(g.GenerateModel("material_image_info"))
 	g.ApplyBasic(g.GenerateModel("material_ocr_result"))
-	g.ApplyBasic(g.GenerateModel("material_performance"))
-	g.ApplyBasic(g.GenerateModel("material_qualification"))
-	g.ApplyBasic(g.GenerateModel("material_template"))
 
-	// 投标文件生成（旧 bid_project 表保留历史数据，继续生成以兼容存量代码）
-	g.ApplyBasic(g.GenerateModel("bid_project"))
+	// 投标文件生成
 	g.ApplyBasic(g.GenerateModel("bid_gen_project",
 		gen.FieldType("blueprint_generation_id", "*int64"),
 	))
@@ -106,16 +102,6 @@ func main() {
 	))
 	g.ApplyBasic(g.GenerateModel("bid_analysis_v3_deletion_object"))
 
-	// 投标书审核（bid-audit）
-	g.ApplyBasic(g.GenerateModel("bid_review_project"))
-	g.ApplyBasic(g.GenerateModel("bid_review_file"))
-	g.ApplyBasic(g.GenerateModel("bid_review_check_item", gen.FieldType("reviewed_at", "*time.Time")))
-	g.ApplyBasic(g.GenerateModel("bid_review_op_log"))
-	g.ApplyBasic(g.GenerateModel("bid_review_export_record"))
-
-	// 企业模板
-	g.ApplyBasic(g.GenerateModel("enterprise_template"))
-
 	// 用户与公司
 	g.ApplyBasic(g.GenerateModel("company"))
 	g.ApplyBasic(g.GenerateModel("user"))
@@ -123,17 +109,8 @@ func main() {
 	g.ApplyBasic(g.GenerateModel("user_extra_profile"))
 	g.ApplyBasic(g.GenerateModel("user_llm_config"))
 
-	// KV 存储
-	g.ApplyBasic(g.GenerateModel("kv"))
-
 	// 反馈管理
 	g.ApplyBasic(g.GenerateModel("feedback_record"))
-
-	// 任务队列
-	g.ApplyBasic(g.GenerateModel("task_queue"))
-
-	// 审核记录
-	g.ApplyBasic(g.GenerateModel("audit"))
 
 	// 全局模型配置（平台级后台任务，例如招标情报站）
 	g.ApplyBasic(g.GenerateModel("system_llm_config"))

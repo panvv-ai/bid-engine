@@ -18,7 +18,6 @@ import (
 func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 	return &Query{
 		db:                                 db,
-		Audit:                              newAudit(db, opts...),
 		BidAnalysisV3Blueprint:             newBidAnalysisV3Blueprint(db, opts...),
 		BidAnalysisV3BlueprintGeneration:   newBidAnalysisV3BlueprintGeneration(db, opts...),
 		BidAnalysisV3Chapter:               newBidAnalysisV3Chapter(db, opts...),
@@ -64,25 +63,13 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		BidGenProject:                      newBidGenProject(db, opts...),
 		BidGenSourceSnapshot:               newBidGenSourceSnapshot(db, opts...),
 		BidGenTask:                         newBidGenTask(db, opts...),
-		BidProject:                         newBidProject(db, opts...),
-		BidReviewCheckItem:                 newBidReviewCheckItem(db, opts...),
-		BidReviewExportRecord:              newBidReviewExportRecord(db, opts...),
-		BidReviewFile:                      newBidReviewFile(db, opts...),
-		BidReviewOpLog:                     newBidReviewOpLog(db, opts...),
-		BidReviewProject:                   newBidReviewProject(db, opts...),
 		Company:                            newCompany(db, opts...),
-		EnterpriseTemplate:                 newEnterpriseTemplate(db, opts...),
 		FeedbackRecord:                     newFeedbackRecord(db, opts...),
 		FeishuAccountBinding:               newFeishuAccountBinding(db, opts...),
-		Kv:                                 newKv(db, opts...),
 		MaterialFileInfo:                   newMaterialFileInfo(db, opts...),
 		MaterialImageInfo:                  newMaterialImageInfo(db, opts...),
 		MaterialOcrResult:                  newMaterialOcrResult(db, opts...),
-		MaterialPerformance:                newMaterialPerformance(db, opts...),
-		MaterialQualification:              newMaterialQualification(db, opts...),
-		MaterialTemplate:                   newMaterialTemplate(db, opts...),
 		SystemLlmConfig:                    newSystemLlmConfig(db, opts...),
-		TaskQueue:                          newTaskQueue(db, opts...),
 		TenderIntelAlert:                   newTenderIntelAlert(db, opts...),
 		TenderIntelCollectRun:              newTenderIntelCollectRun(db, opts...),
 		TenderIntelCollectSchedule:         newTenderIntelCollectSchedule(db, opts...),
@@ -104,7 +91,6 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 type Query struct {
 	db *gorm.DB
 
-	Audit                              audit
 	BidAnalysisV3Blueprint             bidAnalysisV3Blueprint
 	BidAnalysisV3BlueprintGeneration   bidAnalysisV3BlueprintGeneration
 	BidAnalysisV3Chapter               bidAnalysisV3Chapter
@@ -150,25 +136,13 @@ type Query struct {
 	BidGenProject                      bidGenProject
 	BidGenSourceSnapshot               bidGenSourceSnapshot
 	BidGenTask                         bidGenTask
-	BidProject                         bidProject
-	BidReviewCheckItem                 bidReviewCheckItem
-	BidReviewExportRecord              bidReviewExportRecord
-	BidReviewFile                      bidReviewFile
-	BidReviewOpLog                     bidReviewOpLog
-	BidReviewProject                   bidReviewProject
 	Company                            company
-	EnterpriseTemplate                 enterpriseTemplate
 	FeedbackRecord                     feedbackRecord
 	FeishuAccountBinding               feishuAccountBinding
-	Kv                                 kv
 	MaterialFileInfo                   materialFileInfo
 	MaterialImageInfo                  materialImageInfo
 	MaterialOcrResult                  materialOcrResult
-	MaterialPerformance                materialPerformance
-	MaterialQualification              materialQualification
-	MaterialTemplate                   materialTemplate
 	SystemLlmConfig                    systemLlmConfig
-	TaskQueue                          taskQueue
 	TenderIntelAlert                   tenderIntelAlert
 	TenderIntelCollectRun              tenderIntelCollectRun
 	TenderIntelCollectSchedule         tenderIntelCollectSchedule
@@ -191,7 +165,6 @@ func (q *Query) Available() bool { return q.db != nil }
 func (q *Query) clone(db *gorm.DB) *Query {
 	return &Query{
 		db:                                 db,
-		Audit:                              q.Audit.clone(db),
 		BidAnalysisV3Blueprint:             q.BidAnalysisV3Blueprint.clone(db),
 		BidAnalysisV3BlueprintGeneration:   q.BidAnalysisV3BlueprintGeneration.clone(db),
 		BidAnalysisV3Chapter:               q.BidAnalysisV3Chapter.clone(db),
@@ -237,25 +210,13 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		BidGenProject:                      q.BidGenProject.clone(db),
 		BidGenSourceSnapshot:               q.BidGenSourceSnapshot.clone(db),
 		BidGenTask:                         q.BidGenTask.clone(db),
-		BidProject:                         q.BidProject.clone(db),
-		BidReviewCheckItem:                 q.BidReviewCheckItem.clone(db),
-		BidReviewExportRecord:              q.BidReviewExportRecord.clone(db),
-		BidReviewFile:                      q.BidReviewFile.clone(db),
-		BidReviewOpLog:                     q.BidReviewOpLog.clone(db),
-		BidReviewProject:                   q.BidReviewProject.clone(db),
 		Company:                            q.Company.clone(db),
-		EnterpriseTemplate:                 q.EnterpriseTemplate.clone(db),
 		FeedbackRecord:                     q.FeedbackRecord.clone(db),
 		FeishuAccountBinding:               q.FeishuAccountBinding.clone(db),
-		Kv:                                 q.Kv.clone(db),
 		MaterialFileInfo:                   q.MaterialFileInfo.clone(db),
 		MaterialImageInfo:                  q.MaterialImageInfo.clone(db),
 		MaterialOcrResult:                  q.MaterialOcrResult.clone(db),
-		MaterialPerformance:                q.MaterialPerformance.clone(db),
-		MaterialQualification:              q.MaterialQualification.clone(db),
-		MaterialTemplate:                   q.MaterialTemplate.clone(db),
 		SystemLlmConfig:                    q.SystemLlmConfig.clone(db),
-		TaskQueue:                          q.TaskQueue.clone(db),
 		TenderIntelAlert:                   q.TenderIntelAlert.clone(db),
 		TenderIntelCollectRun:              q.TenderIntelCollectRun.clone(db),
 		TenderIntelCollectSchedule:         q.TenderIntelCollectSchedule.clone(db),
@@ -285,7 +246,6 @@ func (q *Query) WriteDB() *Query {
 func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 	return &Query{
 		db:                                 db,
-		Audit:                              q.Audit.replaceDB(db),
 		BidAnalysisV3Blueprint:             q.BidAnalysisV3Blueprint.replaceDB(db),
 		BidAnalysisV3BlueprintGeneration:   q.BidAnalysisV3BlueprintGeneration.replaceDB(db),
 		BidAnalysisV3Chapter:               q.BidAnalysisV3Chapter.replaceDB(db),
@@ -331,25 +291,13 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		BidGenProject:                      q.BidGenProject.replaceDB(db),
 		BidGenSourceSnapshot:               q.BidGenSourceSnapshot.replaceDB(db),
 		BidGenTask:                         q.BidGenTask.replaceDB(db),
-		BidProject:                         q.BidProject.replaceDB(db),
-		BidReviewCheckItem:                 q.BidReviewCheckItem.replaceDB(db),
-		BidReviewExportRecord:              q.BidReviewExportRecord.replaceDB(db),
-		BidReviewFile:                      q.BidReviewFile.replaceDB(db),
-		BidReviewOpLog:                     q.BidReviewOpLog.replaceDB(db),
-		BidReviewProject:                   q.BidReviewProject.replaceDB(db),
 		Company:                            q.Company.replaceDB(db),
-		EnterpriseTemplate:                 q.EnterpriseTemplate.replaceDB(db),
 		FeedbackRecord:                     q.FeedbackRecord.replaceDB(db),
 		FeishuAccountBinding:               q.FeishuAccountBinding.replaceDB(db),
-		Kv:                                 q.Kv.replaceDB(db),
 		MaterialFileInfo:                   q.MaterialFileInfo.replaceDB(db),
 		MaterialImageInfo:                  q.MaterialImageInfo.replaceDB(db),
 		MaterialOcrResult:                  q.MaterialOcrResult.replaceDB(db),
-		MaterialPerformance:                q.MaterialPerformance.replaceDB(db),
-		MaterialQualification:              q.MaterialQualification.replaceDB(db),
-		MaterialTemplate:                   q.MaterialTemplate.replaceDB(db),
 		SystemLlmConfig:                    q.SystemLlmConfig.replaceDB(db),
-		TaskQueue:                          q.TaskQueue.replaceDB(db),
 		TenderIntelAlert:                   q.TenderIntelAlert.replaceDB(db),
 		TenderIntelCollectRun:              q.TenderIntelCollectRun.replaceDB(db),
 		TenderIntelCollectSchedule:         q.TenderIntelCollectSchedule.replaceDB(db),
@@ -369,7 +317,6 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 }
 
 type queryCtx struct {
-	Audit                              *auditDo
 	BidAnalysisV3Blueprint             *bidAnalysisV3BlueprintDo
 	BidAnalysisV3BlueprintGeneration   *bidAnalysisV3BlueprintGenerationDo
 	BidAnalysisV3Chapter               *bidAnalysisV3ChapterDo
@@ -415,25 +362,13 @@ type queryCtx struct {
 	BidGenProject                      *bidGenProjectDo
 	BidGenSourceSnapshot               *bidGenSourceSnapshotDo
 	BidGenTask                         *bidGenTaskDo
-	BidProject                         *bidProjectDo
-	BidReviewCheckItem                 *bidReviewCheckItemDo
-	BidReviewExportRecord              *bidReviewExportRecordDo
-	BidReviewFile                      *bidReviewFileDo
-	BidReviewOpLog                     *bidReviewOpLogDo
-	BidReviewProject                   *bidReviewProjectDo
 	Company                            *companyDo
-	EnterpriseTemplate                 *enterpriseTemplateDo
 	FeedbackRecord                     *feedbackRecordDo
 	FeishuAccountBinding               *feishuAccountBindingDo
-	Kv                                 *kvDo
 	MaterialFileInfo                   *materialFileInfoDo
 	MaterialImageInfo                  *materialImageInfoDo
 	MaterialOcrResult                  *materialOcrResultDo
-	MaterialPerformance                *materialPerformanceDo
-	MaterialQualification              *materialQualificationDo
-	MaterialTemplate                   *materialTemplateDo
 	SystemLlmConfig                    *systemLlmConfigDo
-	TaskQueue                          *taskQueueDo
 	TenderIntelAlert                   *tenderIntelAlertDo
 	TenderIntelCollectRun              *tenderIntelCollectRunDo
 	TenderIntelCollectSchedule         *tenderIntelCollectScheduleDo
@@ -453,7 +388,6 @@ type queryCtx struct {
 
 func (q *Query) WithContext(ctx context.Context) *queryCtx {
 	return &queryCtx{
-		Audit:                              q.Audit.WithContext(ctx),
 		BidAnalysisV3Blueprint:             q.BidAnalysisV3Blueprint.WithContext(ctx),
 		BidAnalysisV3BlueprintGeneration:   q.BidAnalysisV3BlueprintGeneration.WithContext(ctx),
 		BidAnalysisV3Chapter:               q.BidAnalysisV3Chapter.WithContext(ctx),
@@ -499,25 +433,13 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		BidGenProject:                      q.BidGenProject.WithContext(ctx),
 		BidGenSourceSnapshot:               q.BidGenSourceSnapshot.WithContext(ctx),
 		BidGenTask:                         q.BidGenTask.WithContext(ctx),
-		BidProject:                         q.BidProject.WithContext(ctx),
-		BidReviewCheckItem:                 q.BidReviewCheckItem.WithContext(ctx),
-		BidReviewExportRecord:              q.BidReviewExportRecord.WithContext(ctx),
-		BidReviewFile:                      q.BidReviewFile.WithContext(ctx),
-		BidReviewOpLog:                     q.BidReviewOpLog.WithContext(ctx),
-		BidReviewProject:                   q.BidReviewProject.WithContext(ctx),
 		Company:                            q.Company.WithContext(ctx),
-		EnterpriseTemplate:                 q.EnterpriseTemplate.WithContext(ctx),
 		FeedbackRecord:                     q.FeedbackRecord.WithContext(ctx),
 		FeishuAccountBinding:               q.FeishuAccountBinding.WithContext(ctx),
-		Kv:                                 q.Kv.WithContext(ctx),
 		MaterialFileInfo:                   q.MaterialFileInfo.WithContext(ctx),
 		MaterialImageInfo:                  q.MaterialImageInfo.WithContext(ctx),
 		MaterialOcrResult:                  q.MaterialOcrResult.WithContext(ctx),
-		MaterialPerformance:                q.MaterialPerformance.WithContext(ctx),
-		MaterialQualification:              q.MaterialQualification.WithContext(ctx),
-		MaterialTemplate:                   q.MaterialTemplate.WithContext(ctx),
 		SystemLlmConfig:                    q.SystemLlmConfig.WithContext(ctx),
-		TaskQueue:                          q.TaskQueue.WithContext(ctx),
 		TenderIntelAlert:                   q.TenderIntelAlert.WithContext(ctx),
 		TenderIntelCollectRun:              q.TenderIntelCollectRun.WithContext(ctx),
 		TenderIntelCollectSchedule:         q.TenderIntelCollectSchedule.WithContext(ctx),

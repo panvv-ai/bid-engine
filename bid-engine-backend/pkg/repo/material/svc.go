@@ -79,25 +79,6 @@ type Service interface {
 	MarkAssetsIndexSynced(ctx context.Context, userID int64, ids []int64) error
 	GetAssetStatsForUser(ctx context.Context, userID int64) (*entity.MaterialAssetStatsResp, error)
 
-	// 兼容旧签名的分类 CRUD（底层已全部路由至统一主表 material_asset）
-	CreateQualification(c *gin.Context, m *model.MaterialQualification) error
-	GetQualificationForUser(ctx context.Context, userID, id int64) (*model.MaterialQualification, error)
-	ListQualifications(c *gin.Context, param ListParam) ([]*entity.MaterialListItem, int64, error)
-	UpdateQualificationForUser(ctx context.Context, userID, id int64, fields map[string]interface{}) error
-	DeleteQualificationForUser(ctx context.Context, userID, id int64) error
-
-	CreatePerformance(c *gin.Context, m *model.MaterialPerformance) error
-	GetPerformanceForUser(ctx context.Context, userID, id int64) (*model.MaterialPerformance, error)
-	ListPerformances(c *gin.Context, param ListParam) ([]*entity.MaterialListItem, int64, error)
-	UpdatePerformanceForUser(ctx context.Context, userID, id int64, fields map[string]interface{}) error
-	DeletePerformanceForUser(ctx context.Context, userID, id int64) error
-
-	CreateTemplate(c *gin.Context, m *model.MaterialTemplate) error
-	GetTemplateForUser(ctx context.Context, userID, id int64) (*model.MaterialTemplate, error)
-	ListTemplates(c *gin.Context, param ListParam) ([]*entity.MaterialListItem, int64, error)
-	UpdateTemplateForUser(ctx context.Context, userID, id int64, fields map[string]interface{}) error
-	DeleteTemplateForUser(ctx context.Context, userID, id int64) error
-
 	// 向量索引派生快照查询（非 Gin context，无 N+1）
 	GetMaterialIndexSnapshot(ctx context.Context, materialType string, materialID int64) (*MaterialIndexSnapshot, error)
 	ListUserMaterialSnapshots(ctx context.Context, userID int64, materialType string) ([]*MaterialIndexSnapshot, error)

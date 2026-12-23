@@ -124,20 +124,6 @@ type BidReviewV2DocumentChunk struct {
 
 func (*BidReviewV2DocumentChunk) TableName() string { return "bid_review_v2_document_chunk" }
 
-// BidReviewV2TermIndex 术语倒排索引
-type BidReviewV2TermIndex struct {
-	ID        int64     `gorm:"column:id;primaryKey;autoIncrement:true" json:"id"`
-	ProjectID int64     `gorm:"column:project_id;not null" json:"project_id"`
-	FileID    int64     `gorm:"column:file_id;not null" json:"file_id"`
-	ChunkID   int64     `gorm:"column:chunk_id;not null" json:"chunk_id"`
-	Term      string    `gorm:"column:term;not null" json:"term"`
-	PageNo    int32     `gorm:"column:page_no;not null" json:"page_no"`
-	Weight    int32     `gorm:"column:weight;not null;default:1" json:"weight"`
-	CreatedAt time.Time `gorm:"column:created_at;not null" json:"created_at"`
-}
-
-func (*BidReviewV2TermIndex) TableName() string { return "bid_review_v2_term_index" }
-
 // BidReviewV2AnalysisSnapshot 招标解析快照（审核依据冻结）
 type BidReviewV2AnalysisSnapshot struct {
 	ID                int64     `gorm:"column:id;primaryKey;autoIncrement:true" json:"id"`

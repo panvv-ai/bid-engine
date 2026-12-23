@@ -184,7 +184,6 @@ func (s *svcImpl) DeleteProjectCascadeWithAssetsForUser(ctx context.Context, use
 			{"逐页文本", &model.BidReviewV2DocumentPage{}},
 			{"页块", &model.BidReviewV2DocumentBlock{}},
 			{"分块", &model.BidReviewV2DocumentChunk{}},
-			{"术语索引", &model.BidReviewV2TermIndex{}},
 			{"解析快照", &model.BidReviewV2AnalysisSnapshot{}},
 			{"清单项", &model.BidReviewV2ChecklistItem{}},
 			{"判定结论", &model.BidReviewV2Finding{}},
@@ -266,7 +265,7 @@ func (s *svcImpl) UpdateFile(ctx context.Context, id int64, fields map[string]in
 }
 
 // ================================================================
-// 文档内容（页 / 块 / 分块 / 术语索引）
+// 文档内容（页 / 块 / 分块）
 // ================================================================
 
 // ReplaceDocumentContent 重写单文件的解析产物（重跑阶段幂等）
@@ -279,9 +278,6 @@ func (s *svcImpl) ReplaceDocumentContent(ctx context.Context, projectID, fileID 
 			return err
 		}
 		if err := tx.Where("file_id = ?", fileID).Delete(&model.BidReviewV2DocumentBlock{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("project_id = ? AND file_id = ?", projectID, fileID).Delete(&model.BidReviewV2TermIndex{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("file_id = ?", fileID).Delete(&model.BidReviewV2DocumentChunk{}).Error; err != nil {
@@ -300,28 +296,6 @@ func (s *svcImpl) ReplaceDocumentContent(ctx context.Context, projectID, fileID 
 		if len(payload.Chunks) > 0 {
 			if err := tx.CreateInBatches(payload.Chunks, 100).Error; err != nil {
 				return err
-			}
-		}
-		if len(payload.Terms) > 0 {
-			byNo := make(map[int32]int64, len(payload.Chunks))
-			for _, c := range payload.Chunks {
-				byNo[c.ChunkNo] = c.ID
-			}
-			rows := make([]*model.BidReviewV2TermIndex, 0, len(payload.Terms))
-			for _, t := range payload.Terms {
-				chunkID, ok := byNo[t.ChunkNo]
-				if !ok {
-					continue
-				}
-				rows = append(rows, &model.BidReviewV2TermIndex{
-					ProjectID: projectID, FileID: fileID, ChunkID: chunkID,
-					Term: t.Term, PageNo: t.PageNo, Weight: t.Weight,
-				})
-			}
-			if len(rows) > 0 {
-				if err := tx.CreateInBatches(rows, 500).Error; err != nil {
-					return err
-				}
 			}
 		}
 		return nil
@@ -367,7 +341,6 @@ func (s *svcImpl) DeleteDocumentContentByProject(ctx context.Context, projectID 
 			&model.BidReviewV2DocumentPage{},
 			&model.BidReviewV2DocumentBlock{},
 			&model.BidReviewV2DocumentChunk{},
-			&model.BidReviewV2TermIndex{},
 		} {
 			if err := tx.Where("project_id = ?", projectID).Delete(m).Error; err != nil {
 				return err
@@ -377,11 +350,11 @@ func (s *svcImpl) DeleteDocumentContentByProject(ctx context.Context, projectID 
 	})
 }
 
-// DeleteDocumentContentByType 仅清理指定类型文件的页、块和索引，供阶段重跑使用。
+// DeleteDocumentContentByType 仅清理指定类型文件的页、块和分块，供阶段重跑使用。
 func (s *svcImpl) DeleteDocumentContentByType(ctx context.Context, projectID int64, fileType string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		fileIDs := tx.Model(&model.BidReviewV2File{}).Select("id").Where("project_id = ? AND file_type = ?", projectID, fileType)
-		for _, row := range []any{&model.BidReviewV2DocumentPage{}, &model.BidReviewV2DocumentBlock{}, &model.BidReviewV2DocumentChunk{}, &model.BidReviewV2TermIndex{}} {
+		for _, row := range []any{&model.BidReviewV2DocumentPage{}, &model.BidReviewV2DocumentBlock{}, &model.BidReviewV2DocumentChunk{}} {
 			if err := tx.Where("project_id = ? AND file_id IN (?)", projectID, fileIDs).Delete(row).Error; err != nil {
 				return err
 			}
